@@ -187,6 +187,24 @@ describe('visibleTreeChildren', () => {
     assert.notEqual(visible, kids);
   });
 
+  it('never lists the .whale sidecar folder, even with hidden files shown', () => {
+    // The file list hides `.whale` under either setting (isListedEntryName);
+    // the tree shares the predicate and must not offer a folder the list denies.
+    const withMeta = [dir('/root/.whale'), ...kids];
+    assert.deepEqual(
+      visibleTreeChildren(withMeta, { showFiles: true, showHiddenFiles: true }).map(
+        (k) => k.name
+      ),
+      ['sub', '.git', 'a.txt', '.hidden.txt']
+    );
+    assert.deepEqual(
+      visibleTreeChildren(withMeta, { showFiles: false, showHiddenFiles: true }).map(
+        (k) => k.name
+      ),
+      ['sub', '.git']
+    );
+  });
+
   it('keeps an empty listing empty (no invented rows)', () => {
     assert.deepEqual(visibleTreeChildren([], { showFiles: true }), []);
   });

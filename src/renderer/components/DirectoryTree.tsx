@@ -1,5 +1,4 @@
 import {
-  useCallback,
   useEffect,
   useMemo,
   useRef,
@@ -45,13 +44,16 @@ import { useDirectoryUI } from '-/hooks/DirectoryContentContextProvider';
 import { useIOActionsContext } from '-/hooks/IOActionsContextProvider';
 import { useExtensionContext } from '-/hooks/ExtensionContextProvider';
 import { useConfirm } from '-/components/ConfirmDialogProvider';
-import { useDirectoryTreeRefresh } from '-/hooks/DirectoryTreeRefreshContextProvider';
 import { ipcApi } from '-/services/ipc-api';
-import { errorMessage } from '-/services/errors';
-import { waitForAllowedRoots } from '-/services/allowed-roots';
 import { COLUMN_HEADER_HEIGHT } from '-/theme';
-import { basename, joinPath, isSameOrDescendant } from '-/services/path-util';
-import { changedParentsToReload } from './directory-tree-refresh';
+import {
+  basename,
+  joinPath,
+  parentDir,
+  isSameOrDescendant,
+} from '-/services/path-util';
+import { normPath } from './directory-tree-refresh';
+import { useDirectoryTreeModel } from './useDirectoryTreeModel';
 import {
   buildTreeRows,
   visibleTreeChildren,
@@ -62,34 +64,12 @@ import {
 } from '-/domain/directory-tree-rows';
 import PromptDialog from '-/components/PromptDialog';
 
-/** Normalizes separators + trailing slash so two spellings of a path compare equal. */
-function normPath(p: string): string {
-  return p.replace(/\\/g, '/').replace(/\/+$/, '');
-}
-
-/**
- * The chain of folder paths from `root` down to (and including) `target`.
- * Returns just `[root]` when target is outside the root. Used to auto-expand
- * the tree so the current directory is always revealed.
- */
-function ancestorChain(root: string, target: string): string[] {
-  const nr = normPath(root);
-  const nt = normPath(target);
-  if (!isSameOrDescendant(root, target)) return [root];
-  const rel = nt.slice(nr.length).replace(/^\/+/, '');
-  const chain = [root];
-  let cur = root;
-  for (const seg of rel.split('/').filter(Boolean)) {
-    cur = joinPath(cur, seg);
-    chain.push(cur);
-  }
-  return chain;
-}
-
 /**
  * Lazy folder tree for the active location. Folders load their children on
  * first expand; navigating elsewhere (file list, breadcrumb, back/forward)
  * auto-expands the ancestor chain so the current directory stays visible.
+ * Expansion state, cached listings and everything that keeps them in sync
+ * with the file list live in `useDirectoryTreeModel`.
  */
 const TREE_ROW_HEIGHT = 32;
 
@@ -131,11 +111,11 @@ export default function DirectoryTree({ embedded = false }: { embedded?: boolean
     useCurrentLocationContext();
   const { createFolder, createFile, deleteEntry } = useIOActionsContext();
   const { refresh } = useDirectoryUI();
+  const { openEntryInTab, activeView } = useExtensionContext();
+  const confirm = useConfirm();
   // Always list files in the tree so they can be double-clicked to open (and
   // dragged into an editor). The tree is virtualized, so a directory full of
   // files stays cheap to render.
-  const { openEntryInTab, activeView } = useExtensionContext();
-  const confirm = useConfirm();
   const showFiles = true;
   const showHiddenFiles = useSelector(
     (s: RootState) => s.settings?.showHiddenFiles ?? false
@@ -144,18 +124,19 @@ export default function DirectoryTree({ embedded = false }: { embedded?: boolean
     (s: RootState) => s.settings?.deleteToTrash ?? true
   );
 
-  const [expanded, setExpanded] = useState<Set<string>>(new Set());
-  const [childrenByPath, setChildrenByPath] = useState<Map<string, DirEntry[]>>(
-    new Map()
-  );
-  // Per-folder load failures. A failed `listDirectory` used to store an empty
-  // child list, which made the folder look empty and permanently cached it.
-  const [childrenError, setChildrenError] = useState<Map<string, string>>(
-    new Map()
-  );
-  const [loading, setLoading] = useState<Set<string>>(new Set());
-  // Dedupes load requests across the lazy-expand and reveal effects.
-  const requestedRef = useRef<Set<string>>(new Set());
+  const {
+    expanded,
+    childrenByPath,
+    childrenError,
+    loading,
+    toggle,
+    reloadChildren,
+    relocate,
+  } = useDirectoryTreeModel({
+    locationId: currentLocation?.id,
+    rootPath: currentLocation?.path,
+    currentDirectoryPath,
+  });
   const [ctxMenu, setCtxMenu] = useState<{
     x: number;
     y: number;
@@ -220,155 +201,6 @@ export default function DirectoryTree({ embedded = false }: { embedded?: boolean
   // Rename target (right-click a folder → Rename). Holds the path being renamed.
   const [renameTarget, setRenameTarget] = useState<string | null>(null);
 
-  const loadChildren = useCallback(async (dirPath: string) => {
-    if (requestedRef.current.has(dirPath)) return;
-    requestedRef.current.add(dirPath);
-    setLoading((prev) => new Set(prev).add(dirPath));
-    try {
-      // Directory listing is confined to the registered locations (docs/13
-      // §13); wait for Root's first `setAllowedRoots` push before asking.
-      await waitForAllowedRoots();
-      const entries = await ipcApi.listDirectory(dirPath);
-      // Cache the RAW listing (folders first, each alphabetical) — no
-      // `showHiddenFiles` filtering here. P2-3: filtering at load time made the
-      // setting part of this callback's identity, so toggling it re-created
-      // `loadChildren`, which re-ran the location-reset effect below and wiped
-      // `childrenByPath` + `expanded` to rescan from the root. Hiding is a pure
-      // render-time concern now (`buildTreeRows` / `visibleTreeChildren`), so
-      // the toggle is a re-render and the expanded tree survives.
-      const sorted = [...entries].sort((a, b) => {
-        if (a.isDirectory !== b.isDirectory) return a.isDirectory ? -1 : 1;
-        return a.name.localeCompare(b.name);
-      });
-      setChildrenByPath((prev) => new Map(prev).set(dirPath, sorted));
-      setChildrenError((prev) => {
-        if (!prev.has(dirPath)) return prev;
-        const next = new Map(prev);
-        next.delete(dirPath);
-        return next;
-      });
-    } catch (e) {
-      // Keep the folder "unloaded" and surface an inline error row with a
-      // Retry action — an empty folder would be a lie (and the old code also
-      // cached the empty list, so expanding again never retried).
-      setChildrenError((prev) =>
-        new Map(prev).set(dirPath, errorMessage(e))
-      );
-    } finally {
-      setLoading((prev) => {
-        const next = new Set(prev);
-        next.delete(dirPath);
-        return next;
-      });
-    }
-  }, []);
-
-  // Reset everything when the active location changes, then preload the root.
-  // Depend on the path string (not the location object) so a metadata-only
-  // re-emit with a fresh object identity doesn't wipe the expanded tree.
-  // `loadChildren` is intentionally in the list: it is dependency-free now, so
-  // it cannot re-fire this effect on a settings change (P2-3).
-  const currentLocationPath = currentLocation?.path;
-  useEffect(() => {
-    requestedRef.current = new Set();
-    setChildrenByPath(new Map());
-    setChildrenError(new Map());
-    setLoading(new Set());
-    if (currentLocationPath) {
-      setExpanded(new Set([currentLocationPath]));
-      void loadChildren(currentLocationPath);
-    } else {
-      setExpanded(new Set());
-    }
-  }, [currentLocation?.id, currentLocationPath, loadChildren]);
-
-  // Reveal the current directory: expand + load every ancestor folder.
-  useEffect(() => {
-    if (!currentLocation || !currentDirectoryPath) return;
-    const chain = ancestorChain(currentLocation.path, currentDirectoryPath);
-    setExpanded((prev) => {
-      const next = new Set(prev);
-      chain.forEach((p) => next.add(p));
-      return next;
-    });
-    chain.forEach((p) => void loadChildren(p));
-  }, [currentLocation, currentDirectoryPath, loadChildren]);
-
-  const toggle = useCallback(
-    (dirPath: string) => {
-      setExpanded((prev) => {
-        const next = new Set(prev);
-        if (next.has(dirPath)) {
-          next.delete(dirPath);
-        } else {
-          next.add(dirPath);
-          void loadChildren(dirPath);
-        }
-        return next;
-      });
-    },
-    [loadChildren]
-  );
-
-  // Force-reload a folder's children (after creating an entry inside it):
-  // loadChildren dedupes via requestedRef, so clear the flag first.
-  const reloadChildren = useCallback(
-    (dirPath: string) => {
-      requestedRef.current.delete(dirPath);
-      void loadChildren(dirPath);
-    },
-    [loadChildren]
-  );
-
-  // Register the tree reload callback so IOActions can refresh the tree
-  // after folder operations that originate outside the tree (file list, toolbar,
-  // Kanban/Calendar context menus).
-  const { registerRefreshTree, unregisterRefreshTree } = useDirectoryTreeRefresh();
-  useEffect(() => {
-    registerRefreshTree((dirPath) => reloadChildren(dirPath));
-    return () => unregisterRefreshTree();
-  }, [registerRefreshTree, unregisterRefreshTree, reloadChildren]);
-
-  // docs/04 §10: external changes (fs.watch) — reload the affected PARENTS
-  // of currently-loaded folders so the sidebar tree stays in sync when
-  // another process creates / deletes / renames entries. Trailing 300ms
-  // debounce, paths coalesced into one set; unloaded folders are skipped
-  // (they load lazily on expand). childrenByPath is mirrored into a ref so
-  // the subscription doesn't re-register on every children load.
-  const childrenByPathRef = useRef(childrenByPath);
-  useEffect(() => {
-    childrenByPathRef.current = childrenByPath;
-  }, [childrenByPath]);
-  const externalTreeTimer = useRef<number | null>(null);
-  useEffect(() => {
-    if (!currentLocation) return undefined;
-    const changed = new Set<string>();
-    let overflow = false;
-    const flush = () => {
-      externalTreeTimer.current = null;
-      const loaded = new Set(childrenByPathRef.current.keys());
-      const parents = changedParentsToReload([...changed], loaded, overflow);
-      changed.clear();
-      overflow = false;
-      for (const p of parents) reloadChildren(p);
-    };
-    const off = ipcApi.onDirChanged((ev) => {
-      if (!isSameOrDescendant(ev.rootPath, currentLocation.path)) return;
-      if (ev.paths.length === 0) overflow = true; // watch buffer overflow
-      for (const rel of ev.paths) changed.add(`${ev.rootPath}/${rel}`);
-      if (externalTreeTimer.current !== null) {
-        window.clearTimeout(externalTreeTimer.current);
-      }
-      externalTreeTimer.current = window.setTimeout(flush, 300);
-    });
-    return () => {
-      off();
-      if (externalTreeTimer.current !== null) {
-        window.clearTimeout(externalTreeTimer.current);
-      }
-    };
-  }, [currentLocation, reloadChildren]);
-
   // Local transient notice for the copy-path action — DirectoryTree previously
   // had no notice surface (see the create-failure comment in handleCreate), so
   // we attach a small Snackbar at the tree root, scoped strictly to success /
@@ -395,13 +227,15 @@ export default function DirectoryTree({ embedded = false }: { embedded?: boolean
     );
   };
 
-  // Package a folder into a sibling `<dir>.zip`, then refresh the file list so
-  // the new archive shows up in place (no jump to the OS file manager). The zip
-  // lands next to the folder, i.e. in its parent — visible when that parent is
-  // the directory currently open in the file list.
+  // Package a folder into a sibling `<dir>.zip`, then refresh the file list AND
+  // the tree so the new archive shows up in place at once (no jump to the OS
+  // file manager, no waiting for the fs.watch echo). The zip lands next to the
+  // folder, i.e. in its parent — visible when that parent is the directory
+  // currently open in the file list.
   const handlePackage = async (dirPath: string) => {
     try {
       await ipcApi.zipDirectory(dirPath);
+      reloadChildren(parentDir(dirPath));
       await refresh();
     } catch (e) {
       setNotice({
@@ -436,6 +270,15 @@ export default function DirectoryTree({ embedded = false }: { embedded?: boolean
       // the exact canonical path, so `joinPath(dir, '..')` (a literal `..`)
       // would reload under the wrong key and the node wouldn't update.
       const parent = await ipcApi.parentDir(dirPath);
+      // Deleting the folder the file list is standing in (or one above it)
+      // would leave the main area on a dead path — move it up to the parent
+      // first, so the refresh that follows the delete lists a live folder.
+      if (
+        currentDirectoryPath &&
+        isSameOrDescendant(dirPath, currentDirectoryPath)
+      ) {
+        navigateTo(parent);
+      }
       await deleteEntry(dirPath);
       reloadChildren(parent);
     } catch (e) {
@@ -457,7 +300,23 @@ export default function DirectoryTree({ embedded = false }: { embedded?: boolean
     if (newName === basename(dirPath)) return;
     try {
       const parent = await ipcApi.parentDir(dirPath);
-      await ipcApi.rename(dirPath, joinPath(parent, newName));
+      const newPath = joinPath(parent, newName);
+      await ipcApi.rename(dirPath, newPath);
+      // Renaming the folder the file list is standing in (or one above it)
+      // must not leave the main area on the dead path: follow the rename.
+      if (
+        currentDirectoryPath &&
+        isSameOrDescendant(dirPath, currentDirectoryPath)
+      ) {
+        const rest = normPath(currentDirectoryPath)
+          .slice(normPath(dirPath).length)
+          .replace(/^\/+/, '');
+        navigateTo(rest ? joinPath(newPath, rest) : newPath);
+      }
+      // Expansion state follows the folder to its new path; the cache below
+      // the old name is stale (its entry paths died with the old name) and is
+      // re-read wherever the folder is still expanded.
+      relocate(dirPath, newPath);
       reloadChildren(parent);
     } catch (e) {
       setNotice({
@@ -468,6 +327,8 @@ export default function DirectoryTree({ embedded = false }: { embedded?: boolean
   };
 
   // New folder/file from the tree's context menu, created inside `parent`.
+  // The tree lists files too, and IOActionsContextProvider asks it to re-read
+  // the parent after EITHER kind, so the new node shows up at once.
   const handleCreate = async (name: string) => {
     const target = createKind;
     setCreateKind(null);
@@ -475,8 +336,6 @@ export default function DirectoryTree({ embedded = false }: { embedded?: boolean
     try {
       if (target.kind === 'folder') await createFolder(name, target.parent);
       else await createFile(name, '', target.parent);
-      // IOActionsContextProvider now refreshes the tree after folder creation;
-      // files do not affect the directory tree.
     } catch (e) {
       setNotice({
         kind: 'error',
@@ -631,7 +490,9 @@ export default function DirectoryTree({ embedded = false }: { embedded?: boolean
     const visibleKids = kids
       ? visibleTreeChildren(kids, { showFiles, showHiddenFiles })
       : undefined;
-    const isLoading = loading.has(path);
+    // Spinner only until the first listing arrives: a background re-read
+    // (watcher, post-action refresh) must not make the chevron flicker.
+    const isLoading = loading.has(path) && kids === undefined;
     // Hide the expand chevron only once we know there are no visible children.
     const hasToggle = !(visibleKids && visibleKids.length === 0);
 

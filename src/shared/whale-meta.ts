@@ -194,6 +194,20 @@ export function isHiddenName(name: string): boolean {
   return name.startsWith('.');
 }
 
+/**
+ * Whether an entry named `name` is shown in the file list and the directory
+ * tree under the "show hidden files" setting.
+ *
+ * `.whale` is Whale's own metadata folder (tags, descriptions, thumbnails,
+ * search index), not user content: it is never listed, even with hidden
+ * files shown, because renaming or deleting it from a list would discard the
+ * location's tags. One predicate for the flat list, the recursive views and
+ * the tree so they cannot disagree about a folder's contents (docs/10 §17).
+ */
+export function isListedEntryName(name: string, showHiddenFiles: boolean): boolean {
+  return name !== META_DIR && (showHiddenFiles || !isHiddenName(name));
+}
+
 /** `wsd.json` schema version — bump if the on-disk shape changes. */
 export const SIDECAR_VERSION = 1;
 

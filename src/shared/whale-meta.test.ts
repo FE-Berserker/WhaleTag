@@ -3,8 +3,10 @@ import assert from 'node:assert/strict';
 import {
   BINARY_EXT,
   DRAWIO_EXT,
+  META_DIR,
   isBinaryExtension,
   isDrawioFile,
+  isListedEntryName,
 } from './whale-meta';
 
 /**
@@ -90,5 +92,31 @@ describe('BINARY_EXT excludes text formats consumed as raw strings', () => {
         `${ext} must remain in BINARY_EXT — binary content, base64 transport`
       );
     }
+  });
+});
+
+/**
+ * The one predicate behind "which names does a folder listing show".
+ *
+ * The flat file list, the recursive views and the folder tree all go through
+ * it (docs/10 §17), so `.whale` — the folder holding every tag, description,
+ * thumbnail and index of a location — cannot be listed, renamed or deleted
+ * from inside the app, whatever "show hidden files" is set to.
+ */
+describe('isListedEntryName', () => {
+  it('never lists the .whale sidecar folder, whatever the hidden-files setting', () => {
+    assert.equal(isListedEntryName(META_DIR, false), false);
+    assert.equal(isListedEntryName(META_DIR, true), false, 'shown hidden files do not reveal it');
+  });
+
+  it('lists dot-entries only with hidden files shown', () => {
+    assert.equal(isListedEntryName('.gitignore', false), false);
+    assert.equal(isListedEntryName('.gitignore', true), true);
+  });
+
+  it('lists ordinary names under either setting and matches .whale exactly', () => {
+    assert.equal(isListedEntryName('a.txt', false), true);
+    assert.equal(isListedEntryName('a.txt', true), true);
+    assert.equal(isListedEntryName('.whale-like.txt', true), true, 'only the exact name is special');
   });
 });

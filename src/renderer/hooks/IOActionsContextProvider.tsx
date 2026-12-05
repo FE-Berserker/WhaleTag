@@ -45,8 +45,12 @@ export async function refreshAfterIOAction(
 }
 
 export interface IOActionsContextValue {
-  /** Stable bridge supplied by the real provider for all consumers. */
-  refreshTree: (path: string) => void;
+  /**
+   * Stable bridge supplied by the real provider for all consumers: re-reads
+   * one folder in the directory tree, or every folder the tree has loaded
+   * when no path is given.
+   */
+  refreshTree: (path?: string) => void;
   renameEntry: (oldPath: string, newName: string) => Promise<void>;
   moveEntry: (
     oldPath: string,
@@ -307,14 +311,17 @@ export function IOActionsContextProvider({
   );
 
   const createFile = useCallback(
-    (name: string, content = '', parentDir?: string) =>
-      runAndRefresh(() =>
-        ipcApi.createTextFile(
-          joinPath(parentDir ?? currentDirectoryPath, name),
-          content
-        )
-      ),
-    [currentDirectoryPath, runAndRefresh]
+    (name: string, content = '', parentDir?: string) => {
+      const parent = parentDir ?? currentDirectoryPath;
+      return runAndRefresh(
+        () => ipcApi.createTextFile(joinPath(parent, name), content),
+        undefined,
+        // The tree lists files too: it must hear about the new entry from
+        // here rather than whenever the watcher's next flush lands.
+        () => refreshTree(parent)
+      );
+    },
+    [currentDirectoryPath, runAndRefresh, refreshTree]
   );
 
   // Create an empty file / folder and stamp it with one tag. See
@@ -330,11 +337,11 @@ export function IOActionsContextProvider({
           creator: async (entryKind, entryPath) => {
             if (entryKind === 'folder') {
               await ipcApi.createDirectory(entryPath);
-              // A new folder is a new tree node; a new file is not.
-              refreshTree(currentDirectoryPath);
             } else {
               await ipcApi.createTextFile(entryPath, '');
             }
+            // Either kind is a new row of the directory tree.
+            refreshTree(currentDirectoryPath);
           },
           sidecarWriter: (filePath, tags) =>
             ipcApi.writeSidecar(filePath, { tags }),
@@ -386,6 +393,8 @@ export function IOActionsContextProvider({
           ipcApi.writeSidecar(filePath, { tags }),
         importer: ipcApi.importExternal,
         onSuccess: () => {
+          // Imported entries are new tree rows too.
+          refreshTree(currentDirectoryPath);
           void refresh();
         },
       }).then((result) => {
@@ -401,7 +410,7 @@ export function IOActionsContextProvider({
         return result;
       });
     },
-    [currentDirectoryPath, currentLocation?.isReadOnly, refresh, t]
+    [currentDirectoryPath, currentLocation?.isReadOnly, refresh, refreshTree, t]
   );
 
   const openNative = useCallback(

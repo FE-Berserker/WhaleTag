@@ -83,6 +83,7 @@ before(async () => {
     useIOActionsContext: () => ({
       createFolder: async () => undefined,
       createFile: async () => undefined,
+      refreshTree: () => undefined,
     }),
   });
   for (const spec of [

@@ -1,5 +1,5 @@
 import type { DirEntry } from '../../shared/ipc-types';
-import { isHiddenName } from '../../shared/whale-meta';
+import { isListedEntryName } from '../../shared/whale-meta';
 
 /** A flattened folder row in the virtualized tree. */
 export interface TreeFolderNode {
@@ -57,8 +57,10 @@ export interface BuildTreeRowsInput {
 
 /**
  * The children of one folder as the tree should display them: files only when
- * `showFiles`, dot-entries only when `showHiddenFiles`. Single source of truth
- * shared by `buildTreeRows` (rows) and the folder row's chevron decision
+ * `showFiles`, dot-entries only when `showHiddenFiles`, and never the `.whale`
+ * sidecar folder — exactly what the file list shows, so the two cannot
+ * disagree about a folder's contents. Single source of truth shared by
+ * `buildTreeRows` (rows) and the folder row's chevron decision
  * (`children.length === 0`), so a folder holding only hidden entries doesn't
  * render an expand arrow that leads nowhere.
  */
@@ -68,9 +70,7 @@ export function visibleTreeChildren(
 ): DirEntry[] {
   const showHidden = options.showHiddenFiles ?? false;
   return kids.filter(
-    (k) =>
-      (options.showFiles || k.isDirectory) &&
-      (showHidden || !isHiddenName(k.name))
+    (k) => (options.showFiles || k.isDirectory) && isListedEntryName(k.name, showHidden)
   );
 }
 

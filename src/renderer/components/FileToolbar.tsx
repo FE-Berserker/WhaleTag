@@ -104,7 +104,7 @@ export default function FileToolbar() {
   // subscribe to the data slice and re-render the toolbar on every rescan
   // (docs/01 §12).
   const { refresh, loading } = useDirectoryUI();
-  const { createFolder, createFile } = useIOActionsContext();
+  const { createFolder, createFile, refreshTree } = useIOActionsContext();
   const recentItems = useSelector(
     (s: RootState) => s.recent?.items ?? EMPTY_ARR
   );
@@ -294,7 +294,16 @@ export default function FileToolbar() {
         </MenuItem>
       </Menu>
       <Tooltip title={t('refresh')}>
-        <IconButton size="small" onClick={() => refresh()}>
+        <IconButton
+          size="small"
+          aria-label={t('refresh')}
+          onClick={() => {
+            // One gesture, one snapshot: re-read the tree's loaded folders
+            // first so it cannot lag behind the list it sits next to.
+            refreshTree();
+            void refresh();
+          }}
+        >
           <RefreshIcon fontSize="small" />
         </IconButton>
       </Tooltip>

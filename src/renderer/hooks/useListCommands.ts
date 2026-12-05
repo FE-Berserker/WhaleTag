@@ -748,6 +748,9 @@ export function useListCommands(deps: ListCommandsDeps): ListCommands {
             targets.map((e) => e.path),
             zipPath
           );
+          // The archive is a new file and the tree lists files: tell it now
+          // instead of leaving it to the watcher's next flush.
+          d.refreshTree(d.currentDirectoryPath);
           await d.refresh();
           d.showNotice(t('packaged', { count: targets.length }), 'success');
           d.clearSelection();

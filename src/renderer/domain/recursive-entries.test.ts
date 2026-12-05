@@ -186,4 +186,26 @@ describe('filterRecursiveEntries', () => {
       ['/root/.location/visible.txt']
     );
   });
+
+  it('never returns the .whale sidecar folder, even with hidden files shown', () => {
+    // The main-process scan already skips `.whale`. The filter keeps the
+    // invariant on its own so that a listing fed in from elsewhere (or a
+    // later change to the scan) cannot surface the folder that holds the
+    // location's tags and thumbnails as ordinary content.
+    const entries = [
+      file('/root/.whale/wsd.json', 'wsd.json'),
+      dir('/root/visible/.whale', '.whale'),
+      file('/root/visible/.whale/wsd.json', 'wsd.json'),
+      file('/root/.whale-like.txt', '.whale-like.txt'),
+      file('/root/visible/b.txt', 'b.txt'),
+    ];
+    assert.deepEqual(
+      filterRecursiveEntries(entries, '/root', true).map((entry) => entry.path),
+      ['/root/.whale-like.txt', '/root/visible/b.txt']
+    );
+    assert.deepEqual(
+      filterRecursiveEntries(entries, '/root', false).map((entry) => entry.path),
+      ['/root/visible/b.txt']
+    );
+  });
 });

@@ -3,7 +3,7 @@ import globalJsdom from 'global-jsdom';
 import { after, afterEach, before, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'module';
-import { cleanup, render, waitFor } from '@testing-library/react';
+import { act, cleanup, render, waitFor } from '@testing-library/react';
 import type { DirEntry, SidecarIssue, SidecarReadResult } from '../../shared/ipc-types';
 import type { DirectoryContentContextValue } from './DirectoryContentContextProvider';
 
@@ -15,6 +15,8 @@ let useContent!: typeof import('./DirectoryContentContextProvider').useDirectory
 let observed: DirectoryContentContextValue | undefined;
 let currentDir = 'C:\\root';
 let depth = 1;
+/** The "show hidden files" setting the mocked store hands to the provider. */
+let showHiddenFiles = false;
 let entries: DirEntry[] = [];
 let depthSidecars: SidecarReadResult['sidecars'] = {};
 let bulkSidecars: SidecarReadResult['sidecars'] = {};
@@ -23,6 +25,8 @@ let depthCalls: unknown[][] = [];
 let bulkCalls: unknown[][] = [];
 /** When set, the depth-one sidecar read rejects with this error. */
 let sidecarsFailure: Error | null = null;
+/** Watcher subscriptions the provider holds right now. */
+let dirChangedListeners: Array<(ev: { rootPath: string; paths: string[] }) => void> = [];
 /** Overridable so a test can hold one directory's listing pending. */
 let listDirectoryImpl: (dirPath: string) => Promise<DirEntry[]> = async () =>
   entries;
@@ -92,7 +96,12 @@ before(() => {
         metaWrites.push({ dirPath, patch });
         if (metaWriteFailure) throw metaWriteFailure;
       },
-      onDirChanged: () => () => undefined,
+      onDirChanged: (cb: (ev: { rootPath: string; paths: string[] }) => void) => {
+        dirChangedListeners.push(cb);
+        return () => {
+          dirChangedListeners = dirChangedListeners.filter((l) => l !== cb);
+        };
+      },
     },
   });
   injectMock('-/services/app-notice', {
@@ -105,7 +114,7 @@ before(() => {
   });
   injectMock('react-redux', {
     useSelector: (selector: (state: unknown) => unknown) =>
-      selector({ settings: { viewDepth: depth } }),
+      selector({ settings: { viewDepth: depth, showHiddenFiles } }),
   });
   // The provider now translates its sidecar-read failure notice, so the bare
   // jsdom harness needs a `t` implementation instead of the real i18n context.
@@ -122,6 +131,7 @@ afterEach(() => {
   observed = undefined;
   currentDir = 'C:\\root';
   depth = 1;
+  showHiddenFiles = false;
   entries = [];
   depthSidecars = {};
   bulkSidecars = {};
@@ -133,6 +143,7 @@ afterEach(() => {
   metaWrites = [];
   metaWriteFailure = null;
   notices = [];
+  dirChangedListeners = [];
 });
 
 after(() => {
@@ -226,6 +237,35 @@ describe('DirectoryContentContextProvider sidecar issues', () => {
     assert.deepEqual(observed?.entries.map((item) => item.path), [visible.path]);
   });
 
+  it('never lists the .whale sidecar folder, even with hidden files shown', async () => {
+    showHiddenFiles = true;
+    const whaleDir = { ...entry(currentDir, '.whale'), isDirectory: true, isFile: false };
+    entries = [entry(currentDir, '.gitignore'), whaleDir, entry(currentDir, 'a.txt')];
+    renderProvider();
+    await waitFor(() => assert.equal(observed?.loading, false));
+    assert.deepEqual(
+      observed?.entries.map((item) => item.name),
+      ['.gitignore', 'a.txt']
+    );
+    assert.deepEqual(observed?.dirs, []);
+    // The sidecar read is keyed by the listed names: `.whale` is the folder
+    // the sidecars are read FROM, never one they describe.
+    assert.deepEqual(depthCalls[0], [currentDir, ['.gitignore', 'a.txt']]);
+  });
+
+  it('prunes .whale from recursive entries with hidden files shown', async () => {
+    depth = 2;
+    showHiddenFiles = true;
+    const whaleDir = { ...entry(currentDir, '.whale'), isDirectory: true, isFile: false };
+    const sidecar = entry(`${currentDir}\\.whale`, 'wsd.json');
+    const visible = entry(currentDir, 'visible.txt');
+    entries = [whaleDir, sidecar, visible];
+    renderProvider();
+    await waitFor(() => assert.equal(bulkCalls.length, 1));
+    assert.deepEqual(bulkCalls[0], [[visible.path]]);
+    assert.deepEqual(observed?.entries.map((item) => item.path), [visible.path]);
+  });
+
   it('ignores a stale listing that resolves after the next directory', async () => {
     currentDir = 'C:\\slow';
     const slowEntry = entry(currentDir, 'slow.txt');
@@ -267,6 +307,76 @@ describe('DirectoryContentContextProvider sidecar issues', () => {
       false,
       'stale load must not clear the spinner'
     );
+  });
+
+  it('re-reads the folder on screen NOW when a refresh taken earlier is called', async () => {
+    currentDir = 'C:\\first';
+    listDirectoryImpl = (dirPath) =>
+      Promise.resolve([entry(dirPath, dirPath === 'C:\\first' ? 'one.txt' : 'two.txt')]);
+    const view = renderProvider();
+    await waitFor(() =>
+      assert.deepEqual(
+        observed?.entries.map((item) => item.name),
+        ['one.txt']
+      )
+    );
+    // A long action (import, bulk move, packaging) starts in `first` and
+    // keeps this closure until it is done.
+    assert.ok(observed);
+    const refreshTakenInFirst = observed.refresh;
+
+    currentDir = 'C:\\second';
+    view.rerender(
+      <Provider>
+        <Probe />
+      </Provider>
+    );
+    await waitFor(() =>
+      assert.deepEqual(
+        observed?.entries.map((item) => item.name),
+        ['two.txt']
+      )
+    );
+
+    depthCalls = [];
+    await refreshTakenInFirst();
+    await waitFor(() => assert.equal(depthCalls.length, 1));
+    assert.equal(
+      depthCalls[0][0],
+      currentDir,
+      'the list must not jump back to the folder the action started in'
+    );
+    assert.deepEqual(
+      observed?.entries.map((item) => item.name),
+      ['two.txt']
+    );
+  });
+
+  it('coalesces a burst of external changes into one re-read of the folder on screen', async () => {
+    entries = [entry(currentDir, 'a.txt')];
+    renderProvider();
+    await waitFor(() => assert.equal(observed?.loading, false));
+    assert.equal(dirChangedListeners.length, 1, 'one watcher subscription');
+
+    depthCalls = [];
+    act(() => {
+      for (const listener of [...dirChangedListeners]) {
+        // Changes keep coming: one long copy job, many events.
+        listener({ rootPath: currentDir, paths: ['a.txt'] });
+        listener({ rootPath: currentDir, paths: ['b.txt'] });
+        listener({ rootPath: currentDir, paths: ['c.txt'] });
+        // Another location's watcher is not ours.
+        listener({ rootPath: 'D:\\elsewhere', paths: ['x.txt'] });
+      }
+    });
+    // Wait for the debounced re-read itself rather than for a fixed span: the
+    // 450 ms that stood here left 150 ms of slack around the 300 ms debounce
+    // and turned into false failures on a loaded runner.
+    await waitFor(() => assert.equal(depthCalls.length, 1));
+    assert.equal(depthCalls[0][0], currentDir);
+    // ...and the rest of the burst window passes without a second re-read.
+    await new Promise((resolve) => setTimeout(resolve, 350));
+    assert.equal(depthCalls.length, 1, 'the whole burst costs one re-read');
   });
 
   it('reports a sidecar read failure instead of rendering the folder as untagged', async () => {
@@ -316,8 +426,9 @@ describe('DirectoryContentContextProvider sidecar issues', () => {
 
       // A second failure in the same mount must not spam the user.
       observed?.setEntrySize(200);
-      await new Promise((resolve) => setTimeout(resolve, 450));
-      assert.equal(metaWrites.length, 2);
+      // The entry-size write is debounced by 400 ms: wait for it to land
+      // rather than for a fixed span that a loaded runner can overrun.
+      await waitFor(() => assert.equal(metaWrites.length, 2));
       assert.deepEqual(metaWrites[1], {
         dirPath: currentDir,
         patch: { entrySize: 200 },

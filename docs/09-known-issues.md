@@ -439,3 +439,20 @@ Internal React error: Expected static flag was missing. Please notify the React 
 **修法**:`writeFileWithRevision` 在备份前用 `existsSync` 校验父目录与目标,缺失抛带路径的 `ENOENT`;渲染层 `ExtensionHost.handleSave` 的 catch 以 `extensionSaveError` 提示并保持 dirty。渲染层重命名成功后已先关闭旧标签页(P1),主进程守卫兜住其他旧标签页 / 竞态路径。
 
 **教训**:凡是"用户给定路径"的写入口,都要先确认该路径仍指向用户以为的对象——"写成功 = 文件存在"不成立于被删 / 被改名的路径。检查与写入之间的 TOCTOU 窗口无法完全消除,但把静默复活变成可见失败已经消灭了数据语义错误。
+
+## 38. 目录树落后于主列表:Windows 下 watcher 路径分隔符错配 + 刷新缺口(2026-11-25)
+
+**症状**:主文件列表已经显示新建 / 导入 / 打包出来的文件,左侧目录树要等很久才出现,有时一直不出现;在资源管理器里往子目录里放文件,目录树永远不变;耗时操作(导入、批量移动、打包)结束后主列表偶尔跳回旧目录。
+
+**根因**(多条叠加):
+
+1. **键错配(Windows 主因)**:目录树缓存键是主进程 `path.join` 拼出的反斜杠路径(`C:\Data\a`),而 watcher 事件被渲染层拼成「位置根路径 + `/` + 相对路径」的**混合分隔符**路径(`C:\Data\a/x.txt`),`parentDir()` 遇到混合路径按正斜杠切分得到 `C:/Data/a`,再与缓存键做精确字符串比对 → 永远不相等 → 外部变更从不触发重读,根目录那一层也一样(`C:\root/x.txt` 算出的父目录是 `C:/root`,而根的缓存键是 `C:\root`)。既有单测只用了纯反斜杠夹具,测不出来。
+2. **显式刷新缺口**:主列表在操作后 `refresh()`,目录树却只靠 watcher 兜底。`createFile`、带标签新建的文件分支、`importExternalFiles`、打包(`zipEntries` / `zipDirectory`)都没调 `refreshTree`,而目录树列出文件(`showFiles = true`),这些正是看得见的不一致;兜底通道本身慢(主进程 500 ms 去抖 + 渲染层 300 ms 去抖),又在第 1 条下整个失效。
+3. **"整棵树都可能变了"被当成普通路径**:主进程对 `filename == null` 广播 `paths: ['']`,目录树只把 `paths.length === 0` 当溢出,`''` 被拼成根路径本身,算出的父目录匹配不到任何已加载键 → 什么都不重读。
+4. **没有过期响应保护**:同一文件夹两次 `listDirectory` 在途时谁后返回谁赢,旧快照可能盖掉新快照。
+5. **主列表 `refresh` 的闭包过期**:`useCallback(() => load(currentDirectoryPath), [currentDirectoryPath, load])` 捕获发起时的目录,耗时操作在用户导航走之后才结束,调用旧闭包 → 列表被拉回旧目录,而目录树 / 面包屑停在新目录。
+6. **去抖会被无限推迟**:两处渲染层 watcher 去抖都是"每来一个事件就重置定时器",没有最长等待。
+
+**修法**:加载 / 缓存 / 刷新逻辑从 `DirectoryTree.tsx` 抽到无头 hook [useDirectoryTreeModel.ts](../src/renderer/components/useDirectoryTreeModel.ts)(reducer + 请求令牌表),规则见 [docs/10-ui.md §17](./10-ui.md);路径匹配统一走 [directory-tree-refresh.ts](../src/renderer/components/directory-tree-refresh.ts) 的 `foldDirKey`(分隔符归一,仅大小写不敏感的文件系统才折叠大小写),`changedParentsToReload` 返回**缓存键的原拼写**;`['']` 与 `[]` 都按"重读全部已加载目录"处理;每个文件夹的响应只在它仍是该文件夹最新请求时落地;所有改目录内容的 IO 入口显式 `refreshTree(path)`,`refreshTree()` = 重读整棵已加载的树(手动刷新同步使用);主列表 `refresh` 改为调用时读 ref;两处去抖共用 [change-coalescer.ts](../src/renderer/domain/change-coalescer.ts)(300 ms 静默 + 1000 ms 最长等待)。
+
+**教训**:跨进程传来的路径没有"规范形式"——`path.join`、原生对话框返回值、`rootPath + '/' + rel` 各有各的拼写。凡是拿路径当 Map 键或做集合比对,都要先过同一个归一化函数,并且比对命中后用**缓存里的键**而不是调用方传入的拼写去写缓存;单测必须包含混合分隔符的真实输入,只用单一分隔符的夹具会把这类错配全放过。另外同一份数据有两个视图时,"刷新 A"的每个入口都要同时刷新 B:不能靠 B 自己的兜底通道,它天然更慢,而且可能整个失效而没人发现。

@@ -90,6 +90,9 @@ export interface EntryContextMenuProps {
   // —— Blank-area handlers ——
   setCreateKind: (k: 'folder' | 'file') => void;
   refresh: () => Promise<void>;
+  /** Re-reads the directory tree's loaded folders; kept in step with
+   *  `refresh` so the tree cannot lag behind the list (optional for tests). */
+  refreshTree?: () => void;
   revealCurrentDir: () => Promise<void> | void;
   newExcalidrawAvailable?: boolean;
   handleNewExcalidraw?: () => Promise<void> | void;
@@ -191,6 +194,7 @@ export default function EntryContextMenu(props: EntryContextMenuProps) {
     showError,
     setCreateKind,
     refresh,
+    refreshTree,
     revealCurrentDir,
     newExcalidrawAvailable,
     handleNewExcalidraw,
@@ -372,6 +376,7 @@ export default function EntryContextMenu(props: EntryContextMenuProps) {
           <Divider />
           <MenuItem
             onClick={() => {
+              refreshTree?.();
               void refresh();
               onClose();
             }}

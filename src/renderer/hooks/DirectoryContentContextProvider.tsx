@@ -13,7 +13,7 @@ import { useSelector } from 'react-redux';
 import type { DirEntry, SidecarIssue } from '../../shared/ipc-types';
 import {
   META_DIR,
-  isHiddenName,
+  isListedEntryName,
   migrateViewMode,
   type ViewMode,
 } from '../../shared/whale-meta';
@@ -22,6 +22,7 @@ import { useTranslation } from 'react-i18next';
 import { notifyApp } from '-/services/app-notice';
 import { extractTags } from '-/services/tags';
 import { geoPointFromTags } from '../domain/geo-tag';
+import { createChangeCoalescer } from '../domain/change-coalescer';
 import {
   MAX_RECURSIVE_ENTRIES,
   filterRecursiveEntries,
@@ -88,6 +89,11 @@ export type DirectoryContentContextValue = DirectoryContentMetaValue &
 export const DirectoryContentContext =
   createContext<DirectoryContentMetaValue | null>(null);
 export const DirectoryUIContext = createContext<DirectoryUIValue | null>(null);
+
+/** Watcher-driven reload of the open directory: quiet period after a change,
+ *  and the longest a stream of changes may keep postponing it. */
+const LIST_WATCH_DEBOUNCE_MS = 300;
+const LIST_WATCH_MAX_WAIT_MS = 1000;
 
 const EMPTY_MAPS = {
   tagsByName: new Map<string, string[]>(),
@@ -258,10 +264,11 @@ export function DirectoryContentContextProvider({
           // Fast path: current dir only. Same behavior as before H.24.
           const list = await ipcApi.listDirectory(dirPath);
           if (!isCurrent()) return;
-          const visible = list.filter(
-            (e) =>
-              showHiddenFiles || (!isHiddenName(e.name) && e.name !== META_DIR)
-          );
+          // Flat list. `isListedEntryName` is the same predicate the recursive
+          // scan and the directory tree use: `.whale` is never listed (it
+          // holds the location's tags, not user content) even with hidden
+          // files shown (docs/10 §17).
+          const visible = list.filter((e) => isListedEntryName(e.name, showHiddenFiles));
           setRawFiles(visible.filter((e) => !e.isDirectory));
           setRawDirs(visible.filter((e) => e.isDirectory));
           setRecursiveTruncated(false);
@@ -442,39 +449,49 @@ export function DirectoryContentContextProvider({
     []
   );
 
+  // `refresh` outlives the render that created it: an import, bulk move or
+  // zip that finishes after the user navigated elsewhere must re-read the
+  // directory on screen NOW — a closure over the path at start time would
+  // swap the list back to the old folder while the tree shows the new one.
+  const currentDirectoryPathRef = useRef(currentDirectoryPath);
+  // Written after commit, not during render: a ref assigned while rendering
+  // can hold the path of a render that is never committed.
+  useEffect(() => {
+    currentDirectoryPathRef.current = currentDirectoryPath;
+  }, [currentDirectoryPath]);
   const refresh = useCallback(
-    () => load(currentDirectoryPath),
-    [currentDirectoryPath, load]
+    () => load(currentDirectoryPathRef.current),
+    [load]
   );
 
   // docs/04 §10: external changes under the current location (fs.watch) —
   // refresh the file area when a watcher flush touches the open directory.
   // Trailing 300ms debounce: a burst (git checkout, unzip, big copy) reloads
-  // once, not per event.
-  const externalRefreshTimer = useRef<number | null>(null);
+  // once, not per event; capped at 1s so back-to-back flushes cannot keep
+  // postponing the reload indefinitely.
   useEffect(() => {
     if (!currentDirectoryPath) return undefined;
+    const coalescer = createChangeCoalescer(
+      () => {
+        void load(currentDirectoryPath);
+      },
+      { debounceMs: LIST_WATCH_DEBOUNCE_MS, maxWaitMs: LIST_WATCH_MAX_WAIT_MS }
+    );
     const off = ipcApi.onDirChanged((ev) => {
       if (!isSameOrDescendant(ev.rootPath, currentDirectoryPath)) return;
       const touches =
         ev.paths.length === 0 || // watch buffer overflow — blanket refresh
+        // `''` = the watcher lost the event's name: treat as "anything".
+        ev.paths.includes('') ||
         ev.paths.some((rel) =>
           isSameOrDescendant(currentDirectoryPath, `${ev.rootPath}/${rel}`)
         );
       if (!touches) return;
-      if (externalRefreshTimer.current !== null) {
-        window.clearTimeout(externalRefreshTimer.current);
-      }
-      externalRefreshTimer.current = window.setTimeout(() => {
-        externalRefreshTimer.current = null;
-        void load(currentDirectoryPath);
-      }, 300);
+      coalescer.push();
     });
     return () => {
       off();
-      if (externalRefreshTimer.current !== null) {
-        window.clearTimeout(externalRefreshTimer.current);
-      }
+      coalescer.cancel();
     };
   }, [currentDirectoryPath, load]);
 

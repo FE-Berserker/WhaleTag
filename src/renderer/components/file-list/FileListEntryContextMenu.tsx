@@ -76,7 +76,7 @@ export default function FileListEntryContextMenu({
   const { currentLocation, currentDirectoryPath } = useCurrentLocationContext();
   const { openWithExtension, registry, userDefaults, enabledOverrides } =
     useExtensionContext();
-  const { openNative } = useIOActionsContext();
+  const { openNative, refreshTree } = useIOActionsContext();
   const newExcalidraw = useNewExcalidraw();
   const newDrawio = useNewDrawio();
 
@@ -93,6 +93,9 @@ export default function FileListEntryContextMenu({
       showError={(msg) => showNotice(msg)}
       setCreateKind={setCreateKind}
       refresh={refresh}
+      // Manual refresh covers the tree's loaded folders as well, so one
+      // click re-reads both panes instead of leaving the tree a beat behind.
+      refreshTree={() => refreshTree()}
       revealCurrentDir={async () => {
         await ipcApi.revealPath(currentDirectoryPath);
       }}
