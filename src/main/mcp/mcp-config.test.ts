@@ -2,7 +2,7 @@ import os from 'node:os';
 import path from 'node:path';
 import fs from 'node:fs';
 import Module from 'node:module';
-import { describe, it, before } from 'node:test';
+import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 
 /**
@@ -20,6 +20,11 @@ const TMP_USER_DATA = path.join(
   `whaletag-mcp-config-${process.pid}-${Date.now()}`
 );
 fs.mkdirSync(TMP_USER_DATA, { recursive: true });
+// The scratch userData lives for the whole file and is removed once at the
+// end; without this hook every test run left it in the temp folder.
+after(() => {
+  fs.rmSync(TMP_USER_DATA, { recursive: true, force: true });
+});
 
 const electronStub: any = {
   app: {

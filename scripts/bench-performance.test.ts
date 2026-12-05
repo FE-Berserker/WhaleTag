@@ -235,7 +235,16 @@ describe('fulltext benchmark CLI and reports', () => {
         const removalError = `${name} fixture removal failed`;
         let benchmarkRoot = '';
         const previousExitCode = process.exitCode;
+        // The double-failure path reports the fixture it could not remove
+        // through console.error. Capture it instead of letting it spill into
+        // the test output, and assert on it: the message must name the root
+        // that really stays behind (this test removes it again below).
+        const loggedErrors: string[] = [];
+        const previousConsoleError = console.error;
         try {
+          console.error = (...args: unknown[]) => {
+            loggedErrors.push(args.map((value) => String(value)).join(' '));
+          };
           const returned = await cli.runCli(['--rounds', '1', '--output', outputPath], {
             measure: async () => {
               throw new Error(measurementError);
@@ -249,6 +258,12 @@ describe('fulltext benchmark CLI and reports', () => {
           assert.equal(process.exitCode, 1);
           assert.ok(benchmarkRoot, `${name} cleanup hook must receive the real fixture root`);
           assert.equal(fs.existsSync(benchmarkRoot), true);
+          assert.ok(
+            loggedErrors.some((line) =>
+              line.includes(`benchmark cleanup failed; temporary root remains: ${benchmarkRoot}`)
+            ),
+            `${name} must report the fixture root it could not remove`
+          );
           const report = JSON.parse(fs.readFileSync(outputPath, 'utf8'));
           assert.deepEqual(returned, report);
           assert.equal(report.ok, false);
@@ -261,6 +276,7 @@ describe('fulltext benchmark CLI and reports', () => {
           assert.ok(Number.isFinite(completedAt), `${name} completedAt must be a timestamp`);
           assert.ok(completedAt >= generatedAt, `${name} completion must not precede generation`);
         } finally {
+          console.error = previousConsoleError;
           process.exitCode = previousExitCode;
           if (benchmarkRoot) fs.rmSync(benchmarkRoot, { recursive: true, force: true });
         }

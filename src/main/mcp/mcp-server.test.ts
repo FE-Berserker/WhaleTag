@@ -181,3 +181,11 @@ describe('mcp-server lifecycle', () => {
     }
   });
 });
+
+// Registered after the stop hook above (root-level hooks run in registration
+// order): the scratch userData is removed once the listener is down, so a
+// test run no longer leaves a whaletag-mcp-server-* directory in the temp
+// folder.
+after(() => {
+  fs.rmSync(TMP_USER_DATA, { recursive: true, force: true });
+});

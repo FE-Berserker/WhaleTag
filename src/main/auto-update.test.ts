@@ -3,7 +3,7 @@ import path from 'node:path';
 import fs from 'node:fs';
 import Module from 'node:module';
 import { EventEmitter } from 'node:events';
-import { describe, it, before } from 'node:test';
+import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 
 /**
@@ -24,6 +24,11 @@ fs.writeFileSync(
   path.join(APP_DIR, 'package.json'),
   JSON.stringify({ name: 'whaletag', version: '0.5.0' })
 );
+// The scratch app directory lives for the whole file and is removed once at
+// the end; without this hook every test run left it in the temp folder.
+after(() => {
+  fs.rmSync(APP_DIR, { recursive: true, force: true });
+});
 
 class FakeUpdater extends EventEmitter {
   autoDownload = true;

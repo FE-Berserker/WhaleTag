@@ -1,4 +1,4 @@
-import { before, describe, it } from 'node:test';
+import { after, before, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'path';
 import os from 'os';
@@ -11,7 +11,6 @@ import { promises as fsp, existsSync } from 'fs';
  * mcp-config.test.ts) so the module writes into a scratch directory.
  */
 const originalLoad = (Module as any)._load;
-let userData = '';
 
 (Module as any)._load = function (request: string, ...rest: unknown[]) {
   if (request === 'electron') {
@@ -23,8 +22,21 @@ let userData = '';
 type PersistModule = typeof import('./persist-storage');
 let mod: PersistModule;
 
+// One scratch userData for the whole file: `persistDir()` caches its path on
+// first use, so every test has to write into the directory the first test
+// used. It is removed once, at the end. Removing it after the first test (as
+// this file used to) let the later tests re-create it through their own
+// mkdir calls, so every test run left an empty whale-persist-* directory in
+// the temp folder.
+let userData = '';
+
 before(async () => {
   mod = await import('./persist-storage');
+  userData = await tmpDir();
+});
+
+after(async () => {
+  await fsp.rm(userData, { recursive: true, force: true });
 });
 
 async function tmpDir(): Promise<string> {
@@ -33,16 +45,11 @@ async function tmpDir(): Promise<string> {
 
 describe('redux-persist file storage', () => {
   it('round-trips a blob and deletes it (ENOENT on the second delete is fine)', async () => {
-    userData = await tmpDir();
-    try {
-      await mod.persistWrite('whale-root', '{"a":1}');
-      assert.equal(await mod.persistRead('whale-root'), '{"a":1}');
-      await mod.persistDelete('whale-root');
-      assert.equal(await mod.persistRead('whale-root'), null);
-      await mod.persistDelete('whale-root'); // absent → resolves, not an error
-    } finally {
-      await fsp.rm(userData, { recursive: true, force: true });
-    }
+    await mod.persistWrite('whale-root', '{"a":1}');
+    assert.equal(await mod.persistRead('whale-root'), '{"a":1}');
+    await mod.persistDelete('whale-root');
+    assert.equal(await mod.persistRead('whale-root'), null);
+    await mod.persistDelete('whale-root'); // absent → resolves, not an error
   });
 
   it('rejects a non-ENOENT read failure instead of returning null', async () => {
