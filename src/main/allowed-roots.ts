@@ -107,6 +107,10 @@ export function assertLexicallyWithinAllowedRoot(target: string): void {
       `Refused: path is outside any configured location (${target})`
     );
   }
+  // Still filesystem-free (path.resolve only normalises the string).
+  if (isUnderOneOf(foldPath(path.resolve(target)), protectedDirs)) {
+    throw new Error(refusedProtected(target));
+  }
 }
 
 /**
@@ -125,11 +129,70 @@ export function assertWithinAllowedRoot(target: string): void {
   const norm = foldPath(resolveGuardPath(target));
   for (const root of allowedRoots) {
     const rootPrefix = root.endsWith(path.sep) ? root : root + path.sep;
-    if (norm === root || norm.startsWith(rootPrefix)) return;
+    if (norm === root || norm.startsWith(rootPrefix)) {
+      // Checked on the resolved path too, so a link inside the location that
+      // leads into the data folder is refused like the plain spelling.
+      if (isUnderOneOf(norm, protectedDirs)) throw new Error(refusedProtected(target));
+      return;
+    }
   }
   throw new Error(
     `Refused: path is outside any configured location (${target})`
   );
+}
+
+/** True when `target` is `root` or lies below one of `roots` (already folded). */
+function isUnderOneOf(target: string, roots: readonly string[]): boolean {
+  for (const root of roots) {
+    const prefix = root.endsWith(path.sep) ? root : root + path.sep;
+    if (target === root || target.startsWith(prefix)) return true;
+  }
+  return false;
+}
+
+function refusedProtected(target: string): string {
+  return `Refused: ${target} is inside the app's own data folder, which no file channel may touch`;
+}
+
+/**
+ * Folders no file channel may read or write, even when a configured location
+ * contains them (folded like `allowedRoots`).
+ *
+ * WhaleTag's data folder holds the persisted store, the approved-command
+ * list and the known-roots trust record. A user who opens a parent of it —
+ * all of `%APPDATA%`, a home directory — would otherwise hand a compromised
+ * renderer the files that decide what the renderer itself may do next
+ * launch: rewriting `approved-command-templates.json` turns every later
+ * `shell:runCommand` into a no-approval launch, deleting `known-roots.json`
+ * re-arms the first-run trust prompt, and the persisted store is writable
+ * state the app restores as its own.
+ */
+const protectedDirs: string[] = [];
+
+/** Replace the protected folders. Pass real, existing directories. */
+export function setProtectedDirs(dirs: readonly string[]): void {
+  protectedDirs.length = 0;
+  for (const dir of dirs ?? []) {
+    try {
+      protectedDirs.push(foldPath(realpathSync(dir)));
+    } catch {
+      protectedDirs.push(foldPath(path.resolve(dir)));
+    }
+  }
+}
+
+/**
+ * True when `target` is (or lies below) a protected folder. Filesystem-free:
+ * compares the normalised spelling, so pass a path that is already resolved
+ * when it may contain links (the LAN server hands in a `realpath` result).
+ */
+export function isProtectedDir(target: string): boolean {
+  if (protectedDirs.length === 0) return false;
+  try {
+    return isUnderOneOf(foldPath(path.resolve(target)), protectedDirs);
+  } catch {
+    return false;
+  }
 }
 
 /**

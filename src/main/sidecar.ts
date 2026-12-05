@@ -229,7 +229,7 @@ async function migrateLatLngInPlace(
   const next: Record<string, SidecarMeta> = {};
   for (const [name, meta] of Object.entries(files)) {
     const { next: migrated, changed: c } = migrateLatLngToTag(meta as LegacySidecarMeta);
-    next[name] = migrated;
+    setEntry(next, name, migrated);
     if (c) changed = true;
   }
   if (!changed) return files;
@@ -257,7 +257,7 @@ async function migrateLatLngInPlace(
     const merged: Record<string, SidecarMeta> = { ...fresh.files };
     for (const name of Object.keys(merged)) {
       const { next: migrated } = migrateLatLngToTag(merged[name] as LegacySidecarMeta);
-      merged[name] = migrated;
+      setEntry(merged, name, migrated);
     }
     await persistWsd(dirPath, merged);
     return merged;
@@ -346,7 +346,7 @@ async function readLegacySidecars(dirPath: string): Promise<LegacySidecarSnapsho
     if (parsed && typeof parsed === 'object') {
       const baseName = path.basename(filePath).slice(0, -'.json'.length);
       const meta = parsed as SidecarMeta;
-      if (!isSidecarEmpty(meta)) files[baseName] = meta;
+      if (!isSidecarEmpty(meta)) setEntry(files, baseName, meta);
       parsedPaths.push(filePath);
     } else {
       // Valid JSON but not an object: unusable, but keep the bytes anyway.
@@ -427,14 +427,48 @@ async function migrateLegacySidecars(
   return legacy.files;
 }
 
+/** A file's sidecar as stored in a directory's `files` map. */
+type SidecarFiles = Record<string, SidecarMeta>;
+
+/**
+ * Own-property lookup. A `files` map is a plain object parsed from JSON, so a
+ * file named `constructor`, `toString` or `__proto__` would otherwise resolve
+ * to a member of `Object.prototype` instead of "no sidecar" — and a function
+ * value is not cloneable over IPC, which failed the whole folder's read.
+ */
+function ownEntry(
+  files: SidecarFiles | null | undefined,
+  name: string
+): SidecarMeta | undefined {
+  if (!files || !Object.prototype.hasOwnProperty.call(files, name)) return undefined;
+  return files[name];
+}
+
+function hasEntry(files: SidecarFiles, name: string): boolean {
+  return Object.prototype.hasOwnProperty.call(files, name);
+}
+
+/**
+ * Defines — never assigns — an entry. Map keys are file names the user
+ * controls, and `files['__proto__'] = meta` would swap the object's prototype
+ * instead of adding an entry, so the sidecar vanished at the next
+ * `JSON.stringify`.
+ */
+function setEntry(files: SidecarFiles, name: string, meta: SidecarMeta): void {
+  Object.defineProperty(files, name, {
+    value: meta,
+    enumerable: true,
+    writable: true,
+    configurable: true,
+  });
+}
+
 /**
  * Loads a directory's files map, migrating legacy per-file sidecars on the
  * first miss. The caller MUST hold the directory lock whenever wsd.json may be
  * absent (i.e. the migration path can run).
  */
-async function loadFilesOrMigrate(
-  dirPath: string
-): Promise<Record<string, SidecarMeta>> {
+async function loadFilesOrMigrate(dirPath: string): Promise<SidecarFiles> {
   const wsd = await loadWsd(dirPath);
   if (wsd?.files) return wsd.files;
   return migrateLegacySidecars(dirPath);
@@ -459,7 +493,7 @@ export async function readSidecarsReadOnly(
   for (const [name, stored] of Object.entries(files)) {
     if (!wanted.has(name)) continue;
     const converted = migrateLatLngToTag(stored);
-    if (converted.next) out[name] = converted.next;
+    if (converted.next) setEntry(out, name, converted.next);
   }
   return out;
 }
@@ -476,11 +510,11 @@ export async function readSidecar(
     // Run the same lat/lng → tag migration as `readSidecars` so callers get
     // consistent data regardless of which entry point they use.
     const migrated = await migrateLatLngInPlace(dir, wsd.files);
-    return migrated[name] ?? null;
+    return ownEntry(migrated, name) ?? null;
   }
   // Slow path: legacy per-file sidecars may need migrating — under lock.
   const files = await withLock(dir, () => loadFilesOrMigrate(dir));
-  return files[name] ?? null;
+  return ownEntry(files, name) ?? null;
 }
 
 interface SidecarsCoreResult {
@@ -504,8 +538,8 @@ async function readSidecarsCore(
     files = await migrateLatLngInPlace(dirPath, files);
     const sidecars: Record<string, SidecarMeta> = {};
     for (const name of names) {
-      const meta = files[name];
-      if (meta) sidecars[name] = meta;
+      const meta = ownEntry(files, name);
+      if (meta) setEntry(sidecars, name, meta);
     }
     return { result: { sidecars, issues: [] } };
   } catch (error) {
@@ -622,7 +656,7 @@ export async function readSidecardsForPathsDetailed(
     // per file; healthy directories still flow into the partial result.
     if (result.status === 'rejected') continue;
     if (result.value.issues.length > 0) continue;
-    const meta = result.value.sidecars[name];
+    const meta = ownEntry(result.value.sidecars, name);
     if (meta) out[fp] = meta;
     else missing.push(fp);
   }
@@ -762,7 +796,7 @@ export async function writeSidecar(
     if (isSidecarEmpty(meta)) {
       delete next[name];
     } else {
-      next[name] = meta;
+      setEntry(next, name, meta);
     }
     await persistWsd(dir, next);
   });
@@ -786,13 +820,13 @@ export async function mutateSidecar(
   const name = path.basename(filePath);
   return withLock(dir, async () => {
     const files = await loadFilesOrMigrate(dir);
-    const before = files[name] ?? {};
+    const before = ownEntry(files, name) ?? {};
     const after = mutator({ ...before });
     const next = { ...files };
     if (isSidecarEmpty(after)) {
       delete next[name];
     } else {
-      next[name] = after;
+      setEntry(next, name, after);
     }
     await persistWsd(dir, next);
     return after;
@@ -822,7 +856,7 @@ export async function updateFileTags(
   const name = path.basename(filePath);
   return withLock(dir, async () => {
     const files = await loadFilesOrMigrate(dir);
-    const before = (files[name]?.tags ?? []).filter(
+    const before = (ownEntry(files, name)?.tags ?? []).filter(
       (t): t is string => typeof t === 'string'
     );
     const after = mutator(before);
@@ -836,17 +870,18 @@ export async function updateFileTags(
       }
     }
     const next = { ...files };
-    const existing = files[name];
+    const existing = ownEntry(files, name);
     if (deduped.length === 0 && (!existing || isSidecarEmpty(existing))) {
       delete next[name];
     } else {
-      next[name] = {
+      const merged = {
         ...existing,
         tags: deduped,
       };
+      setEntry(next, name, merged);
       // If tags are the only populated field and they're now empty, drop the
       // entry so an untagged file leaves the sparse store sparse.
-      if (isSidecarEmpty(next[name])) delete next[name];
+      if (isSidecarEmpty(merged)) delete next[name];
     }
     await persistWsd(dir, next);
     return { before, after: deduped };
@@ -865,7 +900,7 @@ export async function removeSidecar(filePath: string): Promise<void> {
   const name = path.basename(filePath);
   await withLock(dir, async () => {
     const wsd = await loadWsd(dir);
-    if (!wsd?.files || !(name in wsd.files)) {
+    if (!wsd?.files || !hasEntry(wsd.files, name)) {
       await fsp
         .rm(legacySidecarPath(filePath), { force: true })
         .catch(() => undefined);
@@ -898,11 +933,11 @@ export async function moveSidecar(
       // per-file sidecars must get migrated first, otherwise the rename lands
       // on an empty map and the metadata is silently left behind.
       const files = await loadFilesOrMigrate(oldDir);
-      if (!(oldName in files)) return;
-      const meta = files[oldName];
+      if (!hasEntry(files, oldName)) return;
+      const meta = ownEntry(files, oldName);
       const next = { ...files };
       delete next[oldName];
-      next[newName] = meta;
+      setEntry(next, newName, meta as SidecarMeta);
       await persistWsd(oldDir, next);
     });
     return;
@@ -915,7 +950,7 @@ export async function moveSidecar(
   // over wipe.
   const meta = await withLock(oldDir, async () => {
     const files = await loadFilesOrMigrate(oldDir);
-    return files[oldName] ?? null;
+    return ownEntry(files, oldName) ?? null;
   });
   if (!meta) return;
 
@@ -929,7 +964,7 @@ export async function moveSidecar(
   // re-tagged in between, keep the newer entry (never delete fresh data).
   await withLock(oldDir, async () => {
     const files = await loadFilesOrMigrate(oldDir);
-    const current = files[oldName];
+    const current = ownEntry(files, oldName);
     if (!current || JSON.stringify(current) !== JSON.stringify(meta)) return;
     const next = { ...files };
     delete next[oldName];
@@ -949,7 +984,7 @@ export async function copySidecar(
 
   const meta = await withLock(srcDir, async () => {
     const files = await loadFilesOrMigrate(srcDir);
-    return files[srcName] ?? null;
+    return ownEntry(files, srcName) ?? null;
   });
   if (!meta) return;
 

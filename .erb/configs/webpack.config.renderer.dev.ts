@@ -3,6 +3,7 @@ import { merge } from 'webpack-merge';
 import HtmlWebpackPlugin from 'html-webpack-plugin';
 import { createBase } from './webpack.config.base';
 import { RENDERER_SRC, DEV_SERVER_PORT, ROOT_PATH } from './webpack.paths';
+import { buildShellCsp } from '../../src/shared/shell-csp';
 
 /**
  * Dev build for the RENDERER process.
@@ -49,18 +50,10 @@ export default merge(createBase({ esnext: true }), {
       filename: 'index.html',
       chunks: ['main'],
       favicon: path.resolve(ROOT_PATH, 'resources', 'icon.ico'),
+      // Same function as the response header main.ts sends (configureCsp) and
+      // as the production meta; dev only differs in HMR/eval/dev-server sources.
       templateParameters: () => ({
-        // Dev CSP must allow webpack HMR (unsafe-eval + localhost WS).
-        csp: [
-          "default-src 'self'",
-          "script-src 'self' 'unsafe-inline' 'unsafe-eval' whale-extension://*",
-          "style-src 'self' 'unsafe-inline' whale-extension://*",
-          "img-src 'self' data: blob: https: http: whale-extension://*",
-          "media-src 'self' blob: whale-extension://*",
-          "font-src 'self' data: whale-extension://*",
-          "frame-src 'self' whale-extension://*",
-          "connect-src 'self' http://localhost:4002 ws://localhost:4002",
-        ].join('; '),
+        csp: buildShellCsp({ development: true }),
       }),
     }),
   ],

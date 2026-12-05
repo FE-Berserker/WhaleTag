@@ -17,7 +17,7 @@ import type {
 import type { SearchQuery } from '../../shared/search-query';
 import type { IndexEntry } from '../../shared/ipc-types';
 import { mergeTags } from '../../shared/tags';
-import { getAllowedRoots } from '../allowed-roots';
+import { getAllowedRoots, isProtectedDir } from '../allowed-roots';
 import { mapWithConcurrency } from '../concurrency';
 import { readSidecarsReadOnly } from '../sidecar';
 import { workerLanIndexReader, type LanIndexReader } from './index-reader';
@@ -298,6 +298,9 @@ async function resolveEntry(
   if (!isInside(root.realPath, realPath)) {
     throw new HttpError(403, 'Entry is outside the root');
   }
+  // The app's own data folder (when a location contains it) is served to no
+  // one — not found, like the hidden metadata segments above.
+  if (isProtectedDir(realPath)) throw new HttpError(404, 'Entry not found');
   const targetRelative = path.relative(root.realPath, realPath);
   if (hasHiddenMetadataSegment(targetRelative)) {
     throw new HttpError(404, 'Entry not found');

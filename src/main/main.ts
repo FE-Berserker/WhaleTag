@@ -46,13 +46,17 @@ import { buildMenu } from './menu';
 import {
   assertLexicallyWithinAllowedRoot,
   assertWithinAllowedRoot,
+  setProtectedDirs,
 } from './allowed-roots';
 import { initKnownRoots } from './known-roots';
 import { getWhaleAppVersion } from './app-version';
 import { logInfo } from './log';
 import { decodeWhaleFileUrl } from '../shared/whale-file-url';
+import { buildShellCsp } from '../shared/shell-csp';
 import { createFileRangeResponse } from './protocol-range';
+import { installFrameNavigationGuard } from './frame-navigation';
 import {
+  isScriptableDocumentMime,
   resolveExtensionRequest,
   mimeForPath,
 } from './extension-protocol';
@@ -215,6 +219,12 @@ function createWindow(): void {
     }
   });
 
+  // Extension iframes are the shell's only sub-frames, and a frame can always
+  // navigate itself (sandboxing does not stop that). Pin sub-frames to the
+  // schemes CSP `frame-src` already allows so an extension that redirects
+  // itself keeps neither its WindowProxy nor the host's message channel.
+  installFrameNavigationGuard(mainWindow.webContents);
+
   if (isDev) {
     mainWindow.loadURL(DEV_SERVER_URL);
     mainWindow.webContents.openDevTools({ mode: 'detach' });
@@ -309,32 +319,13 @@ function attachRendererCrashGuard(win: BrowserWindow): void {
 }
 
 /**
- * Locks down what the renderer is allowed to load. Dev permits the webpack dev
- * server (+ its HMR websocket / eval); production is strict 'self'. Styles stay
- * 'unsafe-inline' because MUI/emotion inject runtime styles. Images/fonts allow
- * data:/blob: (file icons, generated previews). object-src allows blob: so the
- * sandboxed PDF viewer extension can embed a native PDF renderer.
+ * Locks down what the renderer is allowed to load. The policy itself lives in
+ * `src/shared/shell-csp.ts` — the same function webpack uses for the `<meta>`
+ * in `dist/renderer/index.html`, because the browser enforces the intersection
+ * of meta and header and two copies drifted apart before.
  */
 function configureCsp(): void {
-  const directives = [
-    "default-src 'self'",
-    isDev
-      ? "script-src 'self' 'unsafe-inline' 'unsafe-eval' http://localhost:4002 whale-extension://*"
-      : "script-src 'self' whale-extension://*",
-    "style-src 'self' 'unsafe-inline' blob: whale-extension://*",
-    // Map tiles (Mapique) are loaded as <img> from OSM or a user-configured
-    // tile server, so allow remote http(s) image sources here.
-    "img-src 'self' data: blob: https: http: whale-extension://* whale-file://*",
-    "media-src 'self' blob: whale-extension://* whale-file://*",
-    "font-src 'self' data: blob: whale-extension://*",
-    "frame-src 'self' data: blob: whale-extension://*",
-    isDev
-      ? "connect-src 'self' http://localhost:4002 ws://localhost:4002 whale-extension: whale-file: data: blob:"
-      : "connect-src 'self' whale-extension: whale-file: data: blob:",
-    "worker-src 'self' blob: whale-extension://*",
-    "object-src 'self' blob:",
-    "base-uri 'self'",
-  ].join('; ');
+  const directives = buildShellCsp({ development: isDev });
 
   session.defaultSession.webRequest.onHeadersReceived((details, callback) => {
     // Do not stack the main-process directives on top of extension documents.
@@ -607,6 +598,11 @@ function bootstrap(): void {
   // compromised renderer cannot register an arbitrary directory
   // (known-roots.ts; missing file = fresh install/upgrade → seeds once).
   initKnownRoots(app.getPath('userData'));
+  // The data folder itself is off-limits to every file channel, even when a
+  // location contains it (a user who opens all of %APPDATA%): the persisted
+  // store, the approved-command list and the trust record above decide what
+  // the renderer may do on the next launch (allowed-roots.ts).
+  setProtectedDirs([app.getPath('userData')]);
   registerIpcHandlers();
   // docs/04 §10: forward index-worker build progress to the renderer
   // (SearchBar's index build + Settings → Full-text builds). Broadcast to
@@ -991,9 +987,10 @@ function registerExtensionProtocol(): void {
         'Content-Type': result.mime,
         'Cache-Control': 'no-cache',
       });
-      // Documents get the synthesized policy; sub-resources do not (a CSP
-      // header on a script/chunk response is ignored by the browser anyway).
-      if (result.mime.startsWith('text/html')) {
+      // Documents get the synthesized policy (HTML, and SVG when it is
+      // navigated to as a document); sub-resources do not (a CSP header on a
+      // script/chunk response is ignored by the browser anyway).
+      if (isScriptableDocumentMime(result.mime)) {
         const extensionId = parseExtensionUrl(request.url)?.hostname ?? '';
         const { csp, known } = buildExtensionCspHeader(
           cspManifest,

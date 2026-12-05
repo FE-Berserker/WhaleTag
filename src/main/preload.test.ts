@@ -102,9 +102,11 @@ function loadBridge(): Bridge {
       },
     },
     webUtils: {
+      // Stands in for webUtils.getPathForFile: a real dropped File carries a
+      // path; a File the page built itself (Blob / fetch) resolves to ''.
       getPathForFile: (file: unknown): string => {
         pathForFileCalls.push(file);
-        return '/resolved/from/webUtils';
+        return (file as { path?: string }).path ?? '';
       },
     },
   };
@@ -145,7 +147,7 @@ describe('preload bridge — exposed shape', () => {
       'listDirectory',
       'readFile',
       'setAllowedRoots',
-      'importExternal',
+      'importExternalFiles',
       'setUserCommandTemplates',
       'runCommand',
       'openNative',
@@ -170,7 +172,6 @@ describe('preload bridge — exposed shape', () => {
       'onMcpApprovalRequest',
       'onMcpAddLocationRequest',
       'reportRendererError',
-      'getPathForFile',
       'startFileDrag',
       'onAppUpdateEvent',
     ];
@@ -199,7 +200,7 @@ describe('preload bridge — invoke channels', () => {
 
     await api.listDirectory('/dir');
     await api.setAllowedRoots(['/root']);
-    await api.importExternal(['/src/a.png'], '/dest');
+    await api.importExternalFiles([{ path: '/src/a.png' }], '/dest');
     await api.zipEntries(['/a.txt'], '/out.zip');
     await api.writeSidecar('/a.txt', { tags: ['x'] });
     await api.persistWrite('wtag-persist', '{}');
@@ -333,10 +334,27 @@ describe('preload bridge — push channels', () => {
 });
 
 describe('preload bridge — dropped files', () => {
-  it('getPathForFile delegates to webUtils (File.path is gone in Electron ≥32)', () => {
+  it('importExternalFiles resolves each dropped File with webUtils and skips the pathless ones', async () => {
     const { api } = loadBridge();
-    const file = { name: 'a.png' };
-    assert.equal(api.getPathForFile(file), '/resolved/from/webUtils');
-    assert.deepEqual(pathForFileCalls, [file]);
+    const dropped = { path: '/os/a.png' };
+    const pageBuilt = { name: 'made-up.txt' }; // Blob-backed: no path
+
+    await api.importExternalFiles([dropped, pageBuilt, { path: '/os/b' }], '/dest');
+
+    assert.deepEqual(pathForFileCalls, [dropped, pageBuilt, { path: '/os/b' }]);
+    assert.deepEqual(invokes, [
+      {
+        channel: 'fs:importExternal',
+        args: [['/os/a.png', '/os/b'], '/dest'],
+      },
+    ]);
+  });
+
+  it('never lets the renderer name a source path itself (File.path is gone in Electron ≥32)', () => {
+    const { api } = loadBridge();
+    // No string-path import and no path lookup on the bridge: the only way
+    // to reach `fs:importExternal` is with File objects the OS handed over.
+    assert.equal(api.importExternal, undefined);
+    assert.equal(api.getPathForFile, undefined);
   });
 });

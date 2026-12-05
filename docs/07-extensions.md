@@ -81,7 +81,7 @@ src/extensions/
 
 宿主把拖入图片转为 data URL 时走 `fs:readFileBase64`:Main 先过 allowedRoots,再用 `Buffer.toString('base64')`;Renderer 不再逐字节拼十六进制或调用 `btoa`。二进制查看器/编辑器(如 heic-viewer、font-viewer)打开文件同样走 `fs:readFileBase64`:renderer 直接拿到 base64 字符串,不返回 `ArrayBuffer`,文件大小由 base64 长度换算。
 
-**安全**:iframe sandbox = `allow-same-origin allow-scripts allow-modals allow-downloads`;Host 只接受 `event.source === iframe.contentWindow`;每个扩展 HTML 自带 CSP meta,协议响应另下发同一策略的 CSP 响应头(见下)。
+**安全**:iframe sandbox = `allow-same-origin allow-scripts allow-modals allow-downloads`;Host 只接受 `event.source === iframe.contentWindow` 且 `event.origin === whale-extension://<extId>` 的消息;每个扩展 HTML 自带 CSP meta,协议响应另下发同一策略的 CSP 响应头(见下)。
 
 CSP 不手抄在 8 份 `index.html` 里,而是由 [src/extensions/shared/csp-policy.json](../src/extensions/shared/csp-policy.json) 单一维护,分两条通道下发同一份策略:
 
@@ -232,5 +232,5 @@ Draw.io 的本地 Link/Lightbox 会请求 `drawio-assets` 目录 URL。`extensio
 ## 9. 架构审阅遗留(2026-07-18)
 
 - ✅ **god-switch 已拆**(2026-07-18):`request* → reply` 类 RPC 消息下沉到 [extension-host/rpc-cases.ts](../src/renderer/components/extension-host/rpc-cases.ts) —— 通用 `forwardRpc` helper 负责 ipcApi 调用 → 成功回包 / 错误回包,各 case 只给 reply 构造器;`createRpcHandler` 返回"是否处理"判别,非 RPC 消息回落组件内 switch。当前唯一走该通道的是 `requestHeicWasm`(HEIC wasm 读取),测试见 [rpc-cases.test.ts](../src/renderer/components/extension-host/rpc-cases.test.ts)(reply 形状 / 错误兜底 / 非 RPC 回落)。
-- **postMessage `targetOrigin: '*'`**(ExtensionHost / extension-api.js 双向):接收端有 `event.source === iframe.contentWindow` 校验所以不算漏洞,但 `whale-extension://` 是特权 scheme,发往 iframe 的消息对同窗口任何 message 监听者可见,应收窄为具体 origin。
+- ✅ **消息来源双向收紧**(2026-12-06):接收端 `ExtensionHost` 除 `event.source === iframe.contentWindow` 外还要求 `event.origin === whale-extension://<extId>`([extension-types.ts](../src/shared/extension-types.ts) `extensionOrigin`)——frame 可以导航自己而 WindowProxy 不变,只比 `source` 时把自己重定向到远程站点的扩展仍能冒充自己;主进程 `will-frame-navigate`([frame-navigation.ts](../src/main/frame-navigation.ts))同时把子 frame 钉在 `whale-extension:` / `about:` / `blob:` / `data:` 上。发送端宿主 → iframe 的 `targetOrigin` 已收窄为具体 origin。**遗留**:扩展 → 宿主(`extension-api.js` 的 `window.parent.postMessage`)仍是 `'*'`——宿主父级在生产是 `file:`、开发是 dev server,扩展侧拿不到可用的 origin 字面量;宿主侧的 origin 校验是这里真正的执行面。
 - **扩展页 CSP 分两条通道**(2026-11-23):`frame-ancestors` / `sandbox` 只能经响应头生效,所以 `csp-policy.generated.json` 与 `extension-csp.ts` 是真正执行面;**meta 不再带 `frame-ancestors`**(Chromium 每次加载都会对该指令打 console error,真机 smoke 断言 console 零错误),meta 只保留其余指令。取舍是 **fail-closed**:清单缺失或扩展 id 未知时退回内置 baseline 并 `console.warn`——此时 unsafe-eval 类追加项(仅 drawio/heic 需要)会丢失,这两个扩展可能加载失败,宁可白屏也不静默放行任意嵌入;因此 dist 扩展产物与主进程必须同版本发布(构建脚本与 `main.ts` 读同一文件名,`build-extensions.test.ts` 断言两者一致)。

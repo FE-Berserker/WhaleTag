@@ -35,7 +35,8 @@ import { promises as fsp } from 'fs';
 import os from 'os';
 import path from 'path';
 import { pathToFileURL } from 'url';
-import { setAllowedRoots, getAllowedRoots } from './allowed-roots';
+import { setAllowedRoots, getAllowedRoots, setReadOnlyRoots } from './allowed-roots';
+import { clearPickedFiles, isPickedFile } from './picked-sources';
 import { closeAllWatchers } from './dir-watcher';
 import {
   __resetKnownRootsForTest,
@@ -68,6 +69,8 @@ const IPC_MODULE_SPECS = [
   './ipc/extensions',
   './ipc/window',
   './ipc/persist',
+  // Imported by `ipc/fs-write`; reads the `electron` stub at module load.
+  './executable-launch',
 ];
 
 function clearIpcModuleCache(): void {
@@ -93,6 +96,20 @@ interface TestRig {
   outcomes: ExecOutcome[];
   /** Directory paths the stubbed native folder dialog returns (empty = cancel). */
   dialogPaths: string[];
+  /** Path the stubbed native image-open dialog returns (empty = cancel). */
+  imageDialogPaths: string[];
+  /** Path the stubbed native save dialog returns (empty = cancel). */
+  saveDialogPaths: string[];
+  /** Every `shell.openPath` argument, in order. */
+  openPathCalls: string[];
+  /** Options of every `dialog.showMessageBox` the handlers showed. */
+  messageBoxes: { options: Record<string, unknown> }[];
+  /**
+   * Response index the next `dialog.showMessageBox` resolves with
+   * (0 = first button, 1 = second). Indexed per call; defaults to 1
+   * (Cancel) so a test must opt in to approve a launch.
+   */
+  messageBoxResponses: number[];
   registerIpcHandlers: () => void;
 }
 
@@ -137,6 +154,11 @@ async function buildRig(): Promise<TestRig> {
   const execFileCalls: { args: unknown[] }[] = [];
   const outcomes: ExecOutcome[] = [];
   const dialogPaths: string[] = [];
+  const imageDialogPaths: string[] = [];
+  const saveDialogPaths: string[] = [];
+  const openPathCalls: string[] = [];
+  const messageBoxes: { options: Record<string, unknown> }[] = [];
+  const messageBoxResponses: number[] = [];
 
   // Inject `electron` stub. `ipc.ts` uses named imports, which the
   // CommonJS interop layer resolves from the default export. Setting the
@@ -156,20 +178,48 @@ async function buildRig(): Promise<TestRig> {
       },
       // `openNative` resolves '' on success (Electron returns an error string
       // only on failure).
-      openPath: async () => '',
+      openPath: async (target: string) => {
+        openPathCalls.push(target);
+        return '';
+      },
     },
     dialog: {
-      showOpenDialog: async () => ({
-        canceled: dialogPaths.length === 0,
-        filePaths: [...dialogPaths],
+      // The folder picker asks for `openDirectory`, the image picker for
+      // `openFile`; each has its own scripted answer.
+      showOpenDialog: async (options?: { properties?: string[] }) => {
+        const paths = options?.properties?.includes('openFile')
+          ? imageDialogPaths
+          : dialogPaths;
+        return {
+          canceled: paths.length === 0,
+          filePaths: [...paths],
+        };
+      },
+      showSaveDialog: async () => ({
+        canceled: saveDialogPaths.length === 0,
+        filePath: saveDialogPaths[saveDialogPaths.length - 1],
       }),
+      // Approval prompts (`fs:openNative` launches, `shell:runCommand`):
+      // record the options and answer with the scripted button index.
+      showMessageBox: async (...args: unknown[]) => {
+        const last = args[args.length - 1] as Record<string, unknown>;
+        messageBoxes.push({ options: last });
+        const index = messageBoxes.length - 1;
+        return { response: messageBoxResponses[index] ?? 1, checkboxChecked: false };
+      },
     },
     clipboard: { writeText: () => undefined },
     nativeImage: {
       createFromPath: () => null,
       createFromBuffer: () => null,
     },
-    BrowserWindow: class {},
+    // Tests pass a bare `{}` as the IPC event, so no window is ever found
+    // and prompts render unparented.
+    BrowserWindow: class {
+      static fromWebContents(): null {
+        return null;
+      }
+    },
   };
   injectMock('electron', electronStub);
 
@@ -219,6 +269,11 @@ async function buildRig(): Promise<TestRig> {
     execFileCalls,
     outcomes,
     dialogPaths,
+    imageDialogPaths,
+    saveDialogPaths,
+    openPathCalls,
+    messageBoxes,
+    messageBoxResponses,
     registerIpcHandlers: mod.registerIpcHandlers,
   };
 }
@@ -479,6 +534,13 @@ describe('read-side allowedRoots guards', () => {
     );
   });
 
+  it('fs:openNative refuses outside paths before it would ever prompt', async () => {
+    const handler = rig.ipcHandlers.get('fs:openNative')!;
+    await assert.rejects(async () => handler({}, 'C:\\Windows\\System32\\cmd.exe'), /Refused/);
+    assert.equal(rig.messageBoxes.length, 0);
+    assert.equal(rig.openPathCalls.length, 0);
+  });
+
   it('thumbnail:load refuses a file outside every allowed root', async () => {
     const handler = rig.ipcHandlers.get('thumbnail:load')!;
     await assert.rejects(
@@ -550,6 +612,107 @@ describe('read-side allowedRoots guards', () => {
       async () => handler({}, path.join(root, 'a.txt')),
       /Refused/
     );
+  });
+});
+
+/**
+ * `shell.openPath` RUNS executables and scripts. Since the renderer can
+ * write files (`fs:createTextFile`), an unguarded `fs:openNative` let a
+ * compromised renderer execute a command with two IPC calls — bypassing the
+ * native approval `shell:runCommand` demands. Anything that would run now
+ * needs the user's OK in a native dialog; documents still open directly.
+ */
+describe('fs:openNative asks before launching a program or script', () => {
+  const originalPlatform = process.platform;
+  const originalPathext = process.env.PATHEXT;
+  let rig: TestRig;
+  let root: string;
+
+  beforeEach(async () => {
+    clearInjectedMocks();
+    rig = await buildRig();
+    root = await fsp.mkdtemp(path.join(os.tmpdir(), 'whale-launch-guard-'));
+    setAllowedRoots([root]);
+    setPlatform('win32');
+    process.env.PATHEXT = '.COM;.EXE;.BAT;.CMD';
+    rig.registerIpcHandlers();
+  });
+
+  afterEach(async () => {
+    setPlatform(originalPlatform);
+    if (originalPathext === undefined) delete process.env.PATHEXT;
+    else process.env.PATHEXT = originalPathext;
+    setAllowedRoots([]);
+    clearInjectedMocks();
+    clearIpcModuleCache();
+    await fsp.rm(root, { recursive: true, force: true });
+  });
+
+  it('opens a document with no prompt', async () => {
+    const doc = path.join(root, 'notes.txt');
+    await fsp.writeFile(doc, 'x');
+    await rig.ipcHandlers.get('fs:openNative')!({}, doc);
+    assert.deepEqual(rig.openPathCalls, [doc]);
+    assert.equal(rig.messageBoxes.length, 0);
+  });
+
+  it('prompts for a script the renderer could have written itself; Cancel opens nothing', async () => {
+    const script = path.join(root, 'payload.bat');
+    await fsp.writeFile(script, '@echo off');
+    // Cancelling is the user's choice, not a failure: the handler resolves.
+    await rig.ipcHandlers.get('fs:openNative')!({}, script);
+    assert.equal(rig.messageBoxes.length, 1);
+    assert.equal(rig.openPathCalls.length, 0);
+
+    const options = rig.messageBoxes[0].options;
+    assert.deepEqual(options.buttons, ['Open', 'Cancel']);
+    assert.equal(options.defaultId, 1, 'Enter must land on Cancel');
+    assert.equal(options.cancelId, 1, 'Escape must land on Cancel');
+    assert.match(String(options.detail), /payload\.bat/);
+  });
+
+  it('opens it once the user approves', async () => {
+    const program = path.join(root, 'tool.exe');
+    await fsp.writeFile(program, 'MZ');
+    rig.messageBoxResponses.push(0); // mutate in place: the stub closed over this array
+    await rig.ipcHandlers.get('fs:openNative')!({}, program);
+    assert.equal(rig.messageBoxes.length, 1);
+    assert.deepEqual(rig.openPathCalls, [program]);
+  });
+
+  it('sees through Win32 spelling tricks: trailing dot, trailing space, data stream', async () => {
+    const handler = rig.ipcHandlers.get('fs:openNative')!;
+    // `tool.exe.` resolves to `tool.exe`; `note.txt:payload.exe` addresses a
+    // stream. Neither can be created with those exact names on disk here, and
+    // the guard must not need the file to exist to refuse it.
+    for (const name of ['tool.exe.', 'tool.exe ', 'note.txt:payload.exe']) {
+      rig.messageBoxes.length = 0;
+      rig.openPathCalls.length = 0;
+      await handler({}, path.join(root, name));
+      assert.equal(rig.messageBoxes.length, 1, `${name} must prompt`);
+      assert.equal(rig.openPathCalls.length, 0, `${name} must not open unattended`);
+    }
+  });
+
+  it('honours PATHEXT as well as the built-in list', async () => {
+    process.env.PATHEXT = `${process.env.PATHEXT};.FOO`;
+    await rig.ipcHandlers.get('fs:openNative')!({}, path.join(root, 'plugin.foo'));
+    assert.equal(rig.messageBoxes.length, 1);
+    // A merely similar name is still a document.
+    await rig.ipcHandlers.get('fs:openNative')!({}, path.join(root, 'plugin.foobar'));
+    assert.equal(rig.messageBoxes.length, 1);
+    assert.equal(rig.openPathCalls.length, 1);
+  });
+
+  it('keeps the prompt for every executable type in the list', async () => {
+    const handler = rig.ipcHandlers.get('fs:openNative')!;
+    for (const ext of ['cmd', 'msi', 'ps1', 'vbs', 'js', 'lnk', 'url', 'scr', 'hta', 'reg']) {
+      rig.messageBoxes.length = 0;
+      rig.openPathCalls.length = 0;
+      await handler({}, path.join(root, `thing.${ext}`));
+      assert.equal(rig.messageBoxes.length, 1, `.${ext} must prompt`);
+      assert.equal(rig.openPathCalls.length, 0, `.${ext} must not open unattended`);
+    }
   });
 });
 
@@ -658,6 +821,148 @@ describe('fs:write handlers — confinement + failure-contract', () => {
     await assert.rejects(
       async () => handler({}, path.join(os.tmpdir(), 'whale-outside-del.txt'), false),
       /Refused/
+    );
+  });
+
+  it('fs:importExternal copies a dragged-in file from outside the locations, never overwriting', async () => {
+    // The source is legitimately outside: it is what the user dragged in.
+    // Provenance is the preload's job (it resolves real File objects), so
+    // main only checks the destination and the shape of the request.
+    const outside = path.join(os.tmpdir(), 'whale-dropped.txt');
+    await fsp.writeFile(outside, 'dropped');
+    await fsp.writeFile(path.join(root, 'whale-dropped.txt'), 'existing');
+    try {
+      const handler = rig.ipcHandlers.get('fs:importExternal')!;
+      const result = (await handler({}, [outside], root)) as {
+        copied: number;
+        errors: string[];
+        importedPaths: string[];
+      };
+      assert.equal(result.copied, 1);
+      assert.deepEqual(result.errors, []);
+      assert.equal(await fsp.readFile(path.join(root, 'whale-dropped.txt'), 'utf8'), 'existing');
+      assert.equal(await fsp.readFile(result.importedPaths[0], 'utf8'), 'dropped');
+    } finally {
+      await fsp.rm(outside, { force: true });
+    }
+  });
+
+  it('fs:importExternal refuses malformed sources instead of copying whatever they resolve to', async () => {
+    const handler = rig.ipcHandlers.get('fs:importExternal')!;
+    // The preload only ever sends resolved, non-empty paths; anything else
+    // did not come from a real drop.
+    for (const sources of ['/etc/passwd', ['', 'x'], [null], [42]]) {
+      await assert.rejects(
+        async () => handler({}, sources, root),
+        /Refused: import sources must be non-empty paths/
+      );
+    }
+    assert.deepEqual(await fsp.readdir(root), []);
+  });
+
+  it('fs:importExternal refuses a destination outside every allowed root', async () => {
+    const handler = rig.ipcHandlers.get('fs:importExternal')!;
+    const outsideDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'whale-outside-dest-'));
+    try {
+      await assert.rejects(
+        async () => handler({}, [path.join(root, 'a.txt')], outsideDir),
+        /Refused/
+      );
+    } finally {
+      await fsp.rm(outsideDir, { recursive: true, force: true });
+    }
+  });
+});
+
+/**
+ * Paths the user picked in a native dialog (picked-sources.ts). "Save image
+ * as…" and the folder-thumbnail source are the two places where a path
+ * outside every location is legitimately used; the grant that makes it
+ * possible must come from main's own dialog answer, never from the renderer.
+ */
+describe('paths the user picked in a native dialog', () => {
+  let rig: TestRig;
+  let root: string;
+  let outside: string;
+  const PNG_BASE64 = Buffer.from('png-bytes').toString('base64');
+
+  beforeEach(async () => {
+    clearInjectedMocks();
+    clearPickedFiles();
+    root = await fsp.mkdtemp(path.join(os.tmpdir(), 'whale-picked-root-'));
+    outside = await fsp.mkdtemp(path.join(os.tmpdir(), 'whale-picked-outside-'));
+    setAllowedRoots([root]);
+    rig = await buildRig();
+    rig.registerIpcHandlers();
+  });
+
+  afterEach(async () => {
+    clearPickedFiles();
+    setReadOnlyRoots([]);
+    setAllowedRoots([]);
+    clearInjectedMocks();
+    clearIpcModuleCache();
+    await Promise.all([
+      fsp.rm(root, { recursive: true, force: true }),
+      fsp.rm(outside, { recursive: true, force: true }),
+    ]);
+  });
+
+  it('fs:writeBinaryFile refuses a path outside every location on its own', async () => {
+    const target = path.join(outside, 'chart.png');
+    const handler = rig.ipcHandlers.get('fs:writeBinaryFile')!;
+    await assert.rejects(async () => handler({}, target, PNG_BASE64), /Refused/);
+    assert.deepEqual(await fsp.readdir(outside), []);
+  });
+
+  it('dialog:saveImage authorizes exactly one write to the path it returned', async () => {
+    const target = path.join(outside, 'chart.png');
+    rig.saveDialogPaths.push(target);
+    const save = rig.ipcHandlers.get('dialog:saveImage')!;
+    const write = rig.ipcHandlers.get('fs:writeBinaryFile')!;
+
+    assert.equal(await save({}, path.join(root, 'chart.png')), target);
+    await write({}, target, PNG_BASE64);
+    assert.equal(await fsp.readFile(target, 'utf8'), 'png-bytes');
+
+    // The grant is spent: the same path is just an outside path again.
+    await assert.rejects(async () => write({}, target, PNG_BASE64), /Refused/);
+    assert.equal(await fsp.readFile(target, 'utf8'), 'png-bytes', 'untouched');
+  });
+
+  it('a cancelled save dialog authorizes nothing', async () => {
+    const save = rig.ipcHandlers.get('dialog:saveImage')!;
+    assert.equal(await save({}, path.join(root, 'chart.png')), null);
+    const target = path.join(outside, 'chart.png');
+    await assert.rejects(
+      async () => rig.ipcHandlers.get('fs:writeBinaryFile')!({}, target, PNG_BASE64),
+      /Refused/
+    );
+  });
+
+  it('a saved path inside a read-only location is still refused', async () => {
+    const target = path.join(root, 'chart.png');
+    rig.saveDialogPaths.push(target);
+    setReadOnlyRoots([root]);
+    await rig.ipcHandlers.get('dialog:saveImage')!({}, target);
+    await assert.rejects(
+      async () => rig.ipcHandlers.get('fs:writeBinaryFile')!({}, target, PNG_BASE64),
+      /read-only/
+    );
+  });
+
+  it('dialog:openImageFile registers its answer; thumbnail sources get nothing else', async () => {
+    const image = path.join(outside, 'cover.jpg');
+    rig.imageDialogPaths.push(image);
+    const picked = await rig.ipcHandlers.get('dialog:openImageFile')!({});
+    assert.equal(picked, image);
+    assert.equal(isPickedFile(image), true);
+
+    // Without a pick the set handlers refuse before any image is decoded.
+    const setThumbnail = rig.ipcHandlers.get('thumbnail:setFolderThumbnail')!;
+    await assert.rejects(
+      async () => setThumbnail({}, root, path.join(outside, 'id_rsa')),
+      /Refused: image source was not picked by the user/
     );
   });
 });

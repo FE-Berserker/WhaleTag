@@ -7,6 +7,7 @@ import {
   writeSidecar,
   readSidecar,
   readSidecars,
+  readSidecarsDetailed,
   readSidecarsReadOnly,
   readSidecardsForPaths,
   removeSidecar,
@@ -33,6 +34,48 @@ describe('aggregated sidecar store (wsd.json)', () => {
       const meta = await readSidecar(filePath(dir, 'a.txt'));
       assert.deepEqual(meta?.tags, ['x', 'y']);
       assert.ok(existsSync(wsd(dir)), 'wsd.json created');
+    } finally {
+      await fsp.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('treats names that collide with Object.prototype members as ordinary names', async () => {
+    const dir = await tmpDir();
+    try {
+      // A `files` map is a plain object. Without an own-property lookup these
+      // names resolved to inherited members: `constructor` read back as the
+      // `Object` function (which cannot cross IPC, failing the whole folder),
+      // and assigning `files['__proto__']` swapped the prototype instead of
+      // storing the sidecar, so it was lost on the next write.
+      const oddNames = ['constructor', 'toString', '__proto__', 'hasOwnProperty'];
+      for (const name of oddNames) {
+        await writeSidecar(filePath(dir, name), { tags: ['odd'] });
+      }
+      for (const name of oddNames) {
+        assert.deepEqual((await readSidecar(filePath(dir, name)))?.tags, ['odd']);
+      }
+      const stored = JSON.parse(await fsp.readFile(wsd(dir), 'utf8'));
+      assert.deepEqual(Object.keys(stored.files).sort(), [...oddNames].sort());
+
+      assert.equal(await readSidecar(filePath(dir, 'valueOf')), null, 'no sidecar of its own');
+      const wanted = ['constructor', 'valueOf', 'missing.txt'];
+      assert.deepEqual(Object.keys(await readSidecars(dir, wanted)), ['constructor']);
+      const detailed = await readSidecarsDetailed(dir, wanted);
+      assert.deepEqual(Object.keys(detailed.sidecars), ['constructor']);
+      const across = await readSidecardsForPaths(wanted.map((name) => filePath(dir, name)));
+      assert.deepEqual(Object.keys(across), [filePath(dir, 'constructor')]);
+      assert.equal(typeof across[filePath(dir, 'constructor')], 'object');
+
+      const tagged = await updateFileTags(filePath(dir, '__proto__'), (tags) => [
+        ...tags,
+        'two',
+      ]);
+      assert.deepEqual(tagged, { before: ['odd'], after: ['odd', 'two'] });
+      assert.deepEqual((await readSidecar(filePath(dir, '__proto__')))?.tags, ['odd', 'two']);
+
+      await moveSidecar(filePath(dir, 'constructor'), filePath(dir, 'renamed'));
+      assert.deepEqual((await readSidecar(filePath(dir, 'renamed')))?.tags, ['odd']);
+      assert.equal(await readSidecar(filePath(dir, 'constructor')), null);
     } finally {
       await fsp.rm(dir, { recursive: true, force: true });
     }

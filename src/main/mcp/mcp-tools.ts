@@ -708,8 +708,10 @@ export function registerMcpTools(server: McpServer): void {
         'custom values already present in the location.',
       inputSchema: {
         paths: z.array(z.string()).min(1).max(500),
-        add: z.array(z.string()).max(50).default([]),
-        remove: z.array(z.string()).max(50).default([]),
+        // 200 characters per tag matches what the tag editor accepts: an
+        // unbounded string would be persisted into every file's sidecar.
+        add: z.array(z.string().max(200)).max(50).default([]),
+        remove: z.array(z.string().max(200)).max(50).default([]),
       },
     },
     async ({ paths, add, remove }) => {

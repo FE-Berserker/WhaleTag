@@ -20,7 +20,11 @@ import assert from 'node:assert/strict';
 import path from 'path';
 import os from 'os';
 import { promises as fsp } from 'fs';
-import { resolveExtensionRequest, isWithinRoot } from './extension-protocol';
+import {
+  isScriptableDocumentMime,
+  isWithinRoot,
+  resolveExtensionRequest,
+} from './extension-protocol';
 import { CASE_INSENSITIVE_FS } from './path-fold';
 
 let EXT_ROOT: string;
@@ -280,6 +284,45 @@ describe('resolveExtensionRequest — error branches', () => {
     assert.equal(r.ok, false);
     if (r.ok) return;
     assert.equal(r.status, 400);
+  });
+
+  it('never echoes the install path in an error body', async () => {
+    // A file used as a path segment fails realpath with a code that is neither
+    // ENOENT nor EISDIR on some platforms (ENOTDIR) and with ENOENT on others.
+    // Either way the body goes back to the extension frame and must not carry
+    // Node's message, which quotes the absolute path.
+    for (const relPath of ['index.html/nope.js', 'sub/dir/nested.txt/x.css']) {
+      const r = await resolveExtensionRequest(
+        `whale-extension://text-editor/${relPath}`,
+        EXT_ROOT
+      );
+      assert.equal(r.ok, false);
+      if (r.ok) continue;
+      assert.equal(r.msg.includes(PARENT_DIR), false, `body leaked the root: ${r.msg}`);
+      assert.equal(r.msg.includes(EXT_ROOT), false, `body leaked the root: ${r.msg}`);
+      if (r.status === 500) {
+        assert.match(r.msg, /^whale-extension (realpath|read) failed: [A-Z]+$/);
+      } else {
+        assert.equal(r.status, 404);
+      }
+    }
+  });
+});
+
+describe('isScriptableDocumentMime', () => {
+  it('covers the MIME types that become a script-running document', () => {
+    assert.equal(isScriptableDocumentMime('text/html; charset=utf-8'), true);
+    assert.equal(isScriptableDocumentMime('image/svg+xml'), true);
+    assert.equal(isScriptableDocumentMime('TEXT/HTML'), true);
+  });
+
+  it('leaves sub-resources alone', () => {
+    assert.equal(isScriptableDocumentMime('text/javascript; charset=utf-8'), false);
+    assert.equal(isScriptableDocumentMime('text/css; charset=utf-8'), false);
+    assert.equal(isScriptableDocumentMime('application/wasm'), false);
+    assert.equal(isScriptableDocumentMime('image/png'), false);
+    assert.equal(isScriptableDocumentMime('application/octet-stream'), false);
+    assert.equal(isScriptableDocumentMime(''), false);
   });
 });
 

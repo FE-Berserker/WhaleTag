@@ -22,6 +22,7 @@ import type { DirEntry } from '../../shared/ipc-types';
 import {
   ExtensionMessage,
   HostMessage,
+  extensionOrigin,
   isSaveAckCurrent,
   isValidEnvelope,
 } from '../../shared/extension-types';
@@ -257,10 +258,13 @@ export default function ExtensionHost({
           source: 'host',
           message,
         },
-        '*'
+        // The extension's own origin, not '*': a frame that has navigated
+        // elsewhere (or never was the extension) must not be handed host
+        // messages — file contents and sibling lists travel this way.
+        extensionOrigin(manifest.id)
       );
     },
-    []
+    [manifest.id]
   );
 
   // docs/07 §9: the `request* → reply` RPC cases live in
@@ -648,6 +652,10 @@ export default function ExtensionHost({
       const iframe = iframeRef.current;
       if (!iframe) return;
       if (event.source !== iframe.contentWindow) return;
+      // The source check is not enough on its own: a frame can navigate itself
+      // (to the web, say) and keeps its WindowProxy, so `event.source` still
+      // matches. Only the extension's own origin may speak for it.
+      if (event.origin !== extensionOrigin(manifest.id)) return;
       if (!isValidEnvelope<ExtensionMessage>(event.data, 'extension')) return;
 
       const msg = event.data.message;
@@ -800,6 +808,8 @@ export default function ExtensionHost({
     tabId,
     // `notifyApp` messages for save/runtime errors are translated here.
     t,
+    // The origin every inbound message must carry.
+    manifest.id,
   ]);
 
   const title = manifest.name;

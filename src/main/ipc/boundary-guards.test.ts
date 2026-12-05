@@ -5,6 +5,7 @@ import { createRequire } from 'module';
 import os from 'os';
 import path from 'path';
 import { getAllowedRoots, setAllowedRoots, setReadOnlyRoots } from '../allowed-roots';
+import { clearPickedFiles, rememberPickedFile } from '../picked-sources';
 
 const require_ = createRequire(__filename);
 const MODULE_SPECS = ['./thumbnails', './search-index', './extensions', './meta'];
@@ -140,6 +141,7 @@ describe('IPC boundary guards', () => {
   afterEach(async () => {
     setAllowedRoots([]);
     setReadOnlyRoots([]);
+    clearPickedFiles();
     clearInjectedMocks();
     clearTargetModuleCache();
     await Promise.all([
@@ -168,11 +170,40 @@ describe('IPC boundary guards', () => {
       const handler = rig.handlers.get(channel)!;
       const insideSource = path.join(root, 'source.jpg');
       const outsideSource = path.join(outside, 'source.jpg');
+      rememberPickedFile(insideSource);
       await assert.rejects(async () => handler({}, outside, insideSource), /Refused/);
       assert.equal(rig.thumbnailCalls[functionName].length, 0);
 
+      rememberPickedFile(outsideSource);
       await handler({}, root, outsideSource);
       assert.deepEqual(rig.thumbnailCalls[functionName], [[root, outsideSource]]);
+    });
+
+    it(`${channel} refuses a source the user never picked, wherever it lives`, async () => {
+      const handler = rig.handlers.get(channel)!;
+      // A compromised renderer naming a file on its own: the decode into
+      // `.whale/` must never start, for a path outside every location least
+      // of all, and no more for one inside.
+      const secret = path.join(outside, 'id_rsa');
+      const insideSource = path.join(root, 'source.jpg');
+      await assert.rejects(
+        async () => handler({}, root, secret),
+        /Refused: image source was not picked by the user/
+      );
+      await assert.rejects(async () => handler({}, root, insideSource), /Refused/);
+      assert.equal(rig.thumbnailCalls[functionName].length, 0);
+    });
+
+    it(`${channel} spends the pick: a second set with the same source is refused`, async () => {
+      const handler = rig.handlers.get(channel)!;
+      const outsideSource = path.join(outside, 'source.jpg');
+      rememberPickedFile(outsideSource);
+      await handler({}, root, outsideSource);
+      await assert.rejects(
+        async () => handler({}, root, outsideSource),
+        /Refused: image source was not picked by the user/
+      );
+      assert.equal(rig.thumbnailCalls[functionName].length, 1);
     });
   }
 
@@ -205,6 +236,7 @@ describe('IPC boundary guards', () => {
       assert.deepEqual(rig.thumbnailCalls[functionName], [[root]]);
     }
     for (const [channel, functionName] of folderSets) {
+      rememberPickedFile(source); // one pick per set: the grant is single-use
       await rig.handlers.get(channel)!({}, root, source);
       assert.deepEqual(rig.thumbnailCalls[functionName], [[root, source]]);
     }

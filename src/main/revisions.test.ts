@@ -144,6 +144,98 @@ describe('revision history', () => {
     }
   });
 
+  it('refuses a revision that is a link to some other file (no read-through)', async (t) => {
+    const dir = await tmpDir();
+    const other = await tmpDir();
+    try {
+      const filePath = path.join(dir, 'doc.txt');
+      const secret = path.join(other, 'secret.txt');
+      await fsp.writeFile(filePath, 'v1', 'utf8');
+      await fsp.writeFile(secret, 'top secret', 'utf8');
+      await backupRevision(filePath);
+      await fsp.writeFile(filePath, 'v2', 'utf8');
+      const [rev] = await listRevisions(filePath);
+      assert.ok(rev, 'the backup exists');
+
+      const expectRefused = async (): Promise<void> => {
+        assert.equal((await listRevisions(filePath)).length, 0, 'a link is not offered');
+        await assert.rejects(restoreRevision(filePath, rev.path), /Invalid revision path/);
+        assert.equal(await fsp.readFile(filePath, 'utf8'), 'v2', 'the file is untouched');
+        await assert.rejects(deleteRevision(filePath, rev.path), /Invalid revision path/);
+        assert.equal(await fsp.readFile(secret, 'utf8'), 'top secret');
+      };
+
+      // A junction in the revision's place — creatable without any privilege
+      // on Windows, and `lstat` reports it as a link there and on POSIX.
+      await fsp.rm(rev.path);
+      await fsp.symlink(other, rev.path, 'junction');
+      await expectRefused();
+      await fsp.rm(rev.path);
+
+      // The real thing: a link to a file the renderer must never get to read.
+      try {
+        await fsp.symlink(secret, rev.path, 'file');
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'EPERM') {
+          t.skip('creating file links needs a privilege this machine withholds');
+          return;
+        }
+        throw error;
+      }
+      await expectRefused();
+    } finally {
+      await Promise.all([
+        fsp.rm(dir, { recursive: true, force: true }),
+        fsp.rm(other, { recursive: true, force: true }),
+      ]);
+    }
+  });
+
+  it('refuses a revision when the revisions folder itself is a link elsewhere', async () => {
+    const dir = await tmpDir();
+    const other = await tmpDir();
+    try {
+      const filePath = path.join(dir, 'doc.txt');
+      await fsp.writeFile(filePath, 'v1', 'utf8');
+      // `.whale/revisions` is redirected — a junction needs no privilege on
+      // Windows — so "revisions" of doc.txt now live in another folder.
+      const foreign = path.join(other, 'doc.txt');
+      await fsp.mkdir(foreign, { recursive: true });
+      const planted = path.join(foreign, '2026-01-01T00-00-00.000Z.txt');
+      await fsp.writeFile(planted, 'planted', 'utf8');
+      await fsp.mkdir(path.join(dir, META_DIR));
+      await fsp.symlink(other, path.join(dir, META_DIR, 'revisions'), 'junction');
+
+      const claimed = path.join(dir, META_DIR, 'revisions', 'doc.txt', path.basename(planted));
+      assert.equal((await listRevisions(filePath)).length, 0);
+      await assert.rejects(restoreRevision(filePath, claimed), /Invalid revision path/);
+      assert.equal(await fsp.readFile(filePath, 'utf8'), 'v1');
+      await assert.rejects(deleteRevision(filePath, claimed), /Invalid revision path/);
+      assert.equal(await fsp.readFile(planted, 'utf8'), 'planted');
+    } finally {
+      await Promise.all([
+        fsp.rm(dir, { recursive: true, force: true }),
+        fsp.rm(other, { recursive: true, force: true }),
+      ]);
+    }
+  });
+
+  it('deleteRevision treats a revision that is already gone as deleted', async () => {
+    const dir = await tmpDir();
+    try {
+      const filePath = path.join(dir, 'doc.txt');
+      await fsp.writeFile(filePath, 'v1', 'utf8');
+      await backupRevision(filePath);
+      const [rev] = await listRevisions(filePath);
+
+      await deleteRevision(filePath, rev.path);
+      await deleteRevision(filePath, rev.path); // resolves: nothing left to do
+      assert.equal((await listRevisions(filePath)).length, 0);
+    } finally {
+      await fsp.rm(dir, { recursive: true, force: true });
+    }
+  });
+
   it('cleans up revisions older than max age', async () => {
     const dir = await tmpDir();
     try {

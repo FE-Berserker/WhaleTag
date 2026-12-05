@@ -175,13 +175,17 @@ export interface WhaleApi {
   rename: (oldPath: string, newPath: string) => Promise<void>;
   move: (oldPath: string, newPath: string) => Promise<void>;
   copy: (sourcePath: string, destPath: string) => Promise<void>;
-  /** Copy external files/folders (dragged in) into `destDir`; never overwrites. */
-  importExternal: (
-    sources: string[],
+  /**
+   * Copy files/folders the user dragged in from the OS into `destDir`; never
+   * overwrites. It takes the dropped `File` objects themselves: the preload
+   * resolves each one to its path (Electron webUtils), so the renderer never
+   * gets to hand main a source path it made up. A File the page built itself
+   * (Blob / fetch) has no path and is skipped.
+   */
+  importExternalFiles: (
+    files: File[],
     destDir: string
   ) => Promise<{ copied: number; errors: string[]; importedPaths: string[] }>;
-  /** Resolve a dropped DOM File to its absolute filesystem path (Electron webUtils). */
-  getPathForFile: (file: File) => string;
   deletePath: (targetPath: string, useTrash?: boolean) => Promise<void>;
   createDirectory: (dirPath: string) => Promise<void>;
   createTextFile: (filePath: string, content: string) => Promise<void>;

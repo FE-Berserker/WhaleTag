@@ -111,8 +111,10 @@ export function useIOActionsContext(): IOActionsContextValue {
  *   - `tagToApply` is a non-empty string means: stamp that tag verbatim
  *     on every imported path. Best-effort — a sidecar-write failure is
  *     swallowed so a successful import isn't rolled back.
- *   - `sidecarWriter` and `importer` are injected so tests can swap in
- *     pure spies.
+ *   - `sources` are the dropped entries, handed to `importer` untouched (in
+ *     the app they are the DOM `File` objects; the preload turns them into
+ *     paths, so no path is ever built on this side). `sidecarWriter` and
+ *     `importer` are injected so tests can swap in pure spies.
  *   - A failed sidecar write keeps the import but is logged and collected
  *     into `tagWriteFailures`, so the provider can warn the user instead of
  *     pretending the tag was stamped.
@@ -120,13 +122,13 @@ export function useIOActionsContext(): IOActionsContextValue {
  *     directory listing (kept outside this helper so the helper stays
  *     synchronous-flow without React context).
  */
-export interface ImportExternalCoreDeps {
-  sources: string[];
+export interface ImportExternalCoreDeps<TSource = File> {
+  sources: TSource[];
   destDir: string;
   /** When omitted/null/empty: import only, no tag stamping (Triage). */
   tagToApply?: string | null;
   importer: (
-    sources: string[],
+    sources: TSource[],
     destDir: string
   ) => Promise<{ copied: number; errors: string[]; importedPaths: string[] }>;
   sidecarWriter: (filePath: string, tags: string[]) => Promise<void>;
@@ -141,8 +143,8 @@ export interface ImportExternalCoreResult {
   tagWriteFailures: string[];
 }
 
-export async function importExternalCore(
-  deps: ImportExternalCoreDeps
+export async function importExternalCore<TSource = File>(
+  deps: ImportExternalCoreDeps<TSource>
 ): Promise<ImportExternalCoreResult> {
   const result = await deps.importer(deps.sources, deps.destDir);
   const tagWriteFailures: string[] = [];
@@ -359,8 +361,7 @@ export function IOActionsContextProvider({
   //      owns the tag decision (no longer lost when the drop bubbles up to
   //      FileList's outer drop ref — that was the original bug).
   // Read-only locations never import — `runAndRefresh` short-circuits, but
-  // we also short-circuit here so we don't try to read `dataTransfer.files`
-  // and `getPathForFile` paths we can't use anyway.
+  // we also short-circuit here rather than touch the dropped File objects.
   const importExternalFiles = useCallback(
     async (
       files: File[],
@@ -376,14 +377,8 @@ export function IOActionsContextProvider({
       if (currentLocation?.isReadOnly) {
         throw new Error(t('readOnlyLocationDrop'));
       }
-      const sources = files
-        .map((f) => ipcApi.getPathForFile(f))
-        .filter((p): p is string => !!p);
-      if (sources.length === 0) {
-        return { importedPaths: [], copied: 0, errors: [] };
-      }
       return importExternalCore({
-        sources,
+        sources: files,
         destDir: currentDirectoryPath,
         tagToApply: options?.tagToApply ?? null,
         // importExternalCore keeps the import when a sidecar write fails
@@ -391,7 +386,9 @@ export function IOActionsContextProvider({
         // user that the files landed without their tag.
         sidecarWriter: (filePath, tags) =>
           ipcApi.writeSidecar(filePath, { tags }),
-        importer: ipcApi.importExternal,
+        // The File objects go straight to the preload, which resolves them
+        // to paths itself — this layer never sees or sends a source path.
+        importer: ipcApi.importExternalFiles,
         onSuccess: () => {
           // Imported entries are new tree rows too.
           refreshTree(currentDirectoryPath);

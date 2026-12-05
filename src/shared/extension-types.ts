@@ -20,6 +20,17 @@ export function isSaveAckCurrent(
   );
 }
 
+/**
+ * The origin a built-in extension's frame has: `whale-extension://` is a
+ * standard scheme, so every extension is its own origin. Hosts compare
+ * `event.origin` against this before trusting a message — `event.source`
+ * alone does not do, because a frame's WindowProxy survives the frame
+ * navigating itself somewhere else.
+ */
+export function extensionOrigin(extensionId: string): string {
+  return `whale-extension://${extensionId.toLowerCase()}`;
+}
+
 export type ExtensionType = 'viewer' | 'editor';
 
 export interface ExtensionManifest {

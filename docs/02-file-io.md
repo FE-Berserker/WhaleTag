@@ -14,7 +14,7 @@
 
 ## 2. 目录浏览
 
-- **目录树**`[DirectoryTree](../src/renderer/components/DirectoryTree.tsx)` — 懒加载,展开/折叠
+- **目录树**`[DirectoryTree](../src/renderer/components/DirectoryTree.tsx)` — 懒加载,展开/折叠;加载 / 缓存 / 与主列表同步刷新的规则见 [docs/10-ui.md §17](./10-ui.md)(实现在同目录的无头 hook [useDirectoryTreeModel.ts](../src/renderer/components/useDirectoryTreeModel.ts))
 - **面包屑**`BreadcrumbNav` — 点各级跳转
 - **虚拟滚动**`react-window` v2(列表行级别)
 - **排序**列头点击 `sort.key + sort.dir` 升 / 降
@@ -31,7 +31,8 @@
 | 删除 | 默认走 **`shell.trashItem`**(系统回收站);设置 `deleteToTrash: false` 走 `fs.rm` 永久删除;toast 附"打开回收站"按钮 |
 | 打包 | `zipEntries` → Windows 用 PowerShell `Compress-Archive`,其余平台用 `zip -r`。三种外部进程统一 `timeout=120s`、`killSignal=SIGKILL`、`maxBuffer=1MiB`,超时/失败直接上抛,不再让主进程永久等待或无限收集输出。OS 工具先写目标旁唯一 `.tmp-….zip` staging,完整成功后 `rename` 到最终路径;失败清理 staging,不留下阻断同名重试的半个 ZIP,超时/输出上限错误不回显整段 argv 与源路径。POSIX 从**所有源的最近公共父目录**执行(`commonParentDir`),多选跨目录时条目仍保留相对路径;`zip` 未安装时退回 `python3` + 内置 `zipfile` 脚本,布局相同(空目录不入包),fallback 失败保留简洁底层 detail;目标已存在则拒绝,不覆盖 |
 | 新建 | `createTextFile` / `createDirectory` —— **不覆盖已有**(不可变偏好);文本创建用 `writeFile(..., { flag: 'wx' })` 原子拒绝已存在目标,不靠 `existsSync` 预检查 |
-| 打开 | 优先内置扩展(dispatch 选 `selectExtension`);无匹配走 `shell.openPath` |
+| 打开 | 优先内置扩展(dispatch 选 `selectExtension`);无匹配走 `shell.openPath`;程序 / 脚本 / 安装包 / 快捷方式(exe、bat、cmd、msi、ps1、js、lnk、url…,按扩展名 + Windows `PATHEXT` + 尾随点空格 / ADS 伪装判定,见 [executable-launch.ts](../src/main/executable-launch.ts))先弹原生确认框,取消则不打开 |
+| 从外部拖入 | `importExternalFiles(files, destDir)`:preload 用 `webUtils.getPathForFile` 取真实拖入项的路径,页面不能传字符串源路径;目标目录过 `assertWithinAllowedRoot`,同名不覆盖(`force: false`) |
 
 > **Toast 严重度(2026-07-22)**:FileList 的 notice 是结构化 `{ text, severity, openTrash? }`,严重度由产生处显式携带(`showNotice(msg, severity?)`,默认 error)——**不再**从本地化文本前缀匹配推断(旧实现在 ja/ko 下前缀为空串恒真 → 错误全显示绿色成功;en/zh 下 moved/packaged 成功反显示红色)。成功:movedToTrash / deletedPermanently(warning) / tagsApplied / movedItems / packaged / importedItems / folderThumbnail·Background Set·Cleared。
 

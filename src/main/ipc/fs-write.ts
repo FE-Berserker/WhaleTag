@@ -1,7 +1,7 @@
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { existsSync, promises as fsp } from 'fs';
-import { ipcMain, shell } from 'electron';
+import { BrowserWindow, ipcMain, shell } from 'electron';
 import { execFile, type ExecFileOptions } from 'child_process';
 import { nextAvailableName } from '../../shared/dedupe-name';
 import { removeSidecar, moveSidecar, copySidecar } from '../sidecar';
@@ -17,6 +17,8 @@ import {
 } from '../allowed-roots';
 import { foldPath, isSameOrDescendantPath } from '../path-fold';
 import { PYTHON_ZIP_SCRIPT, pythonZipPairs } from '../desktop-linux';
+import { confirmLaunch, needsLaunchConfirmation } from '../executable-launch';
+import { isPickedFile } from '../picked-sources';
 
 /**
  * Write-side `fs:*` handlers: rename / move / copy / import / delete /
@@ -60,7 +62,9 @@ export async function createTextFile(filePath: string, content: string): Promise
 
 /** Writes a base64-encoded file (e.g. exported chart image) to disk. */
 async function writeBinaryFile(filePath: string, base64: string): Promise<void> {
-  assertWithinAllowedRoot(filePath);
+  if (!isPickedFile(filePath)) {
+    assertWithinAllowedRoot(filePath);
+  }
   assertWritable(filePath);
   await atomicWriteBytes(filePath, Buffer.from(base64, 'base64'));
 }
@@ -556,6 +560,12 @@ export function registerFsWriteHandlers(): void {
    * sources are arbitrary user-chosen paths (read only). Never overwrites — on a
    * name clash the copy gets a " (n)" suffix (data-safety: see CLAUDE.md). Best-
    * effort per file so one failure doesn't abort the batch.
+   *
+   * Source provenance: the renderer cannot reach this handler with a path of
+   * its own. `window.whale` only exposes `importExternalFiles(files, destDir)`,
+   * and the preload turns each dropped File into a path with webUtils before
+   * invoking this channel (docs/13 §10). So a source is always something the
+   * user really dragged in.
    */
   async function importExternal(
     sources: string[],
@@ -563,6 +573,13 @@ export function registerFsWriteHandlers(): void {
   ): Promise<{ copied: number; errors: string[]; importedPaths: string[] }> {
     assertWithinAllowedRoot(destDir);
     assertWritable(destDir); // dropping files in = writing the location
+    if (
+      !Array.isArray(sources) ||
+      sources.some((source) => typeof source !== 'string' || source.length === 0)
+    ) {
+      // The preload only ever sends resolved, non-empty paths.
+      throw new Error('Refused: import sources must be non-empty paths');
+    }
     // Seed the taken-name set from the directory so dropped names never clash
     // with existing files or with each other within this batch.
     const taken = new Set<string>(
@@ -644,9 +661,21 @@ export function registerFsWriteHandlers(): void {
   // (non-http) and `openNative` messages funnel here; the OS handler must not
   // be launchable on paths outside configured locations. `file://` URLs are
   // converted to a filesystem path BEFORE the check.
-  ipcMain.handle('fs:openNative', (_event, targetPath: string) => {
+  ipcMain.handle('fs:openNative', async (event, targetPath: string) => {
     const target = openTargetPath(targetPath);
     assertWithinAllowedRoot(target);
+    // `shell.openPath` RUNS executables and scripts rather than showing a
+    // viewer, so a "file" the renderer wrote itself must not be launchable
+    // with a single IPC call (that would sidestep the native approval
+    // `shell:runCommand` requires — docs/13). The user decides in a native
+    // dialog; cancelling is a plain no-op, not an error.
+    if (await needsLaunchConfirmation(target)) {
+      const approved = await confirmLaunch(
+        target,
+        BrowserWindow.fromWebContents(event.sender)
+      );
+      if (!approved) return;
+    }
     return openNative(target);
   });
 

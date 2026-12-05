@@ -13,6 +13,7 @@ import {
   isConfiguredRoot,
   isReadOnlyPath,
   setAllowedRoots,
+  setProtectedDirs,
   setReadOnlyRoots,
 } from './allowed-roots';
 import { CASE_INSENSITIVE_FS } from './path-fold';
@@ -38,6 +39,86 @@ async function trySymlink(
     throw e;
   }
 }
+
+describe('protected app data folder', () => {
+  it('refuses its paths even when a location contains it, by plain spelling or through a link', async () => {
+    const outer = await tmpDir();
+    const data = path.join(outer, 'WhaleTag');
+    try {
+      await fsp.mkdir(path.join(data, 'persist'), { recursive: true });
+      await fsp.writeFile(path.join(data, 'known-roots.json'), '{}', 'utf8');
+      await fsp.writeFile(path.join(outer, 'notes.txt'), 'user data', 'utf8');
+      setAllowedRoots([outer]);
+
+      // Nothing protected yet: the folder is just part of the location.
+      assert.doesNotThrow(() => assertWithinAllowedRoot(path.join(data, 'known-roots.json')));
+
+      setProtectedDirs([data]);
+      assert.throws(() => assertWithinAllowedRoot(data), /own data folder/);
+      assert.throws(
+        () => assertWithinAllowedRoot(path.join(data, 'persist', 'store.json')),
+        /own data folder/
+      );
+      assert.throws(
+        () => assertWithinAllowedRoot(path.join(data, 'approved-command-templates.json')),
+        /own data folder/
+      );
+      // The filesystem-free gate refuses too (whale-file://, shell reveal).
+      assert.throws(
+        () => assertLexicallyWithinAllowedRoot(path.join(data, 'known-roots.json')),
+        /own data folder/
+      );
+      // Case-insensitive spelling on Windows/macOS.
+      if (CASE_INSENSITIVE_FS) {
+        assert.throws(
+          () => assertWithinAllowedRoot(path.join(outer, 'whaletag', 'known-roots.json')),
+          /own data folder/
+        );
+      }
+      // The rest of the location is untouched, and a sibling with a shared
+      // prefix is not swept up by the string comparison.
+      assert.doesNotThrow(() => assertWithinAllowedRoot(path.join(outer, 'notes.txt')));
+      assert.doesNotThrow(() =>
+        assertWithinAllowedRoot(path.join(outer, 'WhaleTag-old', 'x.json'))
+      );
+
+      // A link inside the location that leads into the data folder (a
+      // junction on Windows: creatable without the symlink privilege).
+      const link = path.join(outer, 'shortcut');
+      await fsp.symlink(data, link, process.platform === 'win32' ? 'junction' : 'dir');
+      assert.throws(
+        () => assertWithinAllowedRoot(path.join(link, 'known-roots.json')),
+        /own data folder/
+      );
+      assert.throws(
+        () => assertWithinAllowedRoot(path.join(link, 'not-yet-written.json')),
+        /own data folder/,
+        'a path that does not exist yet resolves through the link'
+      );
+    } finally {
+      setProtectedDirs([]);
+      setAllowedRoots([]);
+      await fsp.rm(outer, { recursive: true, force: true });
+    }
+  });
+
+  it('refuses nothing once the protected list is cleared', async () => {
+    const outer = await tmpDir();
+    const data = path.join(outer, 'data');
+    try {
+      await fsp.mkdir(data);
+      setAllowedRoots([outer]);
+      setProtectedDirs([data]);
+      assert.throws(() => assertWithinAllowedRoot(data), /own data folder/);
+      setProtectedDirs([]);
+      assert.doesNotThrow(() => assertWithinAllowedRoot(data));
+    } finally {
+      setProtectedDirs([]);
+      setAllowedRoots([]);
+      await fsp.rm(outer, { recursive: true, force: true });
+    }
+  });
+});
 
 describe('allowed roots guard', () => {
   it('refuses all writes when no roots are configured', () => {

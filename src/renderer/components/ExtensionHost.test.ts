@@ -9,6 +9,7 @@ import type {
   ExtensionMessage,
   HostMessage,
 } from '../../shared/extension-types';
+import { extensionOrigin } from '../../shared/extension-types';
 
 const require_ = createRequire(__filename);
 const IPC_API_MODULE = '-/services/ipc-api';
@@ -299,6 +300,8 @@ describe('ExtensionHost revision protocol', () => {
       act(() => {
         window.dispatchEvent(new window.MessageEvent('message', {
           source: iframe?.contentWindow,
+          // The host checks the origin, not just the source (see ExtensionHost).
+          origin: extensionOrigin(manifest.id),
           data: { protocolVersion: 1, source: 'extension', message },
         }));
       });
@@ -705,6 +708,41 @@ describe('ExtensionHost hot-path subscriptions', () => {
     assert.equal(selector(stateWith({ other: { dirty: true } })), false);
   });
 
+  it('ignores a message whose origin is not the extension frame\'s own', () => {
+    renderHost();
+    const iframe = document.querySelector('iframe');
+    assert.ok(iframe);
+    Object.defineProperty(iframe.contentWindow, 'postMessage', {
+      configurable: true,
+      value: () => {},
+    });
+    const emit = (message: ExtensionMessage, origin: string) => {
+      act(() => {
+        window.dispatchEvent(new window.MessageEvent('message', {
+          source: iframe.contentWindow,
+          origin,
+          data: { protocolVersion: 1, source: 'extension', message },
+        }));
+      });
+    };
+    // The mocked edit state starts out dirty, so a `dirty: false` report is the
+    // one that would dispatch if it were accepted.
+    const report = { type: 'contentChangedInEditor', path: filePath, dirty: false, revision: 1 } as const;
+
+    // Same WindowProxy, different origin: the frame has navigated away, or a
+    // page never loaded from the extension at all. Nothing it says counts.
+    emit(report, 'https://evil.example');
+    emit(report, 'null');
+    emit(report, 'whale-extension://some-other-extension');
+    assert.equal(dispatchedActions.length, 0);
+
+    emit(report, extensionOrigin('text-editor'));
+    assert.deepEqual(
+      dispatchedActions.map((action) => action.type),
+      ['extensions/SET_FILE_EDIT_STATE']
+    );
+  });
+
   it('does not dispatch when a dirty report repeats the current flag', () => {
     const view = renderHost();
     const iframe = document.querySelector('iframe');
@@ -717,6 +755,7 @@ describe('ExtensionHost hot-path subscriptions', () => {
       act(() => {
         window.dispatchEvent(new window.MessageEvent('message', {
           source: iframe.contentWindow,
+          origin: extensionOrigin(manifest.id),
           data: { protocolVersion: 1, source: 'extension', message },
         }));
       });
@@ -750,6 +789,7 @@ describe('ExtensionHost hot-path subscriptions', () => {
       act(() => {
         window.dispatchEvent(new window.MessageEvent('message', {
           source: iframe.contentWindow,
+          origin: extensionOrigin(manifest.id),
           data: { protocolVersion: 1, source: 'extension', message },
         }));
       });

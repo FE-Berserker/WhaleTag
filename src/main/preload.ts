@@ -64,12 +64,20 @@ const whaleApi: WhaleApi = {
     ipcRenderer.invoke('fs:move', oldPath, newPath),
   copy: (sourcePath: string, destPath: string) =>
     ipcRenderer.invoke('fs:copy', sourcePath, destPath),
-  importExternal: (sources: string[], destDir: string) =>
-    ipcRenderer.invoke('fs:importExternal', sources, destDir),
-  // Resolve a dropped DOM File to its absolute filesystem path. Electron removed
-  // File.path (≥32); webUtils.getPathForFile is the supported replacement and
-  // must be called from the preload (it's not on the isolated window).
-  getPathForFile: (file: File) => webUtils.getPathForFile(file),
+  // Drag-in import. The preload resolves each dropped File to its path with
+  // webUtils (File.path is gone in Electron ≥32) and is the ONLY place a
+  // source path for `fs:importExternal` can originate: the renderer passes
+  // File objects, never strings, so it cannot name an arbitrary file to copy
+  // into a location (docs/13 §10). A File the page assembled itself has no
+  // path and is dropped here.
+  importExternalFiles: (files: File[], destDir: string) => {
+    const sources: string[] = [];
+    for (const file of files) {
+      const resolved = webUtils.getPathForFile(file);
+      if (resolved) sources.push(resolved);
+    }
+    return ipcRenderer.invoke('fs:importExternal', sources, destDir);
+  },
   deletePath: (targetPath: string, useTrash?: boolean) =>
     ipcRenderer.invoke('fs:delete', targetPath, useTrash),
   createDirectory: (dirPath: string) =>

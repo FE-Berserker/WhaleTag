@@ -4,6 +4,7 @@ import HtmlWebpackPlugin from 'html-webpack-plugin';
 import MiniCssExtractPlugin from 'mini-css-extract-plugin';
 import { createBase } from './webpack.config.base';
 import { RENDERER_DIST, RENDERER_SRC, ROOT_PATH } from './webpack.paths';
+import { buildShellCsp } from '../../src/shared/shell-csp';
 
 /**
  * Production build for the RENDERER process.
@@ -51,18 +52,11 @@ export default merge(createBase({ esnext: true }), {
         removeComments: true,
         collapseWhitespace: true,
       },
+      // The meta policy is the intersection partner of the response header
+      // main.ts sends (src/main/main.ts configureCsp); both come from the same
+      // function so they cannot drift apart again.
       templateParameters: () => ({
-        // Production CSP: no 'unsafe-eval', no remote connect, strict script-src.
-        csp: [
-          "default-src 'self'",
-          "script-src 'self' whale-extension://*",
-          "style-src 'self' 'unsafe-inline' whale-extension://*",
-          "img-src 'self' data: blob: https: http: whale-extension://*",
-          "media-src 'self' blob: whale-extension://*",
-          "font-src 'self' data: whale-extension://*",
-          "frame-src 'self' whale-extension://*",
-          "connect-src 'self'",
-        ].join('; '),
+        csp: buildShellCsp({ development: false }),
       }),
     }),
   ],

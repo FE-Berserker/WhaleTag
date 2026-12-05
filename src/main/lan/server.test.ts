@@ -14,6 +14,7 @@ import {
   stopLanServer,
 } from './server';
 import { encodeEntryId } from './security';
+import { setProtectedDirs } from '../allowed-roots';
 
 interface TestResponse {
   status: number;
@@ -153,6 +154,7 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
+  setProtectedDirs([]);
   await stopLanServer();
   await fsp.rm(root, { recursive: true, force: true });
   await fsp.rm(mobile, { recursive: true, force: true });
@@ -222,6 +224,31 @@ describe('LAN HTTP server', () => {
       headers: apiHeaders(),
     });
     assert.equal(metadata.status, 400);
+  });
+
+  it('never serves the app data folder, even when the location contains it', async () => {
+    const data = path.join(root, 'AppData', 'WhaleTag');
+    await fsp.mkdir(data, { recursive: true });
+    await fsp.writeFile(path.join(data, 'store.json'), '{"token":"secret"}', 'utf8');
+    setProtectedDirs([data]);
+    await boot();
+    await login();
+
+    const listed = await request(`/api/list?rootId=r1&id=${encodeEntryId('AppData/WhaleTag')}`, {
+      headers: apiHeaders(),
+    });
+    assert.equal(listed.status, 404);
+    const file = await request(`/api/file?rootId=r1&id=${encodeEntryId('AppData/WhaleTag/store.json')}`, {
+      headers: apiHeaders(),
+    });
+    assert.equal(file.status, 404);
+    assert.equal(file.text.includes('secret'), false);
+
+    // The folder around it is still an ordinary part of the location.
+    const parent = await request(`/api/list?rootId=r1&id=${encodeEntryId('AppData')}`, {
+      headers: apiHeaders(),
+    });
+    assert.equal(parent.status, 200);
   });
 
   it('keeps listing files and reports unavailable sidecar metadata', async () => {

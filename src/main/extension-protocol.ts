@@ -115,10 +115,12 @@ export async function resolveExtensionRequest(
     if (code === 'EISDIR') {
       return { ok: false, status: 404, msg: 'Not a file' };
     }
+    // The error body goes back to the extension frame; Node's message carries
+    // the absolute install path, which is nobody's business there.
     return {
       ok: false,
       status: 500,
-      msg: `whale-extension realpath failed: ${(err as Error).message}`,
+      msg: `whale-extension realpath failed: ${code ?? 'unknown error'}`,
     };
   }
   let realExtRoot = extRoot;
@@ -145,10 +147,24 @@ export async function resolveExtensionRequest(
     return {
       ok: false,
       status: 500,
-      msg: `whale-extension read failed: ${(err as Error).message}`,
+      msg: `whale-extension read failed: ${code ?? 'unknown error'}`,
     };
   }
   return { ok: true, buf, mime: mimeForPath(fullPath) };
+}
+
+/**
+ * Whether a response with this MIME type can become a *document* that runs
+ * script — and therefore needs the extension Content-Security-Policy. HTML is
+ * the obvious case; SVG is a document too when navigated to directly (an
+ * `<img>` loading the same bytes ignores CSP headers, so adding the policy
+ * costs nothing there). Scripts, styles and workers are deliberately absent:
+ * a CSP header on those responses is ignored by the browser, and a restrictive
+ * one on a worker would break the worker's own fetches.
+ */
+export function isScriptableDocumentMime(mime: string): boolean {
+  const essence = mime.split(';')[0].trim().toLowerCase();
+  return essence === 'text/html' || essence === 'image/svg+xml';
 }
 
 /**

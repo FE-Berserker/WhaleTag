@@ -1,5 +1,6 @@
 import { ipcMain, dialog } from 'electron';
 import { rememberPickedRoot } from '../known-roots';
+import { rememberPickedFile } from '../picked-sources';
 
 /**
  * Native file/folder dialog handlers (`dialog:*`). Split out of the old
@@ -29,7 +30,12 @@ async function openImageFileDialog(): Promise<string | null> {
     ],
   });
   if (result.canceled || result.filePaths.length === 0) return null;
-  return result.filePaths[0];
+  const picked = result.filePaths[0];
+  // Provenance for `thumbnail:setFolderThumbnail` / `setFolderBackground`:
+  // this is the only way an image outside every location becomes a usable
+  // source (picked-sources.ts).
+  rememberPickedFile(picked);
+  return picked;
 }
 
 export function registerDialogHandlers(): void {
@@ -48,7 +54,12 @@ export function registerDialogHandlers(): void {
           },
         ],
       });
-      return result.canceled || !result.filePath ? null : result.filePath;
+      const picked = result.canceled || !result.filePath ? null : result.filePath;
+      // "Save image as…": the one path outside every location the renderer is
+      // allowed to write to, and only because the user named it here
+      // (`fs:writeBinaryFile` checks the grant, picked-sources.ts).
+      if (picked) rememberPickedFile(picked);
+      return picked;
     }
   );
 }
