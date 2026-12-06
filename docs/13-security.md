@@ -27,17 +27,19 @@
 
 **只读位置**:仍会注册进 `allowedRoots` 以允许读取；`allowedRoots` 只界定“哪些位置可访问”，不等同于只读权限。**只读权限现在也由主进程强制**：`Root.tsx` 推送 `setAllowedRoots(roots, readOnlyRoots)`，`allowed-roots.ts` 的 `isReadOnlyPath` / `assertWritable` 在文件写入、建目录、删除、移动/复制目的端、打包、sidecar 写入与删除、目录元数据、标签库描述、修订备份/恢复/清理、目录缩略图与背景的设置/清除等入口统一抛 ``Refused: the location containing this path is read-only``；MCP 变更工具复用同一批函数，因此同样被拒。渲染层 IOActions / FileList / useListCommands 守卫仍是第一道闸。**例外**：索引缓存(`.whale/index.db`)与缩略图缓存属可重建缓存，仍可写；legacy sidecar 迁移在只读位置直接跳过且不改名(`migrateLegacySidecars` 早返回)，避免"读一下就写盘"；日期标签迁移同样跳过只读根，不在那里写 `_migration-state.json` 标记，根目录不可读时也不重建文件夹(`migrate-date-tags.ts` 只在 `readdir` 成功后才把根算作走过)；lat/lng 旧 sidecar 的原地迁移在只读目录只在内存里返回结果(`sidecar.ts` 的 `migrateLatLngInPlace`)。
 
-修订历史 IPC(`ext:listRevisions` / `ext:restoreRevision` / `ext:deleteRevision`)过同一闸;`deleteRevision` 额外把 revision 路径绑定到所属文件的 `<dir>/.whale/revisions/` 前缀(与 restore 相同)——`rm --force` 不进回收站,不做绑定就是任意路径强删。`ext:cleanupRevisions` 只接受有限、非负的 number，非法天数在删除前 reject。详见 [docs/07-extensions.md](./07-extensions.md)。
+修订历史 IPC(`ext:listRevisions` / `ext:restoreRevision` / `ext:deleteRevision`)过同一闸;`restoreRevision` / `deleteRevision` 把 revision 路径绑定到所属文件的 `<dir>/.whale/revisions/` 下(revision id 只能是它的直接子项),而且**逐段 `lstat`**:[src/main/revisions.ts](../src/main/revisions.ts) 的 `assertRevisionFolderIsReal` / `resolveRevisionPath` 要求 `.whale`、`revisions`、`<id>` 三段与 revision 文件本身都不是符号链接 / junction(`InvalidRevisionPathError`)——只比较 `startsWith` 前缀时,`.whale/revisions/<id>/` 里预置的 junction 可以把"恢复"变成读任意文件、把 `rm --force`(不进回收站)变成强删任意文件。`listRevisions` 同样跳过链接条目。`ext:cleanupRevisions` 只接受有限、非负的 number，非法天数在删除前 reject。详见 [docs/07-extensions.md](./07-extensions.md)。
 
-读取入口也遵守同一位置边界：`fs:readFile` / `fs:readTextFile` / `fs:readFileBase64` / `fs:listDirectory` / `fs:listDirectoryRecursive` / `folderMeta:read` 都过 `assertWithinAllowedRoot`——目录枚举同样能揭示位置外路径，递归扫描还会写 `<dir>/.whale/` 缓存，所以不能只防"读内容"；`fs:pathExists` 这个无校验的死通道已删除。目录缩略图与背景加载都会校验目录（缩略图缺图时可能自动生成并写 `.whale`），设置/清除目录缩略图与背景会校验目标目录并拒绝只读位置；原生对话框自选的 source 图片可以位于位置外，但服务只读取源、只在目标目录 `.whale/` 写入。单文件缩略图读取(`thumbnail:load`)同样先校验文件路径；`fs:zipEntries` 的归档目标也校验(名字是渲染层拼的用户输入，`..\..\x.zip` 不得越界)，`fs:zipDirectory` 的目标由主进程从源路径推导、保持豁免。调系统 `zip` 时以 `-` 开头的源名一律传成 `./-name`——直接传 `-name` 会被 zip 当成命令行选项(option injection)。`index:query` / `index:advanced` / `index:tags` / `index:status` / `fulltext:search` / `fulltext:has` 均在访问索引前校验 root。侧车批量读（`sidecar:readManyDetailed` / `sidecar:readForPathsDetailed`）同样校验——目录参数过 `assertWithinAllowedRoot`，路径列表逐个校验，任一路径越界整批拒绝。
+读取入口也遵守同一位置边界：`fs:readFile` / `fs:readTextFile` / `fs:readFileBase64` / `fs:listDirectory` / `fs:listDirectoryRecursive` / `folderMeta:read` 都过 `assertWithinAllowedRoot`——目录枚举同样能揭示位置外路径，递归扫描还会写 `<dir>/.whale/` 缓存，所以不能只防"读内容"；`fs:pathExists` 这个无校验的死通道已删除。目录缩略图与背景加载都会校验目录（缩略图缺图时可能自动生成并写 `.whale`），设置/清除目录缩略图与背景会校验目标目录并拒绝只读位置；source 图片由原生对话框选出、可以位于位置外，但主进程只认**自己刚交出去的那个路径**：对话框处理器在返回前用 [picked-sources.ts](../src/main/picked-sources.ts) 的 `rememberPickedFile` 记一条十分钟内有效的凭据，`setFolderThumbnail` / `setFolderBackground` 用 `isPickedFile` 消费它（一次性），渲染层自报的路径一律 `Refused: image source was not picked by the user`。"图片另存"同理：`dialog:saveImage` 选中的位置外路径授权 `fs:writeBinaryFile` 写入恰好一次，其余位置外写入照旧被拒。单文件缩略图(`thumbnail:get`：缓存命中直接返回，否则生成后再返回——三条 IPC 合并成一条，省掉的两次往返各自都要重跑一遍校验)同样先校验文件路径；`fs:zipEntries` 的归档目标也校验(名字是渲染层拼的用户输入，`..\..\x.zip` 不得越界)，`fs:zipDirectory` 的目标由主进程从源路径推导、保持豁免。调系统 `zip` 时以 `-` 开头的源名一律传成 `./-name`——直接传 `-name` 会被 zip 当成命令行选项(option injection)。`index:query` / `index:advanced` / `index:tags` / `index:status` / `fulltext:search` / `fulltext:has` 均在访问索引前校验 root。侧车批量读（`sidecar:readManyDetailed` / `sidecar:readForPathsDetailed`）同样校验——目录参数过 `assertWithinAllowedRoot`，路径列表逐个先过不触盘的词法校验，再按父目录去重、每个目录各做一次 realpath 校验（递归视图一次可读上万条路径，而真正的边界是目录：这批读取只会打开 `<dir>/.whale/` 下的文件），任一路径越界整批拒绝。
 
-`fs:importExternal`(从系统拖入文件)的**源路径**不做位置校验：拖拽 API 只给路径字符串，主进程无法验证"这确实是一次用户拖拽"，而要求源在位置内会直接废掉"从资源管理器拖进来"这个功能。**目标目录**仍过 `assertWithinAllowedRoot`。残余风险如实记录：被注入的渲染层可以把任意可读文件复制进某个位置，再经 `fs:readFile` 读回——消除它只能取消位置外拖入，属已知取舍。
+`fs:importExternal`(从系统拖入文件)的**源路径来自 preload,不来自页面**:[src/main/preload.ts](../src/main/preload.ts) 的 `importExternalFiles(files, destDir)` 对每个 `File` 调 `webUtils.getPathForFile`,只把真实拖入项的路径交给主进程(页面自造的 Blob 没有路径,被跳过);`WhaleApi` 上不再有接收字符串路径的 `importExternal` / `getPathForFile`。主进程仍校验 `sources` 形状(非空字符串数组,否则 `Refused: import sources must be non-empty paths`)与**目标目录**的 `assertWithinAllowedRoot`。此前渲染层可以传任意字符串,等于把 `~/.ssh/id_rsa` 复制进位置再读回。
 
-写入侧还有一条同等重要的边界：`fs:move` / `fs:copy` 的**目的地**此前只校验源路径（代码注释称"目的地可以是用户选的任意目录"），等于给注入的渲染层留了一条"把任意内容搬进 Startup / `~/.ssh`"的写逃逸；现在两端都过 `assertWithinAllowedRoot`（[fs-write.ts](../src/main/ipc/fs-write.ts)），与 `fs:rename` 对齐。`fs:importExternal` 的 `cp` 同时补 `force: false`——Node 默认 `force: true` 会静默覆盖 readdir 快照之后才出现的同名文件。
+**应用数据目录不可触碰**:位置里恰好包含 `%APPDATA%\WhaleTag`(或其它平台等价目录)时,`allowed-roots.ts` 的 `setProtectedDirs([userData])`(启动时登记,realpath 后折叠)让 `assertLexicallyWithinAllowedRoot` / `assertWithinAllowedRoot` 对其下任何路径抛 ``Refused: … is inside the app's own data folder, which no file channel may touch``——persist 存储、`known-roots.json`(位置来历)、`approved-command-templates.json`(命令审批)都不再是"被注入的渲染层可改写的文件";指向它的 junction 同样被拒。LAN 只读服务对同一目录返回 404。
+
+写入侧还有一条同等重要的边界：`fs:move` / `fs:copy` 的**目的地**此前只校验源路径（代码注释称"目的地可以是用户选的任意目录"），等于给注入的渲染层留了一条"把任意内容搬进 Startup / `~/.ssh`"的写逃逸；现在两端都过 `assertWithinAllowedRoot`（[fs-write.ts](../src/main/services/fs-write.ts)），与 `fs:rename` 对齐。`fs:importExternal` 的 `cp` 同时补 `force: false`——Node 默认 `force: true` 会静默覆盖 readdir 快照之后才出现的同名文件。
 
 `assertNotOwnSubtree(sourcePath, destPath)` 另拒"把文件夹搬进 / 复制进自己":`dest` 落在 `source` 子树内直接抛(`fs:rename` / `fs:move` / `fs:copy`,MCP 的 `whale_move` / `whale_copy` 共用同一检查)。否则会先建目标目录再搬源,留下一半副本或无限递归;`a` → `A` 这种同条目大小写改名仍交给原有的"目标已存在"检查。
 
-**位置根本身不是条目**：[allowed-roots.ts](../src/main/allowed-roots.ts) 的 `assertNotLocationRoot` 拒绝把已配置的位置根当成待操作对象，IPC（`fs:delete` / `fs:rename` / `fs:move` / `fs:copy` / `sidecar:write`）与 MCP 工具共用这一检查——删除/移动/改名整块位置是界面从不提供的"整套工作区"动作，且根的 sidecar 会写到 `dirname(root)/.whale/`（边界外）。`fs:zipDirectory` 保持豁免：它把归档放在源的兄弟目录，正是"打包整个位置"的正常语义（见 [fs-write.ts](../src/main/ipc/fs-write.ts) 注释）。
+**位置根本身不是条目**：[allowed-roots.ts](../src/main/allowed-roots.ts) 的 `assertNotLocationRoot` 拒绝把已配置的位置根当成待操作对象，IPC（`fs:delete` / `fs:rename` / `fs:move` / `fs:copy` / `sidecar:write`）与 MCP 工具共用这一检查——删除/移动/改名整块位置是界面从不提供的"整套工作区"动作，且根的 sidecar 会写到 `dirname(root)/.whale/`（边界外）。`fs:zipDirectory` 保持豁免：它把归档放在源的兄弟目录，正是"打包整个位置"的正常语义（见 [fs-write.ts](../src/main/services/fs-write.ts) 注释）。
 
 详见 [docs/02-file-io.md §6](./02-file-io.md)。
 
@@ -45,7 +47,7 @@
 
 [src/main/main.ts](../src/main/main.ts) 主进程:
 
-- `onHeadersReceived` 设 renderer CSP(`default-src 'self'; img-src 'self' https: http: data: blob: ...;` 等)
+- `onHeadersReceived` 设 renderer CSP(`default-src 'self'; img-src 'self' https: http: data: blob: ...;` 等)。**策略只有一份**:[src/shared/shell-csp.ts](../src/shared/shell-csp.ts) 的 `buildShellCsp({ development })` 同时生成这个响应头与 webpack 烤进 `dist/renderer/index.html` 的 `<meta>`(浏览器取两者交集,两份手抄曾经漂移——meta 缺 `whale-file:` 媒体源、`worker-src`、`object-src`,而它才是生产环境真正生效的那份);`shell-csp.test.ts` 守住三个投递点都从这个函数取值。
 - **跳过 `whale-extension://` 响应** —— 不叠加主窗口策略(对扩展过严),但扩展页也不是裸奔:见下一条
 
 `whale-extension://` 协议:
@@ -53,12 +55,14 @@
 - `registerSchemesAsPrivileged([{ scheme: 'whale-extension', privileges: { standard: true, secure: true } }])` 在 `app.ready` 之前
 - 没这条 → origin opaque → `document.cookie` 抛 `SecurityError`,drawio/excalidraw 等双层 iframe 加载失败
 - `protocol.handle('whale-extension', ...)` 对 `text/html` 响应下发 **per-extension CSP 响应头**(来源仍是 [src/extensions/shared/csp-policy.json](../src/extensions/shared/csp-policy.json),构建期生成 `dist/extensions/csp-policy.generated.json`,主进程经 [src/main/extension-csp.ts](../src/main/extension-csp.ts) 读取并替换 `__APP_ORIGIN__`)。这是 `frame-ancestors` 唯一可执行通道:生产父级 origin 为 `file:`(scheme source;`file://` 非法被忽略),开发为 `http://localhost:4002`,策略为 `'self' <app-origin>`——`'self'` 供 drawio 同源内层 iframe,app-origin 供 Whale 壳页,其它页面无法嵌入扩展
-- **fail-closed**:清单缺失/损坏 → `console.warn` 后用内置 baseline 继续服务;未知扩展 id 回退 baseline 且每 id 只 warn 一次(宁可白屏也不静默放行);非 HTML 资源不带该头
+- **fail-closed**:清单缺失/损坏 → `console.warn` 后用内置 baseline 继续服务;未知扩展 id 回退 baseline 且每 id 只 warn 一次(宁可白屏也不静默放行);能成为文档的响应(`text/html`,以及被直接导航时的 `image/svg+xml`,见 `isScriptableDocumentMime`)带该头,脚本 / 样式 / worker 响应不带(浏览器本就忽略,限制性策略还会掐断 worker 自己的 fetch)
+- 协议错误体不含本机路径:`resolveExtensionRequest` 的 500 只回错误码(`whale-extension realpath failed: EACCES`),Node 错误消息里的绝对安装路径不出主进程
 
 ## 4. 扩展 iframe 沙箱
 
 - `sandbox = 'allow-same-origin allow-scripts allow-modals allow-downloads'`
-- 主进程只接受 `event.source === iframe.contentWindow` 的消息
+- 主进程只接受 `event.source === iframe.contentWindow` **且 `event.origin === whale-extension://<extId>`** 的消息([extension-types.ts](../src/shared/extension-types.ts) `extensionOrigin`):frame 永远可以导航自己,而它的 WindowProxy 在导航后不变——只比 `source`,一个把自己重定向到远程站点的扩展仍能冒充自己向宿主发消息
+- 主进程 `will-frame-navigate`([frame-navigation.ts](../src/main/frame-navigation.ts))把子 frame 钉在 CSP `frame-src` 已允许的 scheme 上(`whale-extension:` / `about:` / `blob:` / `data:`),其它目标 `preventDefault`
 - 每个扩展 HTML 自带严格 CSP meta(`script-src 'self' whale-extension://*`,不内联 handler);`frame-ancestors` 不在 meta 里(该指令经 meta 被浏览器忽略且每次加载打 console error),只由协议响应头下发(含生效的 `frame-ancestors 'self' <app-origin>`,见 §3)
 
 ## 5. 数据层
@@ -113,6 +117,7 @@
 
 - ✅ `fs:readFile` / `fs:readTextFile` / `fs:readFileBase64` handler 入口加 `assertWithinAllowedRoot`([fs-read.ts](../src/main/ipc/fs-read.ts))。渲染层调用方全部为用户动作驱动(打开文件 / 灯箱 / 搜索命中 / 扩展嵌图,均在位置内),fail-closed 不伤启动路径。
 - ✅ `fs:openNative` 同闸;扩展 `openLinkExternally`(http(s) 分流 `window.open` 后)与 `openNative` 消息汇到它,"任意路径启动 OS 程序"的面被封。扩展发来的 `file://` 链接先 `fileURLToPath` 还原成真实路径再过闸(drawio 的相对链接就是这种形态;此前直接拿 URL 串比对 root，必然失败且错误被静默吞掉)。
+- ✅ **启动类文件先问用户**([executable-launch.ts](../src/main/executable-launch.ts)):位置闸只管"路径在不在位置里",而 `shell.openPath` 对程序 / 脚本是**执行**不是查看——被注入的渲染层可以先用 `fs:createTextFile` 写一个 `x.bat`,再 `fs:openNative` 打开它,等于绕开 `shell:runCommand`(§8)的原生审批。因此 `fs:openNative` 在过位置闸之后判断目标是否会"运行":按扩展名(Windows:exe/com/scr/msi/bat/cmd/ps1/vbs/js/lnk/url/msc/hta/reg 等内置表 + `PATHEXT`;macOS:.app/.command/.tool/.sh/.jar/.pkg;Linux:.desktop/.AppImage/.run/.sh 等,或普通文件带执行位),外加两种 Win32 拼写伎俩——尾随点 / 空格(`tool.exe.` 解析后就是 `tool.exe`)与 NTFS 备用数据流(`note.txt:payload.exe`)。会运行的目标由主进程弹原生对话框(默认按钮与 Esc 都是 Cancel),用户同意才交给 `shell.openPath`;取消是静默 no-op,不报错。普通文档(txt / 图片 / pdf…)仍一次点击直接打开。
 - ✅ `exif:extractGps` / `exif:load-processed` / `exif:mark-processed-many` / `exif:clear-processed` 同闸([search-index.ts](../src/main/ipc/search-index.ts))——Mapique 只对位置内文件取 EXIF,与此节声明对齐。
 - ⏳ **遗留**:能力授予"全有或全无"——manifest 无 permissions / capabilities 字段,text-editor 与 image-viewer 拥有完全相同的宿主能力面。目前 8 个扩展全是内置自研,威胁面可控;引入第三方 / 用户扩展机制前须补"按 manifest 声明能力白名单放行 `request*` 消息类型"。
 
@@ -132,7 +137,7 @@
 - **权限默认拒绝、按真实用途精确放行**:[main.ts](../src/main/main.ts) 的 permission request / check 共用 fail-closed 策略。只有主界面与 `json-viewer` 的 `clipboard-sanitized-write`、`image-viewer` 的 `fullscreen` 可放行,而且必须同时满足:请求来自当前主窗口的 `webContents`、顶层页面是开发服务器或打包后的精确 renderer URL、frame URL / origin 与主界面或对应扩展精确匹配;扩展 iframe 还校验 `embeddingOrigin`。摄像头 / 麦克风 / 定位 / 通知 / MIDI、外站与相似域、任意 `file://`、其他扩展及异常路径一律拒绝。
 - **敏感文件 0600 与日志保留上界**:`<userData>/crash.log` 与 MCP 配置(`mcp-config.json`,可能含明文 bearer token)在 POSIX 上以 `0o600` 落盘([crash-guard.ts](../src/main/crash-guard.ts)、[mcp-config.ts](../src/main/mcp/mcp-config.ts) 经 [atomic-write.ts](../src/main/atomic-write.ts) 新增的 `AtomicWriteOptions.mode`)。crash.log 先打开 fd,**写前** `fchmodSync(fd, 0o600)` 修正历史 0644 文件,再追加并关闭;chmod 失败时不写入本次敏感内容,外层 best-effort 崩溃处理仍继续。活动日志追加后若将超过 1 MiB 会先轮换为唯一 `crash.log.1`,不截断单条记录;轮换失败会警告并继续保留当前记录。MCP 配置经 atomic-write 在同一 fd 上 `chmod(mode)`,并于 datasync、close 与 rename 前完成;权限强化失败会上抛、清理 tmp 且不替换原文件,不再静默以宽权限发布。Windows 跳过 POSIX mode。
 - **崩溃日志脱敏**:主进程致命异常与 renderer 上报都先过 `sanitizeErrorDetail` 再写盘 / 弹窗:任意详情归一为字符串、去控制字符、截断到 4000 字符,并把 home 目录前缀替换成 `~`——崩溃报告常被贴进 issue,原始 stack 的绝对路径会把账号名一起带出去。
-- **已接受取舍**:① CSP `img-src` 保留 `http(s)`(§3)——Mapique 地图瓦片从 OSM / 用户自建瓦片服务器加载,去掉即废地图;HTML 仍过 DOMPurify,扩展 iframe 另受自身 CSP 约束。② 目录缩略图 / 背景的 source 图片可位于位置外(§2 末)——来自原生选择框,服务只读源、只写目标 `.whale/`;残余风险是被注入的渲染层可绕过对话框把任意图片路径当 source(结果只落成缩略图 jpg),随"位置外选图"能力接受,记录于 [boundary-guards.test.ts](../src/main/ipc/boundary-guards.test.ts)。③ `whale-file://` 里**单字母 host 按盘符解**:Chromium 会把 `whale-file:///C:/…` 归一成 `whale-file://c/…`,所以 [whale-file-url.ts](../src/shared/whale-file-url.ts) 把 `/^[a-zA-Z]$/` 的 host 重建为 `C:/…`,只有多字母 host 才当 UNC 服务器名。歧义来自 URL 空间本身(单字母 SMB 服务器名罕见):`\\w\share\a.mp4` 会解成 `W:/share/a.mp4`,既读不到原文件,解出的路径也仍要过位置闸。
+- **已接受取舍**:① CSP `img-src` 保留 `http(s)`(§3)——Mapique 地图瓦片从 OSM / 用户自建瓦片服务器加载,去掉即废地图;HTML 仍过 DOMPurify,扩展 iframe 另受自身 CSP 约束。② ✅ 目录缩略图 / 背景的 source 图片已加来源凭据(2026-12-06,§2 末)——此前"来自原生选择框"只是调用方的习惯而非主进程的保证,注入的渲染层可以把任意路径当 source;现在 `dialog:openImageFile` 登记用户真正选中的路径,`setFolderThumbnail` / `setFolderBackground` 只接受一次。③ `whale-file://` 里**单字母 host 按盘符解**:Chromium 会把 `whale-file:///C:/…` 归一成 `whale-file://c/…`,所以 [whale-file-url.ts](../src/shared/whale-file-url.ts) 把 `/^[a-zA-Z]$/` 的 host 重建为 `C:/…`,只有多字母 host 才当 UNC 服务器名。歧义来自 URL 空间本身(单字母 SMB 服务器名罕见):`\\w\share\a.mp4` 会解成 `W:/share/a.mp4`,既读不到原文件,解出的路径也仍要过位置闸。
 
 ## 13. 第三方依赖审计与残余告示(2026-11)
 
@@ -142,6 +147,7 @@
 - **可达性边界**：mte 2.2.2 的发布代码没有引用其顶层 `@mermaid-js/parser@0.6.3` 声明；Mermaid 自身按需图类型使用另一套嵌套 parser。对覆盖后的实际共享消费者——chevrotain、gast、cst-dts-gen、chevrotain-allstar 与 dagre-d3-es——检查其 `lodash-es` 导入，未命中告示要求的危险 template/unset/omit/pullAt 调用，因此该覆盖属于深度防御，不宣称已修复已证明可远程利用的 high。上游 TTD/粘贴路径仍用 `import()` 条件执行；生产扩展现为每扩展独立 compiler、`dynamicImportMode='lazy'` 且 `splitChunks={chunks:'async'}`，代码进入随包本地 `<extId>/chunks/` 异步 chunk，不是从公网按需下载独立网络 chunk。真实 Excalidraw/Mermaid 冒烟负责验证这些 URL 与 CSP。
 - ECharts 6 的升级与 `echarts-wordcloud@2.1.0` 的 `^5.0.1` peer 和深路径注册方式不兼容，因此保留 `echarts@^5.6.0`。当前所有 HTML tooltip 的用户名称都在 sink 经 `escapeHtml`（§1 与 `escape-html.test.ts`），这是已知上游告示下的应用层缓解，不声称替代未来兼容升级。
 - 其余完整树节点来自 drawio-offline 的旧 electron-updater、electron-builder / typescript-eslint 的 minimatch、webpack-dev-server / sockjs 的 uuid 等开发或构建链。它们不进入运行时白名单；对构建配置受信、dev server 仅本机使用的当前模型，不采用跨 major 降级或强制 overrides。后续上游出现同线修复时再收敛。
+- **2026-12-06 范围内升级后**：`dompurify` 3.5.1（修 2 个 high）、`cross-spawn` 7.1.2（修 1 个 critical，来自 `@modelcontextprotocol/sdk` 的 StdioClientTransport，本仓库只用 server 侧）等不跨 major 的升级之后，完整 `npm audit` 37 → 34 项（剩 1 个 critical 在开发链：`websocket-driver` ← `sockjs` ← `webpack-dev-server@5`，升到 6 才能修），`--omit=dev` 9 → 7 项（1 high = 有意 pin 的 `nanoid@4.0.2`，4 moderate 都在 Excalidraw 的 Mermaid 传递链，2 low，0 critical）。CI 的 `runtime-audit` 作业跑 `npm run audit`，只报告不拦截。
 
 ## 14. 局域网只读访问(2026-11)
 

@@ -238,6 +238,14 @@ FileList 的 visible 标签过滤抽为 `file-list-filter.ts` 纯函数（6 条�
 - 顺带修复三条过期的打包冒烟脚本（设置页重建后主题改成 tile 单选、标题不再是 heading、LAN Base URL 拆成两个文本节点；Excalidraw 字体 CSP 提示的源列表多了 `blob:`；LAN 停止后移动端的 list / tags 请求一起失败）。先在 HEAD 的干净工作树上复现同样的三条失败再修，确认不是白名单改动引起的。
 - 安装包剩余体积以 Electron 本体（压缩后约 80 MB）为主，其次 drawio 资源约 24 MB（其中厂商 stencils / 侧栏图 / 模板约 12 MB）与 `ffmpeg.exe` 约 19 MB；这两项所有者已决定保留（见文末取舍表）。Excalidraw 手写字体 12.5 MB 属于正常功能体积：打包版实测中英文手写体都从本地按 unicode-range 子集按需加载（[docs/07](./07-extensions.md) §6）；本轮评估时「运行时加载不到」的说法被实测推翻，相应注释与文档已更正。
 
+### P3-13. 代码审阅收口：安全 / 性能 / 架构 / 工程化（2026-12-06）✅
+
+- 安全：`fs:openNative` 启动类文件先确认、`fs:importExternal` 只认真实拖入的 `File`、原生对话框选中路径的一次性凭据（缩略图 source / 图片另存）、revisions 链接防护、`userData` 受保护目录、扩展消息 origin 双检 + `will-frame-navigate`、壳页 CSP 单一来源、MCP 标签与 sidecar 键上限——逐条见 [docs/13](./13-security.md) §2 / §3 / §4 / §10 与 CHANGELOG 的 Security 段。
+- 性能：排序 Collator、sidecar 批量守卫按目录去重、去掉逐文件回退、SQLite `synchronous = NORMAL`、watcher 定向重建（`index:refreshPaths`）、焦点 store、缩略图三合一 + 共享 `IntersectionObserver`、`useNowWhen`、ExtensionContext 拆分、灯箱走协议 `fetch`——见 [docs/15](./15-perf-audit.md)「2026-12 代码审阅收口」。评估后**保留**的：画廊 / 网格自带的 `ResizeObserver`（与 react-window 的 `onResize` 并存，删掉后列数能否在托盘开合时即时更新无法在没有 GUI 的情况下验证）、每格的 MUI `Tooltip`。
+- 架构：读写核心下沉到 `src/main/services/`（桌面 IPC 与 MCP 共用）、`app:*` 收拢进 `ipc/app.ts`、带类型的 IPC 通道契约试点（`IpcChannels` / `typedHandle` / `invokeChannel`）——见 [docs/01](./01-architecture.md) §7 / §12。评估后**不做**的：三传输强推同一实现（LAN 的只读 / opaque id / root 快照语义是有意为之）、状态全搬 Redux、一次性生成整个 preload 桥、按行数机械拆 `sidecar.ts` / `index-db.ts`、合并扩展的独立 compiler。
+- 工程化：ESLint 9 flat config（`eslint.config.js` 取代 `.eslintrc.js`）+ `@typescript-eslint` 8 + 非测试源码的 type-aware 规则（`no-floating-promises` / `no-misused-promises` / `unbound-method`）；`npm run type-check` 拆成 `tsconfig.node.json` / `tsconfig.web.json`（node 侧只加载 ECMAScript 库、`.erb/configs` 纳入检查）；`main.dev` = `merge(prod, …)`、main 输出 `clean`、`npm run dev` 去掉 `build:mobile:dev`；CI 加 `concurrency` 与只报告的 `runtime-audit`；新增 `npm run check` / `audit` / `test:serial`；`.gitattributes`（`* text=auto eol=lf`）与 `.editorconfig`。范围内依赖升级后审计 37 → 34（运行时 9 → 7，0 critical，[docs/13 §13](./13-security.md)）。
+- 关于 `moduleResolution`：只切了 web 侧（`bundler`）。node 侧保持 `module: CommonJS` + `moduleResolution: node`——`.erb/configs/*.ts` 是 CJS 文件却依赖 ESM-only 的 `webpack-merge` 6（运行时靠 Node ≥ 22.12 的 `require(esm)`），`node16` 解析下报 TS1479；主进程 bundle 必须是 CJS（[docs/01](./01-architecture.md) §5），换成 `Node16` 只多出一层 `.cjs` / `.mjs` 后缀约定而没有运行时收益。
+
 ---
 
 ## ✅ 已记录在 docs、不在本篇重复
@@ -257,8 +265,12 @@ FileList 的 visible 标签过滤抽为 `file-list-filter.ts` 纯函数（6 条�
 | 项 | 出处 | 理由 |
 |---|---|---|
 | 抽 `execFileBuffer` / `onUtilityProcessError` 消除主进程 `as unknown as` | 本篇 P2-2（2026-07-28 评估） | 会牵连 ffmpeg 的 10s 超时 fallback 重试路径，风险 > 收益；helper 只能消 2 处 cast，ROI 低 |
-| `thumbnail:setFolderThumbnail` / `setFolderBackground` 的 `sourcePath` 可位于位置外，不加来源凭据 | 本篇 P2-3（2026-11-24 评估） | 调用方只走原生「打开图片」对话框；被攻破的渲染层本就能通过 `fs:importExternal` 把任意文件拷进位置，缩略图栅格化这条「探针」严格更弱，加闸无净收益（[docs/13](./13-security.md) §12 ②） |
 | 单字母 UNC 服务器名的 `whale-file://` URL 解成盘符（`\\w\share\a.mp4` → `W:/share/a.mp4`） | 2026-11-24 第 44 轮评估 | URL 空间本身歧义（`whale-file://w/…` 与盘符 `w:` 无法区分），单字母 SMB 服务器名罕见；收窄需要改 URL 编码格式并迁移已保存的链接（[docs/13](./13-security.md) §12 ③） |
+| 扩展 → 宿主方向 `postMessage` 仍是 `targetOrigin: '*'`（`extension-api.js` 的 `window.parent.postMessage`） | 2026-12-06 评估 | 宿主父级在生产是 `file:`、开发是 dev server,扩展侧拿不到可用的 origin 字面量;宿主侧的 `event.source` + `event.origin` 双检是真正的执行面（[docs/07](./07-extensions.md) §9） |
+| Windows 构建未做代码签名 | 2026-12-06 评估 | 无代码签名证书;`electron-updater` 因此跳过 Authenticode 校验,只靠 `latest.yml` 的 sha512 + GitHub HTTPS;取得证书后在 `resources/builder.json` 补 `win.publisherName` / 证书配置即可 |
+| Electron 42 → 45 本轮未升级 | 2026-12-06 评估 | 代码面只差 `safeStorage` 异步化,真正的门槛是 ABI 重建 + 打包冒烟,而 `npm test` 全在 Electron 内运行;逐条核对与升级清单记在 [docs/14](./14-packaging.md) §7 |
+| React 19 链（react-redux 9 / redux 5 / react-leaflet 5 / redux-persist 6）暂缓 | 2026-12-06 评估 | `redux-persist` 没有不换主版本的升级路径,而 reconciler 与 persist 形状是数据面;先在分支上 spike,验证旧 persist 能 rehydrate 再动 |
+| GitHub Actions 未固定到提交 SHA | 2026-12-06 评估 | 本机离线无法解析 SHA;`ci.yml` 已加 `concurrency` 与只读审计作业,SHA 固定留到有网络的会话里一次做完 |
 | drawio 的厂商 stencils、侧栏图与模板全量随包（压缩后约 12 MB） | 2026-11-25 第 45 轮评估（P3-12）；所有者决定全部保留 | 删掉就少掉对应的图形库 / 模板（AWS、Cisco、网络设备等），离线场景没有别的来源；保留哪些是产品决定（`math/` 与核心 js 必须保留，`App.main()` 启动即依赖） |
 | `ffmpeg-static` 整包 77.4 MB（压缩后约 19 MB）只用于视频缩略图抽帧 | 2026-11-25 第 45 轮评估（P3-12）；所有者决定保留 | 换成渲染层 `<video>` 抓帧要改缩略图架构；没有明显更小的现成分发 |
 | 仓库根目录没有 LICENSE 文件（README 声明 MIT，仓库内只有 `LICENSES/ffmpeg.md` 与两个扩展的 NOTICE） | 2026-11-24 第 44 轮评估 | 许可证文本应由所有者确认后添加 |

@@ -89,8 +89,8 @@ folder/
 **Context Providers**(挂在 [src/renderer/containers/Root.tsx](../src/renderer/containers/Root.tsx)):
 
 ```
-CurrentLocation → DirectoryContent → DirectoryTreeRefresh → IOActions
-  → LocationIndex → TagMeta → LocationTagLibrary → ExtensionContext
+CurrentLocation → DirectoryContent → DirectoryTreeRefresh
+  → ConfirmDialog → IOActions → LocationIndex → TagMeta → LocationTagLibrary → ExtensionContext
 ```
 
 `DirectoryContentContextProvider` 是**单一数据源**,统一供给所有 9 视角,详见 [docs/08-data-depth.md](./08-data-depth.md)。
@@ -99,8 +99,8 @@ CurrentLocation → DirectoryContent → DirectoryTreeRefresh → IOActions
 
 - `contextIsolation: true` `nodeIntegration: false` `sandbox: true`
 - 渲染层**永不**直接碰 Node,只经 `window.whale`
-- 所有文件 IO 集中在 [src/main/ipc/](../src/main/ipc/)(按域拆分:fs-read / fs-write / fs-roots / dialogs / shell / search-index / meta / thumbnails / extensions / window / persist / lan),写操作经 `assertWithinAllowedRoot` 限制在已注册位置内
-- 扩展 iframe sandbox = `allow-same-origin allow-scripts allow-modals allow-downloads`;主进程只接受 `event.source === iframe.contentWindow` 的消息
+- 文件 IO 的 IPC 入口在 [src/main/ipc/](../src/main/ipc/)(按域拆分:fs-read / fs-write / fs-roots / dialogs / shell / search-index / meta / thumbnails / extensions / window / persist / lan / app);读写**核心**在 [src/main/services/](../src/main/services/)(`fs-read.ts` / `fs-write.ts`,桌面 IPC 与 MCP 工具共用同一实现,写侧的 `assertWithinAllowedRoot` / 只读 / 自身子树守卫留在核心函数内)。通道的参数 / 返回值契约试点在 [ipc-types.ts](../src/shared/ipc-types.ts) 的 `IpcChannels`(`fs:listDirectory` / `fs:readTextFile` / `app:getVersion`):主进程用 [typed.ts](../src/main/ipc/typed.ts) 的 `typedHandle` 注册、preload 用 `invokeChannel` 调用,渲染层 `WhaleApi` 的同名方法引用同一份类型;`ipc-contract.typecheck.ts` 在 `npm run type-check` 里钉住传错参数 / 写错返回值的反例
+- 扩展 iframe sandbox = `allow-same-origin allow-scripts allow-modals allow-downloads`;渲染层宿主只接受 `event.source === iframe.contentWindow` **且** `event.origin === whale-extension://<extId>` 的消息(共享层 `extensionOrigin`),主进程 `will-frame-navigate` 把子 frame 钉在 `whale-extension:` / `about:` / `blob:` / `data:`
 - 外部链接走 `shell.openExternal` / 系统浏览器,不在扩展内跳转
 - 局域网只读访问(docs/22)是**另一个**网络面:主进程在临时端口上开 HTTP 服务,只接受私网来源与字面 IP 的 Host,只提供只读 API 与 `dist/mobile` 静态资源;它不复用 `whale-file://` 协议、也不经过 `window.whale` 桥,写 / 删 / 打标路径一概不存在
 
@@ -118,7 +118,7 @@ npm run type-check   # tsc --noEmit
 npm test             # node:test 经 electron
 ```
 
-`.erb/configs/webpack.config.{main,renderer,mobile}.{dev,prod}.ts` 多目标;原生模块靠 webpack externals + builder `asarUnpack`。基础配置在 [`webpack.config.base.ts`](../.erb/configs/webpack.config.base.ts) 的 `createBase({ esnext })`——**renderer 与 mobile 传 `esnext: true`**(让动态 `import()` 成为分割点);**主进程 / 扩展必须 CommonJS**(ESM 下 webpack 会把 `createRequire(__filename)` stub 成 undefined,详见 [docs/09 §19](./09-known-issues.md))。移动端是独立的浏览器 bundle(target `web`、入口 `src/mobile/main.tsx` → `dist/mobile`),由主进程的局域网服务同源提供,没有独立 dev server;`npm run build` 与 `npm run dev` 都已包含它的构建 / watch(见 [docs/22](./22-lan-access.md))。
+`.erb/configs/webpack.config.{main,renderer,mobile}.{dev,prod}.ts` 多目标;原生模块靠 webpack externals + builder `asarUnpack`。基础配置在 [`webpack.config.base.ts`](../.erb/configs/webpack.config.base.ts) 的 `createBase({ esnext })`——**renderer 与 mobile 传 `esnext: true`**(让动态 `import()` 成为分割点);**主进程 / 扩展必须 CommonJS**(ESM 下 webpack 会把 `createRequire(__filename)` stub 成 undefined,详见 [docs/09 §19](./09-known-issues.md))。移动端是独立的浏览器 bundle(target `web`、入口 `src/mobile/main.tsx` → `dist/mobile`),由主进程的局域网服务同源提供,没有独立 dev server;`npm run build` 与 `npm run dev` 都已包含它的构建 / watch(见 [docs/22](./22-lan-access.md))。dev / prod 两份配置只在真正不同的地方分叉:`webpack.config.{main,mobile}.dev.ts` 都是 `merge(prod, { mode, devtool, output: { clean: false } })`,prod 文件是 entries / output / externals 的唯一来源(renderer 的 dev / prod 因 style-loader / HMR / devServer 与 MiniCss / contenthash / CSP 而有意分开)。类型检查不走 webpack:`npm run type-check` 跑 `tsconfig.node.json`(主进程 + shared + scripts + `.erb/configs`,只加载 ECMAScript 库)与 `tsconfig.web.json`(renderer + extensions + mobile + shared,`moduleResolution: bundler`)两个 project;根 `tsconfig.json` 只给 ts-node(测试)与 ts-loader(transpileOnly)用。lint 是 ESLint 9 flat config(`eslint.config.js`),非测试源码开着 type-aware 规则,同样以这两个 project 为准。
 
 **renderer 代码分割**:`FileList` / `TaskView` / `SettingsDialogProvider` / `MainLayout` 里的视角组件 `React.lazy` + `<Suspense>`;`SearchBar` 的 `AdvancedSearchDialog` 首次点击才 `lazy` 加载,`advancedEverOpened` 让它在首次打开后保持挂载(关闭再开保留已填输入);`MainLayout` 的 `ExtensionViewPanel` 仅在 `activeView` 为扩展页时加载。这些 lazy 边界都有失败恢复:高级搜索加载失败时工具栏按钮改为重试,扩展页加载失败时保留 `ExtensionTabBar` 并可切换标签或点重试,设置页加载失败时在弹窗内给出重试/关闭(重试会重新创建 lazy 组件,失败不缓存);`Suspense` 的 fallback 不铺白屏,避免一次 chunk 404 把主界面卡死。echarts(Calendar / TagCloud / FolderViz)、leaflet(Mapique)、@xyflow(KnowledgeGraph)各自独立异步 chunk,`FileList` 视角与这些既有边界不变;初始 JS 只含 `main` 435,963 B + 单个 vendor 669,591 B = 1,105,554 B(≈1.05 MiB,本轮前 1,151,343 B,减少 45,789 B)。`webpack.config.renderer.prod.ts` 的 `output.clean: true` 每次构建清掉旧 contenthash chunk,不累积进安装包。
 
@@ -218,7 +218,7 @@ try {
 
 **主进程结构**
 
-- `src/main/ipc/` 按域拆分(12 个域模块,清单见 §7),各域持有自己的业务逻辑与闭包;[index.ts](../src/main/ipc/index.ts) 是 37 行薄注册器,`import './ipc'` 经目录解析到 index(调用方零改)。**测试坑**:`ipc.test.ts` 的 require.cache 失效必须枚举 `./ipc` + 11 个域模块共 12 条 spec(`IPC_MODULE_SPECS`,当前不含 `./ipc/lan`;只清 `./ipc` 会让域模块钉在旧 stub 上)。**路径坑**:`readHeicWasm` 的 `__dirname/../../extensions/heic-viewer/libheif.wasm` 是双层 `..`,`loadExtensionRegistry` 的 `__dirname/../extensions/registry.json` 仍是单层。
+- `src/main/ipc/` 按域拆分(清单见 §7),各域只持有自己的 handler;[index.ts](../src/main/ipc/index.ts) 是薄注册器 `registerIpcHandlers(appDeps)`,`import './ipc'` 经目录解析到 index。**所有 `ipcMain.handle` / `ipcMain.on` 都经它注册**——包括 2026-12 从 main.ts 收拢进 [ipc/app.ts](../src/main/ipc/app.ts) 的 `app:*` 家族(版本 / 自动更新 / 关窗握手;关窗需要的三样东西由 main.ts 经 `AppHandlerDeps` 传入,窗口生命周期仍归 main.ts)。业务逻辑不放 ipc/:读写核心在 [src/main/services/](../src/main/services/)(`fs-read.ts` / `fs-write.ts`),桌面 IPC 与 MCP 工具共用。**测试坑**:`ipc.test.ts` 的 require.cache 失效必须枚举 `./ipc` + 各域模块(含 `./ipc/app`、`./ipc/typed`)+ 被 `ipc/fs-write` 引用的 `./executable-launch` 与 `./services/fs-write`(它们加载时读 `electron` stub;当前不含 `./ipc/lan` 与 `../mcp/ipc-mcp`;只清 `./ipc` 会让域模块钉在旧 stub 上)。**路径坑**:`readHeicWasm` 的 `__dirname/../../extensions/heic-viewer/libheif.wasm` 是双层 `..`,`loadExtensionRegistry` 的 `__dirname/../extensions/registry.json` 仍是单层。
 - 缩略图无 drawio / excalidraw kind 分支(`thumbnail.ts` 不处理这两类),`.drawio` / `.excalidraw` 在列表里走 `FileTypeIcon` 的品牌图标,不生成缩略图。
 - index / thumb 两个 worker host 的 reqId 关联 / spawn 生命周期同构,公共层在 [worker-protocol.ts](../src/main/worker-protocol.ts)(newRequest / completeRequest / failRequest / rejectAllPending);spawn / 传输层各写一遍是有意的(utilityProcess vs 外部子进程)。
 
@@ -237,8 +237,8 @@ try {
 
 **重渲染(§12)**
 
-- `ExtensionContextProvider.tsx` / `FileSelectionContextProvider.tsx` 的 context `value` 已包 `useMemo`(成员本已稳定 —— useSelector 引用 / useState 值 / useCallback),MainLayout 无关渲染不再级联到 FileList 等 6+ 消费者。
-- `FileList.tsx` 的 `useNow()` 每分钟 tick 已门控:仅 `date:` / `smart:*` 鲜度过滤把 live `now` 传进 memo(`nowTick`),其余过滤吃冻结哨兵 `FROZEN_NOW` —— 普通标签 / `geo:` / `period:` 过滤下,每分钟 tick 不再重算过滤、不再全可见行重渲;`smartFunctionalityOfTag` 显式传 `now`。
+- `ExtensionContextProvider.tsx` 的 context `value` 已包 `useMemo`(成员本已稳定 —— useSelector 引用 / useState 值 / useCallback),MainLayout 无关渲染不再级联到 FileList 等消费者。`FileSelectionContextProvider`(只被 FileList 单向镜像写入、没有任何读者)已删除,选择集的来源仍是 `useFileListSelection`。
+- `FileList.tsx` 的分钟 tick 已门控:`useNowWhen(freshnessFilter)` 只在 `date:` / `smart:*` 鲜度过滤下才订阅时钟,其余过滤根本不订阅(以前是订阅后再把 live `now` 换成冻结哨兵 `FROZEN_NOW`)—— 普通标签 / `geo:` / `period:` 过滤下,每分钟 tick 不再触发任何渲染;`smartFunctionalityOfTag` 显式传 `now`。`useFileListTagActions.handleAddTag` 在调用时读 `getNowSnapshot()`,`now` 不再进依赖数组(以前每分钟换一次 `handleAddTag` 身份,连带整袋 cellData)。
 - `FileToolbar.tsx` 用 `useDirectoryUI()` 单片订阅(combined hook 会连数据片一起订,每次 rescan 白重渲工具栏)。
 
 **Shared 层(§1)**

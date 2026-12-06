@@ -140,9 +140,22 @@ GanttTimeline 预计算 `scheduledByPath`(保留每 path 首项,等同 Array.fin
 
 无 Tier 0–3 未完成项(2026-07-12 ~ 07-18 全部闭环)。P3-1 最后一项 `extractPdfText` 整读内存已于 2026-11 关闭:超过 `MAX_PDF_BYTES = 128 MiB` 的 PDF 在读取前跳过并保留旧索引行。
 
-### 2026-11 后续资源边界 ✅
+### 2026-12 代码审阅收口(资源开销与渲染边界)✅
+- ✅ **目录排序**:带 options 的 `localeCompare` 每次比较新建 `Collator`(10k 条 ≈ 395ms),主进程 `fs:listDirectory` 与渲染层 `compareEntries` 改用 [name-collator.ts](../src/shared/name-collator.ts) 的模块级 Collator(≈ 7ms,排序结果逐项相同)。
+- ✅ **深度视图的 sidecar 批量守卫**:`sidecar:readForPathsDetailed` 原先对最多 1 万个路径逐个 `realpath`;改为逐个词法校验 + 按父目录去重各做一次 realpath 校验([ipc/meta.ts](../src/main/ipc/meta.ts)),该批读只从路径派生 `<dir>/.whale/`,目录才是真边界。
+- ✅ **旧版 sidecar 回退不再跑第二遍**:`readSidecardsForPathsDetailed` 删除逐文件 Pass 2 —— Pass 1 的 `readSidecarsCore` 在无 `wsd.json` 时本就走迁移路径把旧版逐文件 sidecar 折进结果,第二遍只是对「确实没有标签」的文件再各做 3 次失败 IO + 一次目录锁。
+- ✅ **SQLite `synchronous = NORMAL`**:`index.db` 是可重建缓存,WAL 下断电只丢最后几次提交、下次扫描重灌;`FULL` 让每批 ingest 与每条 EXIF 写都 fsync。
+- ✅ **watcher 小批量变更走定向重建**:见 [docs/04 §10](./04-search-index.md);≤ 1000 条且上次未失败时发 `index:refreshPaths` 只重扫被触碰的路径,溢出 / 超限 / 上次失败退回 `index:build` 全量。
+- ✅ **键盘光标不再重渲全部行/格**:`focusIndex` 改为稳定身份的 store([focus-store.ts](../src/renderer/components/focus-store.ts)),行 / 格各自用 `useSyncExternalStore` 订阅;移动光标只渲染失焦与得焦的两个 cell。列表行与网格卡片的 ref 回调、静态 `sx` 片段提为模块常量。
+- ✅ **缩略图三次 IPC 合一 + 共享 IntersectionObserver**:见 [docs/06 §4](./06-thumbnails.md)。
+- ✅ **`FileList` 的时钟订阅按需开关**:只在 `date:` / `smart:*` 过滤激活时才订阅分钟 ticker(`useNowWhen`),其余过滤根本不订阅;`handleAddTag` 改读 `getNowSnapshot()`,不再把 `now` 经 cellData 传给每一行。
+- ✅ **ExtensionContext 拆成 actions / tabs 两个 context**:`DirectoryTree`、`FileList`、`FileListEntryContextMenu` 等只要动作的消费者不再随 tab 切换 / loading / error 重渲;`FileList` 自身包 `memo`(无 props),挡住 `MainLayout` 在 tab 切换时的重渲。
+- ✅ **灯箱图片经 `whale-file://` 取字节**:保留 Blob + object URL 的 LRU,但字节改由协议 `fetch` 流式返回([whale-file.ts](../src/renderer/services/whale-file.ts)),不再把整张图经 IPC 结构化克隆;协议 `Content-Type` 不可用时回退到按扩展名推断的 MIME。
+- ✅ **启动语言在挂载前同步**:`redux-persist` 门控放行前就把 i18n 切到持久化的语言([configureStore.ts](../src/renderer/store/configureStore.ts)),首帧不再先渲染英文再切换。
+- ✅ **删除死代码 `FileSelectionContextProvider`**:唯一使用者是 `FileList` 写回去的 effect;选择集仍以 `useFileListSelection` 为准。`FolderViz.buildTree` 的子节点查找由线性 `find` 改为每节点 `Map`;`GalleryView` 的 `selected ?? new Set()` 改为模块级空集。
+- **评估保留**:列表 / 画廊各自自带的 `ResizeObserver`(与 react-window 的 `onResize` 并存,两个写入者宽度一致;注释写明是为属性托盘开合时列数即时更新而加,无 GUI 无法验证删除后 `onResize` 覆盖同一时机);网格卡片上的 MUI `Tooltip`(可访问性需要,替换成原生 `title` 是样式变更)。
 - ✅ [fulltext.ts](../src/main/fulltext.ts) 首建按 100 条批写、PDF 全局 2 路、超时停止页循环且异常 destroy 有界等待不泄漏许可；[useListCommands.ts](../src/renderer/hooks/useListCommands.ts) 批量 IO 单次 refresh；[MediaLightbox.tsx](../src/renderer/components/MediaLightbox.tsx) playlist memo + 41-cell 可翻页胶片条。实现与恢复语义见 [docs/04](./04-search-index.md) / [docs/10](./10-ui.md)。
-- ✅ [fs-write.ts](../src/main/ipc/fs-write.ts) 的 OS ZIP 进程统一 120 秒 / 1 MiB 输出边界，并用 staging→rename 避免失败半成品；[thumbnail.ts](../src/main/thumbnail.ts) 的目录背景 sharp 编码纳入共享 4 路信号量。通用 readFile/base64 的无上限整读经调用面复核保留为兼容边界，详见 [docs/02](./02-file-io.md)。
+- ✅ [fs-write.ts](../src/main/services/fs-write.ts) 的 OS ZIP 进程统一 120 秒 / 1 MiB 输出边界，并用 staging→rename 避免失败半成品；[thumbnail.ts](../src/main/thumbnail.ts) 的目录背景 sharp 编码纳入共享 4 路信号量。通用 readFile/base64 的无上限整读经调用面复核保留为兼容边界，详见 [docs/02](./02-file-io.md)。
 - ✅ [build-extensions.js](../scripts/build-extensions.js) 的 drawio copy-filter 只剔除 vendor node_modules、source map、未使用 viewer bundle 与孤儿 workbox；复制后的 index 与 `PreConfig.js` 将 HTML viewer/lightbox/base 固定到本地 viewer-static，base/lightbox 独立赋值为无尾斜杠目录 URL，避免 PreConfig 重置 null、赋值顺序与公网 CDN 回退；扩展协议只对 Draw.io assets 精确根路径映射 index，保留 math/stencils 与 OPEN_FORM 仍引用的 open.html。随包源数据减少 138 文件 / 3,050,820 bytes，真实包 init/render/edit、viewer 与 Lightbox 文档可服务性冒烟和资源保留测试通过（[docs/14 §3](./14-packaging.md)）。上游未随包提供 embed-static/embed.js 的 HTML-embed 缺口单独保留，未混入本项完成声明。
 - ✅ 递归全文提取与目录加载在飞行边界：`buildFulltextIndex` 的非 PDF 实际提取共享 worker 级 `Semaphore(8)`，目录各自 8 路遍历不再叠乘压力；PDF 不占非 PDF 许可，只走原有 PDF 2 路专用闸门，避免 PDF 队列饿死文本，直接 MCP 路径不变。4 个嵌套目录 × 4 个真实文本的阻塞回归验证 `maxActive=8`、16 项全部写入并可搜索，另有 8 个 PDF 阻塞时兄弟目录文本仍能提取的回归。目录 thumbnail/background 以各自 target path 只合并尚未 settle 的同目录加载，同目录 8/6 路并发分别只做一次底层加载，不同目录隔离，失败传播后立即可重试；成功/失败都清 Map，不持久缓存结果或 `null`，避免陈旧空目录遮蔽新增文件。见 [docs/04](./04-search-index.md) 与 [docs/06](./06-thumbnails.md)。
 - ✅ **可复现基准与停止条件**：[bench-performance.js](../scripts/bench-performance.js) 用隔离临时 fixture 测全文 cold/no-op/1% 增量/search 与目录缩略图 cold/warm/同目录 burst，至少 3 轮取中位数并校验命中、陈旧清理、JPEG 与内存快照；Add Location 后先排空真实 per-root 索引队列，测量前断言全部目录/文件缩略图不存在，报告 `coldVerified` 与 `tempRootRemoved`。最终自检版全文 median 为 cold 1235.507ms / no-op 11.882ms / incremental 21.727ms / search 0.567ms；目录为 cold 152.7ms / warm 4.3ms / same-dir burst 11.8ms。内存字段明确为 phase 后 resident 与共享 worker 累计 peak，不作泄漏结论；同目录只声称结果一致，单次生成由单元测试证明。核心 fulltext/thumbnail/cold validator 及两个全文 benchmark 的 CLI/失败报告也有隔离测试，统计、核心断言与报告契约共 11/11 通过。
