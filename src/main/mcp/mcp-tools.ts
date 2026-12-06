@@ -20,7 +20,7 @@ import { readTagLibrary } from '../tag-library';
 // into the main process. Extraction goes through request() below; only the
 // size cap comes from this dependency-free module.
 import { MAX_PDF_BYTES } from '../fulltext-limits';
-import { readTextFile, listDirectory } from '../ipc/fs-read';
+import { readTextFile, listDirectory } from '../services/fs-read';
 import {
   moveEntry,
   copyEntry,
@@ -28,7 +28,7 @@ import {
   createTextFile,
   deletePath,
   zipEntries,
-} from '../ipc/fs-write';
+} from '../services/fs-write';
 import { normalizeSmartTags } from '../../shared/smart-tags';
 import { loadMcpConfig } from './mcp-config';
 import { requestApproval } from './mcp-approval';

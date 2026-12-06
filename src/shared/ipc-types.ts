@@ -147,19 +147,44 @@ export interface DirChangedEvent {
 }
 
 /**
+ * Argument and result contracts of the `invoke` channels that have been moved
+ * onto the typed bridge. A channel listed here is spelled **once**: the
+ * `window.whale` method type (`IpcInvoke<'…'>` below), preload's
+ * `invokeChannel`, and the main-side `typedHandle` (src/main/ipc/typed.ts) all
+ * read their types from this table. Before, each channel was written out by
+ * hand in three places that nothing kept in step.
+ *
+ * Grown one channel at a time — add a channel here when you next touch it.
+ * The wire is still structured clone, not TypeScript: a handler keeps
+ * validating whatever it passes on (paths go through the allowed-roots gate).
+ */
+export interface IpcChannels {
+  'fs:listDirectory': { args: [dirPath: string]; result: DirEntry[] };
+  'fs:readTextFile': { args: [filePath: string]; result: string };
+  'app:getVersion': { args: []; result: string };
+}
+
+/** The `window.whale` method shape for one channel of `IpcChannels`. */
+export type IpcInvoke<C extends keyof IpcChannels> = (
+  ...args: IpcChannels[C]['args']
+) => Promise<IpcChannels[C]['result']>;
+
+/**
  * The surface exposed on `window.whale` by preload.ts.
- * Mirrored here so both sides agree on the contract.
+ * Mirrored here so both sides agree on the contract. Channels in
+ * `IpcChannels` take their shape from that table; the rest are still spelled
+ * out by hand here and in `preload.ts`.
  */
 export interface WhaleApi {
   // Read / navigate
   parentDir: (dirPath: string) => Promise<string>;
-  listDirectory: (dirPath: string) => Promise<DirEntry[]>;
+  listDirectory: IpcInvoke<'fs:listDirectory'>;
   /** Recursively list entries under `dirPath` up to `maxDepth` levels deep. */
   listDirectoryRecursive: (
     dirPath: string,
     options?: { maxDepth?: number }
   ) => Promise<DirEntry[]>;
-  readTextFile: (filePath: string) => Promise<string>;
+  readTextFile: IpcInvoke<'fs:readTextFile'>;
   /** Reads an arbitrary file as an ArrayBuffer (for creating blob URLs in the renderer). */
   readFile: (filePath: string) => Promise<ArrayBuffer>;
   /** Reads an arbitrary file as base64, encoded in Main to avoid a byte-array IPC payload. */
@@ -433,7 +458,7 @@ export interface WhaleApi {
    * source lives in the main process so dev and packaged builds report their
    * own version without the renderer needing to import package.json.
    */
-  appGetVersion: () => Promise<string>;
+  appGetVersion: IpcInvoke<'app:getVersion'>;
 
   /**
    * Best-effort diagnostics: report a renderer-side failure (boot watchdog,

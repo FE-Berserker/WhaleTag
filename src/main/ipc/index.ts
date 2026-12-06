@@ -11,6 +11,7 @@ import { registerWindowHandlers } from './window';
 import { registerPersistHandlers } from './persist';
 import { registerMcpHandlers } from '../mcp/ipc-mcp';
 import { registerLanHandlers } from './lan';
+import { registerAppHandlers, type AppHandlerDeps } from './app';
 
 /**
  * IPC registrar — thin composition root after the 2026-07-18 god-file split
@@ -18,9 +19,15 @@ import { registerLanHandlers } from './lan';
  * ~600 lines of business logic; each domain now owns a module in this
  * directory and this file only wires them up. Behavior is unchanged.
  *
+ * Every `ipcMain.handle` / `ipcMain.on` of the desktop transport is
+ * registered here — including the `app:*` family, which used to live in
+ * main.ts next to the window lifecycle. `appDeps` carries the three things
+ * those handlers need from that lifecycle (docs/01 §12).
+ *
  * Called once from main.ts after the app is ready.
  */
-export function registerIpcHandlers(): void {
+export function registerIpcHandlers(appDeps: AppHandlerDeps): void {
+  registerAppHandlers(appDeps);
   registerFsReadHandlers();
   registerFsWriteHandlers();
   registerFsRootsHandlers();

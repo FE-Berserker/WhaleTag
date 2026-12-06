@@ -56,11 +56,11 @@
 - **修复前**:
   - [shell-command.ts](../src/main/shell-command.ts)「用户命令」开终端只 `xterm -e bash -c`。GNOME / KDE / Cinnamon 默认不带 xterm;spawn 失败被吞,右键菜单点了没反应。
   - [shell.ts](../src/main/ipc/shell.ts) `revealAndSelect`:linux 只 fallback 到 `nautilus --select`(GNOME 专);KDE 是 `dolphin --select`,其余桌面没有选中能力。
-  - [fs-write.ts](../src/main/ipc/fs-write.ts) `runOsZip`:linux 走外部 `zip -r`;`zip` 在 Ubuntu Desktop 默认**不装**,打包直接失败。
+  - [fs-write.ts](../src/main/services/fs-write.ts) `runOsZip`:linux 走外部 `zip -r`;`zip` 在 Ubuntu Desktop 默认**不装**,打包直接失败。
 - **修复**:新增 [desktop-linux.ts](../src/main/desktop-linux.ts),把三处桌面相关知识收敛成可单测的「有序候选链」,调用方只负责执行与报错:
   - **终端**:`linuxTerminalCandidates()` — `$TERMINAL` → `x-terminal-emulator` → `gnome-terminal(--)` → `konsole(-e)` → `xfce4-terminal(-x)` → `tilix` → `kitty` → `alacritty` → `xterm(-e)`;`launchLinuxTerminal()` 逐个 spawn 并等待 `spawn` 事件(ENOENT 是异步到达的,不能看返回值),全失败才抛错——渲染层已有 catch 会弹出真实错误,不再静默;窗口用 `; exec bash` 保持打开。
   - **reveal**:`linuxRevealSteps()` — D-Bus `org.freedesktop.FileManager1.ShowItems`(让运行中的文件管理器选中,URI 编码)→ `nautilus --select` → `dolphin --select` → `xdg-open 父目录`;某一步缺失或非零退出就跳过,全失败才报错。
-  - **打包**:[fs-write.ts](../src/main/ipc/fs-write.ts) 的 POSIX 分支在 `zip` 报 ENOENT 时退回 `python3` + 内置 `zipfile` 脚本(`pythonZipPairs` 保持 `commonParentDir` 的相对布局;唯一差异是空目录不入包)。
+  - **打包**:[fs-write.ts](../src/main/services/fs-write.ts) 的 POSIX 分支在 `zip` 报 ENOENT 时退回 `python3` + 内置 `zipfile` 脚本(`pythonZipPairs` 保持 `commonParentDir` 的相对布局;唯一差异是空目录不入包)。
 - 测试:[desktop-linux.test.ts](../src/main/desktop-linux.test.ts) 8 例(候选顺序与 argv 形状、跳过缺失终端、全失败时的错误清单、D-Bus URI 编码、跨目录相对路径映射)。
 - [x] 终端 DE fallback
 - [x] reveal fallback 扩展

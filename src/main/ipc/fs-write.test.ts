@@ -14,7 +14,7 @@ import {
   moveEntry,
   runOsZip,
   type OsZipRunner,
-} from './fs-write';
+} from '../services/fs-write';
 
 describe('fs-write createTextFile', () => {
   it('rejects an existing file without changing its bytes', async () => {

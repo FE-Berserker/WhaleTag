@@ -7,6 +7,7 @@ import type {
   IndexProgressEvent,
   DirChangedEvent,
   RecoverCorruptSidecarRequest,
+  IpcChannels,
 } from '../shared/ipc-types';
 
 /** Payloads the main process pushes per update channel — mirrors the
@@ -29,23 +30,37 @@ import type {
 } from '../shared/extension-types';
 
 /**
+ * `ipcRenderer.invoke` for a channel listed in `IpcChannels`
+ * (shared/ipc-types.ts): the arguments are checked against the contract at
+ * compile time — the same definition `WhaleApi` and the main-side
+ * `typedHandle` compile against. At runtime this is `invoke` itself.
+ */
+function invokeChannel<C extends keyof IpcChannels>(
+  channel: C,
+  ...args: IpcChannels[C]['args']
+): Promise<IpcChannels[C]['result']> {
+  return ipcRenderer.invoke(channel, ...args);
+}
+
+/**
  * Preload bridge: the ONLY channel between the (untrusted) renderer and the
  * (privileged) main process. Runs with contextIsolation enabled, so the
  * renderer never touches Node/Electron directly — only the `window.whale`
  * surface defined here.
  *
- * Every method is a thin `ipcRenderer.invoke` over a channel handled in ipc.ts.
+ * Every method is a thin `ipcRenderer.invoke` over a channel handled by the
+ * domain modules under ipc/.
  */
 const whaleApi: WhaleApi = {
   // Read / navigate
   parentDir: (dirPath: string) =>
     ipcRenderer.invoke('fs:parentDir', dirPath),
   listDirectory: (dirPath: string) =>
-    ipcRenderer.invoke('fs:listDirectory', dirPath),
+    invokeChannel('fs:listDirectory', dirPath),
   listDirectoryRecursive: (dirPath: string, options?: { maxDepth?: number }) =>
     ipcRenderer.invoke('fs:listDirectoryRecursive', dirPath, options),
   readTextFile: (filePath: string) =>
-    ipcRenderer.invoke('fs:readTextFile', filePath),
+    invokeChannel('fs:readTextFile', filePath),
   readFile: (filePath: string) => ipcRenderer.invoke('fs:readFile', filePath),
   readFileBase64: (filePath: string) =>
     ipcRenderer.invoke('fs:readFileBase64', filePath),
@@ -292,7 +307,7 @@ const whaleApi: WhaleApi = {
   // Application auto-update (electron-updater + GitHub Releases). The
   // main-side state machine lives in `auto-update.ts`; preload is a thin
   // bridge to the IPC channels declared in the `WhaleApi` interface.
-  appGetVersion: () => ipcRenderer.invoke('app:getVersion'),
+  appGetVersion: () => invokeChannel('app:getVersion'),
   appCheckForUpdates: () => ipcRenderer.invoke('app:update-check'),
   appDownloadUpdate: () => ipcRenderer.invoke('app:update-download'),
   // The About toggle lived only in redux-persist; main never saw it, so the

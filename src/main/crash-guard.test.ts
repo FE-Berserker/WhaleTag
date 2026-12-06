@@ -309,6 +309,16 @@ describe('sanitizeErrorDetail', () => {
     assert.equal(sanitizeErrorDetail(null), 'null');
   });
 
+  it('keeps the message of an error that was flattened to a plain object', () => {
+    // Structured clone keeps `Error`, but a renderer that JSON-ifies before
+    // sending would otherwise leave only "[object Object]" in the log.
+    assert.match(
+      sanitizeErrorDetail({ message: 'boom', stack: 'Error: boom\n    at x' }),
+      /^Error: boom/
+    );
+    assert.equal(sanitizeErrorDetail({ message: 'boom' }), 'boom');
+  });
+
   it('drops CR and control characters but keeps newlines and tabs', () => {
     const cleaned = sanitizeErrorDetail('a\r\nb\tc\u0000d\u0007e');
     assert.equal(cleaned, 'a\nb\tcde');

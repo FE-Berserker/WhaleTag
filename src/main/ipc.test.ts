@@ -36,6 +36,7 @@ import os from 'os';
 import path from 'path';
 import { pathToFileURL } from 'url';
 import { setAllowedRoots, getAllowedRoots, setReadOnlyRoots } from './allowed-roots';
+import type { AppHandlerDeps } from './ipc/app';
 import { clearPickedFiles, isPickedFile } from './picked-sources';
 import { closeAllWatchers } from './dir-watcher';
 import {
@@ -58,6 +59,9 @@ const require_ = createRequire(__filename);
 // stub from an earlier test.
 const IPC_MODULE_SPECS = [
   './ipc',
+  './ipc/app',
+  // Imported by ipc/app and ipc/fs-read; binds `ipcMain` at module load.
+  './ipc/typed',
   './ipc/fs-read',
   './ipc/fs-write',
   './ipc/fs-roots',
@@ -71,6 +75,9 @@ const IPC_MODULE_SPECS = [
   './ipc/persist',
   // Imported by `ipc/fs-write`; reads the `electron` stub at module load.
   './executable-launch',
+  // Imported by ./ipc/fs-write; touches electron.shell, so it must be
+  // re-evaluated against the stub of every rig.
+  './services/fs-write',
 ];
 
 function clearIpcModuleCache(): void {
@@ -84,6 +91,7 @@ function clearIpcModuleCache(): void {
 }
 
 type Handler = (event: unknown, ...args: unknown[]) => Promise<unknown> | unknown;
+type Listener = (...args: unknown[]) => void;
 
 /** Outcome for the next (or current call index) `execFile` invocation. */
 type ExecOutcome = 'success' | 'exit-error' | 'spawn-error';
@@ -110,7 +118,19 @@ interface TestRig {
    * (Cancel) so a test must opt in to approve a launch.
    */
   messageBoxResponses: number[];
-  registerIpcHandlers: () => void;
+  /** Listeners registered through `ipcMain.on`, by channel. */
+  ipcListeners: Map<string, Listener>;
+  /** Calls into the stubbed auto-update module, recorded as `name:argument`. */
+  autoUpdateCalls: string[];
+  /** Subscriptions the `app:*` domain made on the stubbed auto-update bus. */
+  autoUpdateSubscriptions: Map<string, (...args: unknown[]) => void>;
+  /** Everything the handlers pushed to live windows (`webContents.send`). */
+  sentMessages: { channel: string; payload: unknown }[];
+  /**
+   * Register every domain with no-op lifecycle deps; pass overrides to
+   * observe what the `app:*` channels hand back to the window owner.
+   */
+  registerIpcHandlers: (deps?: Partial<AppHandlerDeps>) => void;
 }
 
 const SAVED_CACHE = new Map<string, NodeJS.Module | undefined>();
@@ -159,6 +179,33 @@ async function buildRig(): Promise<TestRig> {
   const openPathCalls: string[] = [];
   const messageBoxes: { options: Record<string, unknown> }[] = [];
   const messageBoxResponses: number[] = [];
+  const ipcListeners = new Map<string, Listener>();
+  const autoUpdateCalls: string[] = [];
+  const autoUpdateSubscriptions = new Map<
+    string,
+    (...args: unknown[]) => void
+  >();
+  const sentMessages: { channel: string; payload: unknown }[] = [];
+  // One live window (records what is pushed to it) and one already
+  // destroyed (must never be touched).
+  const liveWindows = [
+    {
+      isDestroyed: () => false,
+      webContents: {
+        send: (channel: string, payload: unknown) => {
+          sentMessages.push({ channel, payload });
+        },
+      },
+    },
+    {
+      isDestroyed: () => true,
+      webContents: {
+        send: () => {
+          throw new Error('a destroyed window must not be messaged');
+        },
+      },
+    },
+  ];
 
   // Inject `electron` stub. `ipc.ts` uses named imports, which the
   // CommonJS interop layer resolves from the default export. Setting the
@@ -168,9 +215,11 @@ async function buildRig(): Promise<TestRig> {
       handle: (channel: string, handler: Handler) => {
         ipcHandlers.set(channel, handler);
       },
-      // `drag:startFile` (line ~1103) uses `ipcMain.on`; we don't need to
-      // assert anything about it, just don't crash.
-      on: () => undefined,
+      // Fire-and-forget channels (`drag:startFile`, the `app:*` family)
+      // are recorded so tests can drive them.
+      on: (channel: string, listener: Listener) => {
+        ipcListeners.set(channel, listener);
+      },
     },
     shell: {
       showItemInFolder: (...args: unknown[]) => {
@@ -219,6 +268,9 @@ async function buildRig(): Promise<TestRig> {
       static fromWebContents(): null {
         return null;
       }
+      static getAllWindows() {
+        return liveWindows;
+      }
     },
   };
   injectMock('electron', electronStub);
@@ -252,6 +304,29 @@ async function buildRig(): Promise<TestRig> {
   };
   injectMock('child_process', childProcessStub);
 
+  // `ipc/app` binds the `app:update-*` channels to auto-update.ts, whose
+  // module load pulls in electron-updater. The update logic has its own
+  // tests (auto-update.test.ts); here the transports are stubs.
+  injectMock('./auto-update', {
+    checkForUpdates: async () => {
+      autoUpdateCalls.push('checkForUpdates');
+      return { updateAvailable: false };
+    },
+    downloadUpdate: async () => {
+      autoUpdateCalls.push('downloadUpdate');
+      return { downloaded: false };
+    },
+    quitAndInstall: () => {
+      autoUpdateCalls.push('quitAndInstall');
+    },
+    setAutoUpdateCheckEnabled: (enabled: boolean) => {
+      autoUpdateCalls.push(`setAutoUpdateCheckEnabled:${String(enabled)}`);
+    },
+    subscribe: (name: string, listener: (...args: unknown[]) => void) => {
+      autoUpdateSubscriptions.set(name, listener);
+    },
+  });
+
   // Now require the module under test. `require_` is from
   // `createRequire(__filename)` so the resolution is relative to this
   // test file. `require.cache` is the mechanism that lets the stubs
@@ -274,7 +349,17 @@ async function buildRig(): Promise<TestRig> {
     openPathCalls,
     messageBoxes,
     messageBoxResponses,
-    registerIpcHandlers: mod.registerIpcHandlers,
+    ipcListeners,
+    autoUpdateCalls,
+    autoUpdateSubscriptions,
+    sentMessages,
+    registerIpcHandlers: (deps: Partial<AppHandlerDeps> = {}) =>
+      mod.registerIpcHandlers({
+        crashLogPath: () => '',
+        onPersistFlushed: () => undefined,
+        requestMainWindowClose: () => undefined,
+        ...deps,
+      }),
   };
 }
 
@@ -1037,5 +1122,103 @@ describe('location provenance (known-roots)', () => {
       2,
       'a directory picked in the dialog becomes registrable'
     );
+  });
+});
+
+describe('app:* channels (ipc/app.ts)', () => {
+  let rig: TestRig;
+
+  beforeEach(async () => {
+    clearInjectedMocks();
+    rig = await buildRig();
+  });
+
+  afterEach(() => {
+    clearInjectedMocks();
+    clearIpcModuleCache();
+  });
+
+  it('binds the version and update channels to auto-update', async () => {
+    rig.registerIpcHandlers();
+
+    assert.match(
+      String(await rig.ipcHandlers.get('app:getVersion')!({})),
+      /^\d+\.\d+\.\d+/,
+      'the version comes from package.json'
+    );
+    await rig.ipcHandlers.get('app:update-check')!({});
+    await rig.ipcHandlers.get('app:update-download')!({});
+    rig.ipcListeners.get('app:update-quit-and-install')!({});
+    assert.deepEqual(rig.autoUpdateCalls, [
+      'checkForUpdates',
+      'downloadUpdate',
+      'quitAndInstall',
+    ]);
+  });
+
+  it('normalises the auto-update toggle before it reaches the updater', async () => {
+    rig.registerIpcHandlers();
+    const set = rig.ipcHandlers.get('app:update-set-auto-check')!;
+
+    // A compromised renderer may send anything; only the boolean true
+    // enables the check.
+    for (const value of [true, 'yes', 1, null, undefined, false]) {
+      await set({}, value);
+    }
+    assert.deepEqual(rig.autoUpdateCalls, [
+      'setAutoUpdateCheckEnabled:true',
+      'setAutoUpdateCheckEnabled:false',
+      'setAutoUpdateCheckEnabled:false',
+      'setAutoUpdateCheckEnabled:false',
+      'setAutoUpdateCheckEnabled:false',
+      'setAutoUpdateCheckEnabled:false',
+    ]);
+  });
+
+  it('hands the shutdown handshake back to the window owner', () => {
+    const calls: string[] = [];
+    rig.registerIpcHandlers({
+      onPersistFlushed: () => calls.push('flushed'),
+      requestMainWindowClose: () => calls.push('close'),
+    });
+
+    rig.ipcListeners.get('app:flush-complete')!({});
+    rig.ipcListeners.get('app:request-quit')!({});
+    assert.deepEqual(calls, ['flushed', 'close']);
+  });
+
+  it('records a renderer error in the crash log and never answers', async () => {
+    const dir = await fsp.mkdtemp(path.join(os.tmpdir(), 'whale-app-ipc-'));
+    try {
+      rig.registerIpcHandlers({
+        crashLogPath: () => path.join(dir, 'crash.log'),
+      });
+
+      const report = rig.ipcListeners.get('app:report-renderer-error')!;
+      report({}, { message: 'boom', stack: 'Error: boom\n    at <anonymous>' });
+      const text = await fsp.readFile(path.join(dir, 'crash.log'), 'utf8');
+      assert.match(text, /renderer crash: /);
+      assert.match(text, /boom/);
+    } finally {
+      await fsp.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('forwards updater events to every live window only', () => {
+    rig.registerIpcHandlers();
+    const emit = (name: string, payload: unknown): void => {
+      rig.autoUpdateSubscriptions.get(name)!(payload);
+    };
+
+    emit('available', { version: '9.9.9' });
+    emit('progress', { percent: 50 });
+    emit('downloaded', { version: '9.9.9' });
+    emit('error', 'Network failure');
+    assert.deepEqual(rig.sentMessages, [
+      { channel: 'app:update-available', payload: { version: '9.9.9' } },
+      { channel: 'app:update-progress', payload: { percent: 50 } },
+      { channel: 'app:update-downloaded', payload: { version: '9.9.9' } },
+      { channel: 'app:update-error', payload: 'Network failure' },
+    ]);
   });
 });

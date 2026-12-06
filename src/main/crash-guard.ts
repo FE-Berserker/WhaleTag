@@ -159,6 +159,15 @@ export function appendCrashLog(
  * Newlines are kept: stack traces are the most useful part of the entry and
  * main-process entries already span multiple lines.
  */
+/** `message` / `stack` of a plain object shaped like an error, if it has either. */
+function errorLikeDetail(value: object): string | null {
+  const candidate = value as { message?: unknown; stack?: unknown };
+  const stack = typeof candidate.stack === 'string' ? candidate.stack : '';
+  if (stack) return stack;
+  const message = typeof candidate.message === 'string' ? candidate.message : '';
+  return message || null;
+}
+
 export function sanitizeErrorDetail(
   value: unknown,
   maxLength = 4_000,
@@ -169,7 +178,11 @@ export function sanitizeErrorDetail(
       ? value
       : value instanceof Error
         ? value.stack ?? `${value.name}: ${value.message}`
-        : String(value);
+        : // An error that was flattened before it crossed IPC would otherwise
+          // reach the log as "[object Object]".
+          (value !== null && typeof value === 'object'
+            ? errorLikeDetail(value) ?? String(value)
+            : String(value));
   const cleaned = raw
     .replace(/\r/g, '')
     // NUL / control characters (keep \n and \t so stacks stay readable). The

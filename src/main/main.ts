@@ -7,7 +7,6 @@ import {
   app,
   BrowserWindow,
   dialog,
-  ipcMain,
   Menu,
   protocol,
   session,
@@ -31,17 +30,10 @@ import { killThumbWorker } from './thumb-worker-host';
 import { initMcpServer, shutdownMcpServer } from './mcp/mcp-server';
 import { shutdownLanServer } from './lan';
 // Phase 6: application auto-update via electron-updater + GitHub Releases.
-// The IPC handlers + startup-delayed check + dev-mode short-circuit all
-// live in this module. See docs/18-auto-update.md for the full flow.
-import {
-  initAutoUpdater,
-  scheduleStartupCheck,
-  setAutoUpdateCheckEnabled,
-  checkForUpdates,
-  downloadUpdate,
-  quitAndInstall,
-  subscribe as subscribeAutoUpdate,
-} from './auto-update';
+// The update logic + startup-delayed check + dev-mode short-circuit live in
+// this module; the `app:update-*` IPC bindings are in ipc/app.ts. See
+// docs/18-auto-update.md for the full flow.
+import { initAutoUpdater, scheduleStartupCheck } from './auto-update';
 import { buildMenu } from './menu';
 import {
   assertLexicallyWithinAllowedRoot,
@@ -49,7 +41,6 @@ import {
   setProtectedDirs,
 } from './allowed-roots';
 import { initKnownRoots } from './known-roots';
-import { getWhaleAppVersion } from './app-version';
 import { logInfo } from './log';
 import { decodeWhaleFileUrl } from '../shared/whale-file-url';
 import { buildShellCsp } from '../shared/shell-csp';
@@ -525,72 +516,6 @@ function configurePermissions(): void {
   session.defaultSession.setPermissionCheckHandler(handlers.check);
 }
 
-/**
- * Register IPC channels for application auto-update. Each `webContents.send`
- * broadcast targets the channel the renderer is listening on
- * (`onAppUpdateEvent`). The renderer is responsible for surfacing UI; main
- * just normalises the wire shape and keeps a single source of truth in
- * `auto-update.ts`.
- *
- * Concurrency: `checkForUpdates()` dedupes itself in `auto-update.ts`; the
- * download / quit channels are idempotent.
- */
-function registerAutoUpdateHandlers(): void {
-  // App metadata — not auto-update, but the same `app:` channel family, so it
-  // rides along here. Used by Settings → About. Read from the real
-  // package.json (not Electron's `app.getVersion()` which can report the
-  // Electron runtime version when the app is launched via a script path).
-  ipcMain.handle('app:getVersion', () => getWhaleAppVersion());
-  ipcMain.handle('app:update-check', () => checkForUpdates());
-  ipcMain.handle('app:update-download', () => downloadUpdate());
-  // Settings → About pushes its `autoUpdateCheck` flag here. Without this the
-  // startup check always ran with its default (enabled) and ignoring the
-  // toggle; the value also (dis)arms an already-scheduled startup check.
-  ipcMain.handle('app:update-set-auto-check', (_event, enabled: boolean) => {
-    setAutoUpdateCheckEnabled(enabled === true);
-  });
-  ipcMain.on('app:update-quit-and-install', () => quitAndInstall());
-
-  // Renderer-side failures (boot watchdog, global handlers, the React error
-  // boundary) land in the same crash.log as process-level crashes so a blank
-  // window always leaves a trace. Fire-and-forget: the sender may be dying and
-  // the payload is untrusted, so it is sanitized and never answered.
-  ipcMain.on('app:report-renderer-error', (_event, detail: unknown) => {
-    try {
-      appendCrashLog(
-        crashLogPath(),
-        formatCrashEntry('renderer', sanitizeErrorDetail(detail))
-      );
-    } catch (error) {
-      console.error('[main] failed to record a renderer error:', error);
-    }
-  });
-
-  // Bridge the in-process subscriber Set to the per-window push channel.
-  // `auto-update.ts` already calls `subscribe()` on its own events; we
-  // forward every event payload to all live BrowserWindows.
-  subscribeAutoUpdate('available', (info) => {
-    for (const win of BrowserWindow.getAllWindows()) {
-      if (!win.isDestroyed()) win.webContents.send('app:update-available', info);
-    }
-  });
-  subscribeAutoUpdate('progress', (p) => {
-    for (const win of BrowserWindow.getAllWindows()) {
-      if (!win.isDestroyed()) win.webContents.send('app:update-progress', p);
-    }
-  });
-  subscribeAutoUpdate('downloaded', (info) => {
-    for (const win of BrowserWindow.getAllWindows()) {
-      if (!win.isDestroyed()) win.webContents.send('app:update-downloaded', info);
-    }
-  });
-  subscribeAutoUpdate('error', (msg) => {
-    for (const win of BrowserWindow.getAllWindows()) {
-      if (!win.isDestroyed()) win.webContents.send('app:update-error', msg);
-    }
-  });
-}
-
 function bootstrap(): void {
   Menu.setApplicationMenu(buildMenu());
   // Load the user-picked locations record before the renderer's first
@@ -603,7 +528,25 @@ function bootstrap(): void {
   // store, the approved-command list and the trust record above decide what
   // the renderer may do on the next launch (allowed-roots.ts).
   setProtectedDirs([app.getPath('userData')]);
-  registerIpcHandlers();
+  registerIpcHandlers({
+    crashLogPath,
+    // Renderer has finished flushing redux-persist; finish closing the window.
+    // The storage adapter is async (invoke), so this handshake drains
+    // in-flight persist writes before the window is destroyed — it must stay.
+    onPersistFlushed: () => {
+      if (closeFallback) {
+        clearTimeout(closeFallback);
+        closeFallback = null;
+      }
+      finishMainWindowClose();
+    },
+    // Dev/testing helper: lets an automated script ask the main process to
+    // close the window so the graceful shutdown + storage flush path is
+    // exercised.
+    requestMainWindowClose: () => {
+      mainWindow?.close();
+    },
+  });
   // docs/04 §10: forward index-worker build progress to the renderer
   // (SearchBar's index build + Settings → Full-text builds). Broadcast to
   // every window like the auto-update events above; consumers filter by
@@ -622,11 +565,11 @@ function bootstrap(): void {
     }
   });
   // Application auto-update (electron-updater + GitHub Releases). Wire the
-  // `electron-updater` event bus into our local listener Set; the IPC
-  // handlers below (app:update-check / app:update-download / etc.) and the
-  // startup-delayed check piggyback on this. See docs/18-auto-update.md.
+  // `electron-updater` event bus into our local listener Set; the
+  // `app:update-*` IPC handlers (ipc/app.ts, registered with the other
+  // domains above) and the startup-delayed check piggyback on this. See
+  // docs/18-auto-update.md.
   initAutoUpdater();
-  registerAutoUpdateHandlers();
   scheduleStartupCheck();
 
   // Local MCP server for external AI clients (disabled unless the user
@@ -637,23 +580,6 @@ function bootstrap(): void {
   // first non-empty `fs:setAllowedRoots` push (see ipc.ts) — at bootstrap the
   // renderer hasn't mounted yet, so the root set would always be empty and
   // the migration would silently no-op (docs/09 §24).
-
-  // Renderer has finished flushing redux-persist; finish closing the window.
-  // The storage adapter is async (invoke), so this handshake drains in-flight
-  // persist writes before the window is destroyed — it must stay.
-  ipcMain.on('app:flush-complete', () => {
-    if (closeFallback) {
-      clearTimeout(closeFallback);
-      closeFallback = null;
-    }
-    finishMainWindowClose();
-  });
-
-  // Dev/testing helper: lets an automated script ask the main process to close
-  // the window so the graceful shutdown + storage flush path is exercised.
-  ipcMain.on('app:request-quit', () => {
-    mainWindow?.close();
-  });
 
   configureCsp();
   configurePermissions();
