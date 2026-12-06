@@ -9,12 +9,16 @@ import type { ExtensionManifest } from '../../shared/extension-types';
 type TestingLibrary = typeof import('@testing-library/react');
 type ProviderModule = typeof import('./ExtensionContextProvider');
 type ExtensionContextValue = ReturnType<ProviderModule['useExtensionContext']>;
+type ExtensionActions = ReturnType<ProviderModule['useExtensionActions']>;
+type ExtensionTabs = ReturnType<ProviderModule['useExtensionTabs']>;
 
 let cleanup: TestingLibrary['cleanup'];
 let render: TestingLibrary['render'];
 let act: TestingLibrary['act'];
 let Provider: ProviderModule['ExtensionContextProvider'];
 let useExtensionContext: ProviderModule['useExtensionContext'];
+let useExtensionActions: ProviderModule['useExtensionActions'];
+let useExtensionTabs: ProviderModule['useExtensionTabs'];
 
 const require_ = createRequire(__filename);
 const BINARY_BASE64 = 'AAECf4D+/w=='; // 7 bytes
@@ -30,6 +34,8 @@ let loadRegistryImpl: () => Promise<unknown>;
 let readFileBase64Impl: (filePath: string) => Promise<string>;
 let readTextFileImpl: (filePath: string) => Promise<string>;
 let probeCtx: ExtensionContextValue | null = null;
+let probeActions: ExtensionActions | null = null;
+let probeTabs: ExtensionTabs | null = null;
 
 const location = {
   id: 'loc-1',
@@ -112,6 +118,13 @@ function Probe(props: { onReady?: (ctx: ExtensionContextValue) => void }) {
   );
 }
 
+/** Subscribes to the two halves separately and hands both to the test. */
+function HalvesProbe() {
+  probeActions = useExtensionActions();
+  probeTabs = useExtensionTabs();
+  return null;
+}
+
 async function flush(): Promise<void> {
   await new Promise((resolve) => setTimeout(resolve, 0));
 }
@@ -183,6 +196,8 @@ before(async () => {
   const mod = require_('./ExtensionContextProvider') as ProviderModule;
   Provider = mod.ExtensionContextProvider;
   useExtensionContext = mod.useExtensionContext;
+  useExtensionActions = mod.useExtensionActions;
+  useExtensionTabs = mod.useExtensionTabs;
 
   ({ cleanup, render, act } = await import('@testing-library/react'));
 });
@@ -190,6 +205,8 @@ before(async () => {
 afterEach(() => {
   cleanup();
   probeCtx = null;
+  probeActions = null;
+  probeTabs = null;
   dispatched.length = 0;
   notices.length = 0;
   readFileBase64Calls.length = 0;
@@ -266,6 +283,35 @@ describe('ExtensionContextProvider file reads', () => {
     assert.equal(tab.fileContent, 'héllo');
     assert.equal(tab.encoding, 'utf8');
     assert.equal(tab.fileSize, 6);
+    void view;
+  });
+});
+
+describe('ExtensionContextProvider split contexts', () => {
+  it('keeps the actions value stable while the tab half follows the tabs', async () => {
+    const view = render(
+      createElement(Provider, null, createElement(HalvesProbe))
+    );
+    const actionsBefore = probeActions;
+    const tabsBefore = probeTabs;
+    assert.ok(actionsBefore && tabsBefore);
+    assert.equal(tabsBefore.tabs.length, 0);
+
+    void actionsBefore.openWithExtension(makeEntry('notes.txt', 'txt'), {
+      ...savedManifest,
+      id: 'text-editor',
+      fileTypes: ['txt'],
+    });
+    await flushAll();
+
+    assert.equal(probeTabs?.tabs.length, 1);
+    assert.notEqual(probeTabs, tabsBefore, 'the tab half changed');
+    assert.equal(probeActions, actionsBefore, 'the actions half did not');
+    assert.equal(
+      probeActions?.openWithExtension,
+      actionsBefore.openWithExtension
+    );
+
     void view;
   });
 });

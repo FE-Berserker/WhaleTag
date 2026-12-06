@@ -35,7 +35,7 @@ type ThumbKind = 'image' | 'svg' | 'video' | 'pdf' | 'font';
 
 - `wst.jpg`(文件夹缩略图)+ `wsb.jpg`(文件夹背景,1024px)
 - `loadFolderThumbnail(dir)` 懒加载(IntersectionObserver + 4 并发 FIFO 队列)
-- `setFolderThumbnail(dir, srcPath)` 手动设置；srcPath 可以是原生对话框从位置外选择的图片、SVG、视频、PDF 或字体，服务只读取源文件；已有缓存仅在不旧于源文件时复用，过期则直接重新编码到目标 `wst.jpg`，绝不创建或更新源目录的 `.whale/`
+- `setFolderThumbnail(dir, srcPath)` 手动设置；srcPath 可以是原生对话框从位置外选择的图片、SVG、视频、PDF 或字体，服务只读取源文件；主进程只认用户刚在原生对话框里选过的那一个路径（一次性凭据，见 [docs/13 §2](./13-security.md)）；已有缓存仅在不旧于源文件时复用，过期则直接重新编码到目标 `wst.jpg`，绝不创建或更新源目录的 `.whale/`
 - `clearFolderThumbnail(dir)` 清除
 - 右键菜单的封面/背景设置与清除统一捕获同步/异步错误并交给 `showError`；失败时不清空缩略图缓存
 - `generateFolderThumbnail` 取目录内首张可缩略文件(`firstThumbnailableFiles` 不递归子目录,只看直接子文件),按文件名顺序最多试 `FOLDER_SOURCE_CANDIDATES = 8` 张:第一张损坏不再让整个文件夹失败,逐张跳过并 `console.warn`;全部失败时把该目录记入失败备忘 `FOLDER_FAIL_TTL_MS = 30s`,这 30 秒内不再重扫(上限 1000 条),成功生成或 `clearFolderThumbnail` 都会清掉这条记忆
@@ -62,7 +62,8 @@ type ThumbKind = 'image' | 'svg' | 'video' | 'pdf' | 'font';
 
 [src/renderer/components/ThumbIcon.tsx](../src/renderer/components/ThumbIcon.tsx):
 
-- 每个 cell 用 IntersectionObserver 监听,带 200px lookahead
+- 可见性用**模块级共享的** IntersectionObserver 监听,带 200px lookahead([src/renderer/services/thumb-visibility.ts](../src/renderer/services/thumb-visibility.ts)):每个 cell 只登记 / 注销自己的回调,不再各建一个 observer
+- 缩略图读取是**一次 IPC**:`thumbnail:get`(主进程 `getThumbnail` —— 命中内存 LRU 或磁盘缓存直接返回,否则生成后再读一次)取代原先「load → 空 → generate → 再 load」三次往返;不可缩略 / 源文件已不存在时返回 `null`,文本文件不写图
 - 加载请求进 [src/renderer/services/thumb-load-queue.ts](../src/renderer/services/thumb-load-queue.ts) FIFO 队列,`MAX_CONCURRENT = 4`(对齐 sharp worker pool)
 - 同 key 去重;scroll-out 调 `cancelThumbLoad` 摘除未启动的 task
 - `thumbCache` key = `${path}|${modified}` → data URL,卸载 / 复用时 `observed` 标志丢弃"in-flight 完成后但 cell 已 recycle"的脏结果;`cacheKey` 变化时还会清空上一张图与 `loaded` 标记——否则没有 React key 的复用单元格会短暂显示上一个文件的缩略图,或因 `loaded` 仍为 true 而跳过 Skeleton

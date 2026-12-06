@@ -72,7 +72,7 @@ export interface UseFileListCellDataOptions {
     | 'hiddenColumns'
     | 'listZebra'
     | 'listDateFormat'
-    | 'focusIndex'
+    | 'focusStore'
   >;
   /** Single-row in-place rename state (H.23 P1-4). */
   inlineRename: Pick<

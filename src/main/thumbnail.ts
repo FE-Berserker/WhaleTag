@@ -318,6 +318,24 @@ export async function loadThumbnail(
   return dataUrl;
 }
 
+/**
+ * The renderer's whole "give me this file's thumbnail" request in one call:
+ * the cached data URL when a thumbnail exists, otherwise a (re)generation and
+ * then the result — `null` when the file yields none.
+ *
+ * Split into IPC this was three round trips per uncached cell (`load` →
+ * `generate` → `load`), each re-running the allowed-root guard; a wall of
+ * cells made that hundreds of extra trips for the same files. Resolving it
+ * here keeps the sequence, the guard and the in-flight de-duplication in one
+ * place, and generation still runs under the shared thumbnail semaphore.
+ */
+export async function getThumbnail(filePath: string): Promise<string | null> {
+  const cached = await loadThumbnail(filePath);
+  if (cached) return cached;
+  await generateThumbnail(filePath); // no-op for a file that yields no thumbnail
+  return loadThumbnail(filePath);
+}
+
 /** Removes a file's thumbnail (used when the file is deleted). No-op if absent. */
 export async function removeThumbnail(filePath: string): Promise<void> {
   thumbCache.delete(filePath);

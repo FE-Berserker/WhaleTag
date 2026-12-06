@@ -84,6 +84,24 @@ const persistedReducer = persistReducer(persistConfig, rootReducer);
 export const store = createStore(persistedReducer);
 export const persistor = persistStore(store);
 
+// Speak the persisted language from the very first frame. The state lives in
+// the main process, so it rehydrates asynchronously and i18n has to boot with
+// a default (`en`); switching in Root's effect re-rendered the whole tree
+// once and flashed an English frame for everyone else. This subscriber is
+// registered before react-redux's, so it runs while `PersistGate` still holds
+// the tree back — Root then mounts straight into the right language (Root
+// keeps the `document.documentElement.lang` sync). Resources are bundled, so
+// `changeLanguage` resolves synchronously.
+let syncedLanguage: string | undefined;
+function syncLanguage(): void {
+  const language = store.getState().settings?.language;
+  if (!language || language === syncedLanguage) return;
+  syncedLanguage = language;
+  if (i18n.language !== language) void i18n.changeLanguage(language);
+}
+syncLanguage();
+store.subscribe(syncLanguage);
+
 // A failed rehydrate read must never overwrite the existing blob with reducer
 // defaults. Pausing the persistor here happens before redux-persist's REHYDRATE
 // handler calls `conditionalUpdate`, so the default state stays in memory only.

@@ -5,7 +5,7 @@ import { joinPath } from '-/services/path-util';
 import { useCurrentLocationContext } from '-/hooks/CurrentLocationContextProvider';
 import { useDirectoryContent } from '-/hooks/DirectoryContentContextProvider';
 import { useIOActionsContext } from '-/hooks/IOActionsContextProvider';
-import { useExtensionContext } from '-/hooks/ExtensionContextProvider';
+import { useExtensionActions } from '-/hooks/ExtensionContextProvider';
 
 /**
  * Minimal valid empty Draw.io diagram, written when creating a new drawing.
@@ -45,7 +45,7 @@ export function useNewDrawio() {
   const { currentDirectoryPath, currentLocation } = useCurrentLocationContext();
   const { entries } = useDirectoryContent();
   const { createFile } = useIOActionsContext();
-  const { openWithExtension, registry } = useExtensionContext();
+  const { openWithExtension, registry } = useExtensionActions();
 
   const available = !!registry?.extensions.some(
     (m) => m.id === 'drawio-editor'

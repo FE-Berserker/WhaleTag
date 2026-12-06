@@ -4,8 +4,8 @@
  * Why this exists: opening a folder with thousands of images / videos / PDFs
  * spawns one `<ThumbIcon>` per entry. The naive "load on mount" pattern (the
  * original P0-6 issue) hits the main process with hundreds of concurrent
- * `thumbnail:load` / `thumbnail:generate` IPCs simultaneously, saturating the
- * renderer-main pipe and competing for the same sharp / ffmpeg pools in main.
+ * `thumbnail:get` IPCs simultaneously, saturating the renderer-main pipe and
+ * competing for the same sharp / ffmpeg pools in main.
  * Visual symptoms: the window freezes for several seconds on first paint,
  * and on a 4K monitor with a wide tray open the per-frame render budget is
  * blown out by IPC replies.

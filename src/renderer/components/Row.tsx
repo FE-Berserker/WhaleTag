@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Checkbox,
   ListItemButton,
@@ -11,6 +11,7 @@ import type { RowComponentProps } from 'react-window';
 import { useDrop, useDrag } from 'react-dnd';
 import { usePeriodTagDialog } from './PeriodTagDialog';
 import { isImeComposing } from './ime-guard';
+import { useIsFocused } from './focus-store';
 
 import type { DirEntry } from '../../shared/ipc-types';
 import {
@@ -39,6 +40,36 @@ const TAG_CHIPS_SX = { flex: 1 } as const;
  *  width FileListHeader reserves for the column-header checkbox + thumb slot
  *  (`ROW_THUMB_SIZE + 8` px). */
 const ROW_THUMB_SIZE = 40;
+
+/**
+ * Disable MUI ListItemButton's default hover / focus-visible / selected /
+ * active backgrounds. Without this, the browser's focus-visible / active
+ * state can stick on rows after the user moves to another row (especially
+ * with virtual scrolling), leaving multiple rows highlighted. Row renders its
+ * explicit focus + zebra states itself; these target MUI's root class to win
+ * specificity. Hoisted so a row render does not rebuild six rule objects.
+ */
+const LIST_ITEM_BUTTON_RESET_SX = {
+  '&.MuiListItemButton-root:hover': {
+    backgroundColor: 'transparent !important',
+  },
+  '&.MuiListItemButton-root:active': {
+    backgroundColor: 'transparent !important',
+  },
+  '&.MuiListItemButton-root:focus': {
+    backgroundColor: 'transparent !important',
+  },
+  '&.MuiListItemButton-root.Mui-focusVisible': {
+    backgroundColor: 'transparent !important',
+    outline: 'none',
+  },
+  '&.MuiListItemButton-root.Mui-selected': {
+    backgroundColor: 'transparent !important',
+  },
+  '&.MuiListItemButton-root.Mui-selected:hover': {
+    backgroundColor: 'transparent !important',
+  },
+} as const;
 
 /**
  * Renders one file/folder row inside the virtualized list. Receives the entire
@@ -80,7 +111,7 @@ export default function Row(props: RowComponentProps<FileCellData>) {
     thumbCache,
     selectedPaths,
     resolveEntry,
-    focusIndex,
+    focusStore,
     // H.23 P1-5 column-width plumbing.
     columnWidths,
     hiddenColumns,
@@ -115,7 +146,9 @@ export default function Row(props: RowComponentProps<FileCellData>) {
   // focusIndex changes to match — gives ↑↓ keyboard nav a visible cursor.
   // The ref also includes the drag/drop refs (combined below).
   const listItemRef = useRef<HTMLDivElement | null>(null);
-  const isFocused = focusIndex === index;
+  // Subscribed per row: only the row that loses the outline and the one that
+  // gains it render when the cursor moves (see `focus-store.ts`).
+  const isFocused = useIsFocused(focusStore, index);
   useEffect(() => {
     if (isFocused) {
       // DOM `.focus()` moves the actual keyboard cursor. Without it the
@@ -200,18 +233,26 @@ export default function Row(props: RowComponentProps<FileCellData>) {
     [entry, resolveEntry, onDropTag, onDropFiles]
   );
 
+  // One stable callback. An inline `ref` is a new function every render, so
+  // React would detach and re-attach the drag and drop connectors each time
+  // even though the node never changed.
+  const attachRowRefs = useCallback(
+    (node: HTMLDivElement | null) => {
+      // Combine drag ref + drop ref + our keyboard-focus ref on the same
+      // element. `listItemRef` is what `useEffect(isFocused)` calls
+      // `.focus()` on.
+      listItemRef.current = node;
+      dragRef(node);
+      dropRef(node);
+    },
+    [dragRef, dropRef]
+  );
+
   const dropActive = (isOver && canDrop) || (isOverFile && entry.isDirectory);
   return (
     <ListItemButton
       disableRipple
-      ref={(node) => {
-        // Combine drag ref + drop ref + our keyboard-focus ref on the same
-        // element. `listItemRef` is what `useEffect(isFocused)` calls
-        // `.focus()` on.
-        listItemRef.current = node;
-        dragRef(node);
-        dropRef(node);
-      }}
+      ref={attachRowRefs}
       style={{
         ...style,
         opacity: isDragging ? 0.4 : undefined,
@@ -269,31 +310,7 @@ export default function Row(props: RowComponentProps<FileCellData>) {
         ...(dropActive && {
           bgcolor: 'action.hover',
         }),
-        // Disable MUI ListItemButton's default hover / focus-visible /
-        // selected / active backgrounds. Without this, the browser's
-        // focus-visible / active state can stick on rows after the user moves
-        // to another row (especially with virtual scrolling), leaving multiple
-        // rows highlighted. We already render explicit focus + zebra states
-        // above. Target MUI's root class to win specificity.
-        '&.MuiListItemButton-root:hover': {
-          backgroundColor: 'transparent !important',
-        },
-        '&.MuiListItemButton-root:active': {
-          backgroundColor: 'transparent !important',
-        },
-        '&.MuiListItemButton-root:focus': {
-          backgroundColor: 'transparent !important',
-        },
-        '&.MuiListItemButton-root.Mui-focusVisible': {
-          backgroundColor: 'transparent !important',
-          outline: 'none',
-        },
-        '&.MuiListItemButton-root.Mui-selected': {
-          backgroundColor: 'transparent !important',
-        },
-        '&.MuiListItemButton-root.Mui-selected:hover': {
-          backgroundColor: 'transparent !important',
-        },
+        ...LIST_ITEM_BUTTON_RESET_SX,
       }}
     >
       <Checkbox

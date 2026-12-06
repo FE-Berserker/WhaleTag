@@ -123,6 +123,48 @@ function enqueueBuild(rootPath: string, task: () => Promise<void>): Promise<void
 }
 
 /**
+ * The full walk behind `index:build` (and behind an `index:refreshPaths` that
+ * carries the blanket marker — see `dispatch`). Runs inside the root's build
+ * chain; posts progress and the reply itself.
+ */
+async function fullBuild(rootPath: string, reqId: string): Promise<void> {
+  const progress = makeProgressPoster('index:build', rootPath);
+  const report = await indexer.buildIndexReport(rootPath, (n) =>
+    progress('scan', n, null)
+  );
+  if (!report.complete) {
+    // Keep the stored rows for what we could not read this pass: deleting
+    // them would erase a whole subtree on a transient EACCES/EPERM.
+    console.warn(
+      '[index-worker] index:build walk incomplete; keeping stored rows for',
+      report.unreadable.length,
+      'unreadable path(s):',
+      report.unreadable.slice(0, 5)
+    );
+  }
+  const entries = report.entries;
+  await db.ingestFiles(
+    rootPath,
+    entries,
+    (d, t) => progress('ingest', d, t),
+    // `unreadable` tells the ingester exactly which subtrees to keep —
+    // everything else that vanished is a real deletion (docs/04).
+    { complete: report.complete, unreadable: report.unreadable }
+  );
+  db.removeLegacyWsi(rootPath);
+  post({
+    kind: 'progress',
+    op: 'index:build',
+    rootPath,
+    phase: 'ingest',
+    processed: entries.length,
+    total: entries.length,
+    done: true,
+  });
+  post({ reqId, ok: true, result: { count: entries.length } });
+}
+
+/**
  * Dispatch a single request to the right handler. Wrapped in try/catch
  * via the caller so any throw becomes an `IndexWorkerErr` reply.
  */
@@ -131,41 +173,29 @@ async function dispatch(req: IndexWorkerRequest): Promise<void> {
     // -------- writes / builds --------
     case 'index:build': {
       const { rootPath } = req.arg as { rootPath: string };
+      await enqueueBuild(rootPath, () => fullBuild(rootPath, req.reqId));
+      return;
+    }
+    case 'index:refreshPaths': {
+      const { rootPath, paths } = req.arg as { rootPath: string; paths: string[] };
+      // The watcher turns a blanket "anything may have changed" marker into
+      // an `index:build` itself; this keeps any other caller honest.
+      if (paths.includes('')) {
+        await enqueueBuild(rootPath, () => fullBuild(rootPath, req.reqId));
+        return;
+      }
       await enqueueBuild(rootPath, async () => {
-        const progress = makeProgressPoster('index:build', rootPath);
-        const report = await indexer.buildIndexReport(rootPath, (n) =>
-          progress('scan', n, null)
-        );
-        if (!report.complete) {
-          // Keep the stored rows for what we could not read this pass: deleting
-          // them would erase a whole subtree on a transient EACCES/EPERM.
+        const report = await indexer.buildTouchReport(rootPath, paths);
+        if (report.unreadable.length) {
           console.warn(
-            '[index-worker] index:build walk incomplete; keeping stored rows for',
+            '[index-worker] index:refreshPaths could not read',
             report.unreadable.length,
-            'unreadable path(s):',
+            'path(s); keeping their stored rows:',
             report.unreadable.slice(0, 5)
           );
         }
-        const entries = report.entries;
-        await db.ingestFiles(
-          rootPath,
-          entries,
-          (d, t) => progress('ingest', d, t),
-          // `unreadable` tells the ingester exactly which subtrees to keep —
-          // everything else that vanished is a real deletion (docs/04).
-          { complete: report.complete, unreadable: report.unreadable }
-        );
-        db.removeLegacyWsi(rootPath);
-        post({
-          kind: 'progress',
-          op: 'index:build',
-          rootPath,
-          phase: 'ingest',
-          processed: entries.length,
-          total: entries.length,
-          done: true,
-        });
-        post({ reqId: req.reqId, ok: true, result: { count: entries.length } });
+        await db.ingestTouchedPaths(rootPath, report);
+        post({ reqId: req.reqId, ok: true, result: { count: report.entries.length } });
       });
       return;
     }

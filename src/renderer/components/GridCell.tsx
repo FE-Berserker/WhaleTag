@@ -1,4 +1,4 @@
-import { useRef } from 'react';
+import { useCallback, useRef } from 'react';
 import {
   Box,
   Card,
@@ -40,6 +40,58 @@ const TAG_CHIPS_SX = {
 export const GRID_CELL_FOOTER = 84;
 /** Gap between cards (px); the card insets by half on each side. */
 export const GRID_CELL_GAP = 8;
+
+// Hoisted style fragments. The per-cell `sx` objects used to be rebuilt on
+// every render; emotion's style cache keys on the serialized object, so the
+// shared parts live here and only the state that actually varies is spread in.
+/** Card frame shared by every cell. */
+const CARD_BASE_SX = {
+  position: 'absolute',
+  inset: GRID_CELL_GAP / 2,
+  display: 'flex',
+  flexDirection: 'column',
+  cursor: 'pointer',
+  userSelect: 'none',
+  p: 1,
+  '&:hover .grid-cell-checkbox, &:hover .grid-cell-more': {
+    opacity: 1,
+  },
+} as const;
+const SELECTED_SX = {
+  borderColor: 'primary.main',
+  bgcolor: 'action.selected',
+} as const;
+const DROP_ACTIVE_SX = {
+  outline: '2px solid',
+  outlineColor: 'primary.main',
+  outlineOffset: -2,
+  bgcolor: 'action.hover',
+} as const;
+const THUMB_BOX_SX = {
+  position: 'relative',
+  display: 'flex',
+  alignItems: 'center',
+  justifyContent: 'center',
+  mb: 0.5,
+} as const;
+const CHECKBOX_SX = {
+  position: 'absolute',
+  top: -6,
+  left: -6,
+  p: 0.25,
+  bgcolor: 'background.paper',
+  borderRadius: 1,
+  transition: 'opacity 120ms',
+} as const;
+const MORE_BUTTON_SX = {
+  position: 'absolute',
+  top: -6,
+  right: -6,
+  p: 0.25,
+  bgcolor: 'background.paper',
+  opacity: 0,
+  transition: 'opacity 120ms',
+} as const;
 
 interface GridCellData extends FileCellData {
   /** Columns currently laid out (derived from container width / entrySize). */
@@ -168,6 +220,16 @@ export default function GridCell({
     [entry, selectedPaths, resolveEntry, readOnly]
   );
 
+  // One stable callback: an inline `ref` would make React detach and re-attach
+  // the drag and drop connectors on every render of an unchanged node.
+  const attachCardRefs = useCallback(
+    (node: HTMLDivElement | null) => {
+      dragRef(node);
+      dropRef(node);
+    },
+    [dragRef, dropRef]
+  );
+
   // Trailing cells in the last row have no entry — keep the grid shape intact.
   if (!entry) return <div style={style} />;
 
@@ -179,10 +241,7 @@ export default function GridCell({
   return (
     <div style={style}>
       <Card
-        ref={(node) => {
-          dragRef(node);
-          dropRef(node);
-        }}
+        ref={attachCardRefs}
         variant="outlined"
         tabIndex={-1}
         onClick={(e) => {
@@ -201,40 +260,14 @@ export default function GridCell({
         }}
         title={entry.name}
         sx={{
-          position: 'absolute',
-          inset: GRID_CELL_GAP / 2,
-          display: 'flex',
-          flexDirection: 'column',
-          cursor: 'pointer',
-          userSelect: 'none',
-          p: 1,
+          ...CARD_BASE_SX,
           opacity: isDragging ? 0.4 : undefined,
-          ...(selected && {
-            borderColor: 'primary.main',
-            bgcolor: 'action.selected',
-          }),
-          ...(dropActive && {
-            outline: '2px solid',
-            outlineColor: 'primary.main',
-            outlineOffset: -2,
-            bgcolor: 'action.hover',
-          }),
-          '&:hover .grid-cell-checkbox, &:hover .grid-cell-more': {
-            opacity: 1,
-          },
+          ...(selected && SELECTED_SX),
+          ...(dropActive && DROP_ACTIVE_SX),
         }}
       >
         {/* Thumbnail + overlay controls */}
-        <Box
-          sx={{
-            position: 'relative',
-            height: thumbSize,
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            mb: 0.5,
-          }}
-        >
+        <Box sx={{ ...THUMB_BOX_SX, height: thumbSize }}>
           <ThumbIcon entry={entry} thumbCache={thumbCache} size={thumbSize} />
           <Checkbox
             className="grid-cell-checkbox"
@@ -247,16 +280,7 @@ export default function GridCell({
                 toggle: e.ctrlKey || e.metaKey,
               });
             }}
-            sx={{
-              position: 'absolute',
-              top: -6,
-              left: -6,
-              p: 0.25,
-              bgcolor: 'background.paper',
-              borderRadius: 1,
-              opacity: selected ? 1 : 0, // reveal on hover (or when selected)
-              transition: 'opacity 120ms',
-            }}
+            sx={{ ...CHECKBOX_SX, opacity: selected ? 1 : 0 }} // reveal on hover (or when selected)
           />
           <Tooltip title={t('more')}>
             <IconButton
@@ -266,15 +290,7 @@ export default function GridCell({
                 e.stopPropagation();
                 onContextEntry(entry, e.clientX, e.clientY);
               }}
-              sx={{
-                position: 'absolute',
-                top: -6,
-                right: -6,
-                p: 0.25,
-                bgcolor: 'background.paper',
-                opacity: 0,
-                transition: 'opacity 120ms',
-              }}
+              sx={MORE_BUTTON_SX}
             >
               <MoreVertIcon fontSize="small" />
             </IconButton>

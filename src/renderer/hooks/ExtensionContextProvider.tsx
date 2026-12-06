@@ -127,12 +127,53 @@ export interface ExtensionContextValue {
 
 const ExtensionContext = createContext<ExtensionContextValue | null>(null);
 
-export function useExtensionContext(): ExtensionContextValue {
-  const ctx = useContext(ExtensionContext);
+/**
+ * The half of {@link ExtensionContextValue} that keeps its identity while
+ * tabs come and go: registry preferences plus the callbacks that only read
+ * tab state through refs. List-only consumers (FileList and its context menu)
+ * take this half so opening or switching a tab does not re-render them.
+ */
+export type ExtensionActions = Pick<
+  ExtensionContextValue,
+  | 'registry'
+  | 'userDefaults'
+  | 'enabledOverrides'
+  | 'openFile'
+  | 'openWithExtension'
+  | 'openEntryInTab'
+  | 'activateTab'
+  | 'registerSaveCurrent'
+  | 'markTabSavedContent'
+>;
+
+/** The half that follows the tab list, plus the callbacks bound to the active
+ *  tab: `closeTab` restores the tab viewed before a prompt, `reloadContent`
+ *  targets the active one. */
+export type ExtensionTabs = Omit<ExtensionContextValue, keyof ExtensionActions>;
+
+const ExtensionActionsContext = createContext<ExtensionActions | null>(null);
+const ExtensionTabsContext = createContext<ExtensionTabs | null>(null);
+
+function useContextValue<T>(context: React.Context<T | null>, hook: string): T {
+  const ctx = useContext(context);
   if (!ctx) {
-    throw new Error('useExtensionContext must be used within ExtensionContextProvider');
+    throw new Error(`${hook} must be used within ExtensionContextProvider`);
   }
   return ctx;
+}
+
+export function useExtensionContext(): ExtensionContextValue {
+  return useContextValue(ExtensionContext, 'useExtensionContext');
+}
+
+/** Actions and registry preferences only; stable across tab switches. */
+export function useExtensionActions(): ExtensionActions {
+  return useContextValue(ExtensionActionsContext, 'useExtensionActions');
+}
+
+/** Tab list, active tab and the callbacks bound to it. */
+export function useExtensionTabs(): ExtensionTabs {
+  return useContextValue(ExtensionTabsContext, 'useExtensionTabs');
 }
 
 interface ExtensionContextProviderProps {
@@ -643,29 +684,23 @@ export function ExtensionContextProvider({
     return off;
   }, [reloadTabByPath]);
 
-  // Memoize the context value: every member is already a stable useSelector
+  // Memoize the context values: every member is already a stable useSelector
   // reference / useState value / useCallback, so without this wrapper ANY
   // provider render (e.g. every loading toggle) would mint a new object and
   // force all consumers (MainLayout → FileList et al.) to re-render.
-  const value: ExtensionContextValue = useMemo(
+  // The two halves are published on separate contexts so a tab switch (which
+  // only changes the second one) leaves list-only consumers alone; the
+  // combined value keeps `useExtensionContext` working for consumers that
+  // need both.
+  const actions = useMemo<ExtensionActions>(
     () => ({
       registry,
       userDefaults,
       enabledOverrides,
-      activeView,
-      loading,
-      error,
-      tabs,
-      activeTabId,
       openFile,
       openWithExtension,
       openEntryInTab,
       activateTab,
-      closeTab,
-      reloadContent,
-      reloadTokens,
-      requestCloseCurrent,
-      closeView,
       registerSaveCurrent,
       markTabSavedContent,
     }),
@@ -673,33 +708,57 @@ export function ExtensionContextProvider({
       registry,
       userDefaults,
       enabledOverrides,
+      openFile,
+      openWithExtension,
+      openEntryInTab,
+      activateTab,
+      registerSaveCurrent,
+      markTabSavedContent,
+    ]
+  );
+  const tabState = useMemo<ExtensionTabs>(
+    () => ({
       activeView,
       loading,
       error,
       tabs,
       activeTabId,
-      openFile,
-      openWithExtension,
-      openEntryInTab,
-      activateTab,
       closeTab,
       reloadContent,
       reloadTokens,
       requestCloseCurrent,
       closeView,
-      registerSaveCurrent,
-      markTabSavedContent,
+    }),
+    [
+      activeView,
+      loading,
+      error,
+      tabs,
+      activeTabId,
+      closeTab,
+      reloadContent,
+      reloadTokens,
+      requestCloseCurrent,
+      closeView,
     ]
+  );
+  const value = useMemo<ExtensionContextValue>(
+    () => ({ ...actions, ...tabState }),
+    [actions, tabState]
   );
 
   return (
-    <ExtensionContext.Provider value={value}>
-      {children}
-      <ConfirmDiscardDialog
-        open={confirmState !== null}
-        fileName={confirmState?.fileName ?? ''}
-        onChoose={resolveConfirm}
-      />
-    </ExtensionContext.Provider>
+    <ExtensionActionsContext.Provider value={actions}>
+      <ExtensionTabsContext.Provider value={tabState}>
+        <ExtensionContext.Provider value={value}>
+          {children}
+          <ConfirmDiscardDialog
+            open={confirmState !== null}
+            fileName={confirmState?.fileName ?? ''}
+            onChoose={resolveConfirm}
+          />
+        </ExtensionContext.Provider>
+      </ExtensionTabsContext.Provider>
+    </ExtensionActionsContext.Provider>
   );
 }

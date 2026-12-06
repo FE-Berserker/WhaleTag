@@ -4,6 +4,7 @@ import { mergeTags } from '../shared/tags';
 import type { IndexEntry } from '../shared/ipc-types';
 import { readSidecars } from './sidecar';
 import { mapWithConcurrency } from './concurrency';
+import { isSameOrDescendantPath } from './path-fold';
 
 /**
  * Walks a location root into a flat list of IndexEntry (relative paths,
@@ -11,6 +12,10 @@ import { mapWithConcurrency } from './concurrency';
  * this module no longer reads or writes wsi.json (plan §6.6 P2 moved the index
  * to SQLite). Tags are always re-read from sidecars on every walk: tagging
  * doesn't change mtime, so a mtime cache on tags would hide newly-applied tags.
+ *
+ * Besides the full walk there is a targeted one: {@link buildTouchReport}
+ * re-checks only the paths a directory-watcher burst touched, so a one-file
+ * edit no longer costs a walk of the whole location.
  */
 
 /** Directories never indexed (our metadata dir + common heavy build artifacts). */
@@ -62,9 +67,141 @@ export interface WalkReport {
   unreadable: string[];
 }
 
+/**
+ * Result of re-checking the paths one change burst touched — the targeted
+ * counterpart of {@link WalkReport}, consumed by `index-db.ingestTouchedPaths`.
+ */
+export interface TouchReport {
+  /** Fresh entries for the touched files and for every touched directory that
+   *  could be listed (the directory itself included). */
+  entries: IndexEntry[];
+  /** Root-relative paths of the directories that were listed: every row at or
+   *  under them is replaced by `entries`. */
+  replaced: string[];
+  /** Root-relative paths that no longer exist (or are never indexed): every
+   *  row at or under them is stale. */
+  removed: string[];
+  /** Absolute paths that could not be read (EPERM/EACCES…). Rows under them
+   *  are left exactly as stored, as with an incomplete full walk. */
+  unreadable: string[];
+}
+
 /** True for "it really is gone" — any other error may be transient. */
 function isVanished(error: unknown): boolean {
   return (error as NodeJS.ErrnoException | undefined)?.code === 'ENOENT';
+}
+
+/** What one directory listing filled for a walk in progress. */
+interface WalkContext {
+  rootPath: string;
+  entries: IndexEntry[];
+  unreadable: string[];
+  onProgress?: (scanned: number) => void;
+}
+
+/**
+ * Lists `dir` into `ctx` and recurses into its subdirectories.
+ *
+ * `vanished`: `dir` itself was gone by the time it was listed — whatever is
+ * stored for it is stale. `unreadable`: any other failure on `dir`, or an
+ * ENOENT on the location root (a root that is temporarily unreachable must
+ * not read as "everything deleted"; its rows are kept instead). Failures
+ * deeper in the tree are recorded in `ctx.unreadable` and the walk goes on.
+ */
+async function walkDir(ctx: WalkContext, dir: string, isRoot: boolean): Promise<'walked' | 'vanished' | 'unreadable'> {
+  let names: string[];
+  try {
+    names = await fsp.readdir(dir);
+  } catch (error) {
+    if (isRoot || !isVanished(error)) {
+      ctx.unreadable.push(dir);
+      return 'unreadable';
+    }
+    return 'vanished';
+  }
+  // Stat with bounded concurrency, then split files / dirs so the directory's
+  // sidecars can be read once (wsd.json is a single aggregated file).
+  const stats = await mapWithConcurrency(names, 16, async (name) => {
+    const full = path.join(dir, name);
+    try {
+      const link = await fsp.lstat(full);
+      if (link.isSymbolicLink()) {
+        // Follow symlinked files (cheap, cannot recurse) but never a
+        // symlinked directory: a Windows junction can point back up the
+        // tree, turning this walk into unbounded recursion (ENAMETOOLONG)
+        // and latching `complete:false`, which disables the delete pass for
+        // the whole root. dir-watcher already refuses the same descent.
+        const target = await fsp.stat(full);
+        if (target.isDirectory()) return null;
+        return { name, full, stat: target };
+      }
+      return { name, full, stat: link };
+    } catch (error) {
+      if (!isVanished(error)) ctx.unreadable.push(full);
+      return null;
+    }
+  });
+  const dirs: { name: string; full: string; stat: Stats }[] = [];
+  const files: { name: string; full: string; stat: Stats }[] = [];
+  for (const s of stats) {
+    if (!s) continue;
+    if (s.stat.isDirectory()) {
+      if (!IGNORE_DIRS.has(s.name)) dirs.push(s);
+    } else if (s.stat.isFile()) {
+      files.push(s);
+    }
+  }
+
+  for (const { name, full, stat } of dirs) {
+    ctx.entries.push(
+      makeEntry(ctx.rootPath, full, name, true, stat.mtime.getTime(), 0, [])
+    );
+  }
+
+  if (files.length) {
+    let sidecars: Awaited<ReturnType<typeof readSidecars>> = {};
+    let tagsUnreadable = false;
+    try {
+      sidecars = await readSidecars(dir, files.map((f) => f.name));
+    } catch (error) {
+      // A corrupt/unreadable wsd.json must not abort the whole location scan.
+      // Keep the error visible and index this directory without stored tags;
+      // write APIs still reject so the damaged metadata is never overwritten.
+      // `tagsUnreadable` tells the ingester to keep the tags already stored
+      // for these rows — a transient read failure must not erase the tag
+      // index (the sidecar itself is still intact on disk).
+      tagsUnreadable = true;
+      console.warn('[indexer] Sidecar read failed; indexing without stored tags:', dir, error);
+    }
+    for (const { name, full, stat } of files) {
+      const tags = mergeTags(name, sidecars[name]?.tags ?? []);
+      ctx.entries.push(
+        makeEntry(
+          ctx.rootPath,
+          full,
+          name,
+          false,
+          stat.mtime.getTime(),
+          stat.size,
+          tags,
+          tagsUnreadable
+        )
+      );
+    }
+  }
+
+  // Recurse into subdirs with bounded concurrency (was a serial
+  // `for ... await`), so a wide location (many top-level subdirs) doesn't
+  // walk depth-first with zero parallelism. `entries.push` is synchronous,
+  // so concurrent walks share it safely — JS async only interleaves at await
+  // boundaries, never mid-statement. Insertion order becomes non-deterministic,
+  // which is fine: the SQLite index is order-independent and queries re-sort.
+  await mapWithConcurrency(dirs, 8, ({ full }) => walkDir(ctx, full, false));
+
+  // docs/04 §10 progress (scan phase): report after each directory; the
+  // worker throttles the actual events.
+  ctx.onProgress?.(ctx.entries.length);
+  return 'walked';
 }
 
 /**
@@ -77,113 +214,13 @@ export async function buildIndexReport(
   rootPath: string,
   onProgress?: (scanned: number) => void
 ): Promise<WalkReport> {
-  const entries: IndexEntry[] = [];
-  const unreadable: string[] = [];
-
-  async function walk(dir: string): Promise<void> {
-    let names: string[];
-    try {
-      names = await fsp.readdir(dir);
-    } catch (error) {
-      // ENOENT: the directory vanished between listing and recursion — its
-      // rows are genuinely stale and the delete pass should drop them.
-      // Anything else means the subtree may still exist; keep its rows.
-      //
-      // Exception: the ROOT itself. A location root that is currently
-      // unreachable (network share / external drive not mounted) yields ENOENT
-      // for the root, but its rows must NOT be treated as deleted: the whole
-      // location index would be wiped and `ready` would go false, so the
-      // watcher never rebuilds it. Report the root as unreadable → complete:
-      // false → ingestFiles keeps the stored rows.
-      if (dir === rootPath || !isVanished(error)) unreadable.push(dir);
-      return;
-    }
-    // Stat with bounded concurrency, then split files / dirs so the directory's
-    // sidecars can be read once (wsd.json is a single aggregated file).
-    const stats = await mapWithConcurrency(names, 16, async (name) => {
-      const full = path.join(dir, name);
-      try {
-        const link = await fsp.lstat(full);
-        if (link.isSymbolicLink()) {
-          // Follow symlinked files (cheap, cannot recurse) but never a
-          // symlinked directory: a Windows junction can point back up the
-          // tree, turning this walk into unbounded recursion (ENAMETOOLONG)
-          // and latching `complete:false`, which disables the delete pass for
-          // the whole root. dir-watcher already refuses the same descent.
-          const target = await fsp.stat(full);
-          if (target.isDirectory()) return null;
-          return { name, full, stat: target };
-        }
-        return { name, full, stat: link };
-      } catch (error) {
-        if (!isVanished(error)) unreadable.push(full);
-        return null;
-      }
-    });
-    const dirs: { name: string; full: string; stat: Stats }[] = [];
-    const files: { name: string; full: string; stat: Stats }[] = [];
-    for (const s of stats) {
-      if (!s) continue;
-      if (s.stat.isDirectory()) {
-        if (!IGNORE_DIRS.has(s.name)) dirs.push(s);
-      } else if (s.stat.isFile()) {
-        files.push(s);
-      }
-    }
-
-    for (const { name, full, stat } of dirs) {
-      entries.push(
-        makeEntry(rootPath, full, name, true, stat.mtime.getTime(), 0, [])
-      );
-    }
-
-    if (files.length) {
-      let sidecars: Awaited<ReturnType<typeof readSidecars>> = {};
-      let tagsUnreadable = false;
-      try {
-        sidecars = await readSidecars(dir, files.map((f) => f.name));
-      } catch (error) {
-        // A corrupt/unreadable wsd.json must not abort the whole location scan.
-        // Keep the error visible and index this directory without stored tags;
-        // write APIs still reject so the damaged metadata is never overwritten.
-        // `tagsUnreadable` tells the ingester to keep the tags already stored
-        // for these rows — a transient read failure must not erase the tag
-        // index (the sidecar itself is still intact on disk).
-        tagsUnreadable = true;
-        console.warn('[indexer] Sidecar read failed; indexing without stored tags:', dir, error);
-      }
-      for (const { name, full, stat } of files) {
-        const tags = mergeTags(name, sidecars[name]?.tags ?? []);
-        entries.push(
-          makeEntry(
-            rootPath,
-            full,
-            name,
-            false,
-            stat.mtime.getTime(),
-            stat.size,
-            tags,
-            tagsUnreadable
-          )
-        );
-      }
-    }
-
-    // Recurse into subdirs with bounded concurrency (was a serial
-    // `for ... await`), so a wide location (many top-level subdirs) doesn't
-    // walk depth-first with zero parallelism. `entries.push` is synchronous,
-    // so concurrent walks share it safely — JS async only interleaves at await
-    // boundaries, never mid-statement. Insertion order becomes non-deterministic,
-    // which is fine: the SQLite index is order-independent and queries re-sort.
-    await mapWithConcurrency(dirs, 8, ({ full }) => walk(full));
-
-    // docs/04 §10 progress (scan phase): report after each directory; the
-    // worker throttles the actual events.
-    onProgress?.(entries.length);
-  }
-
-  await walk(rootPath);
-  return { entries, complete: unreadable.length === 0, unreadable };
+  const ctx: WalkContext = { rootPath, entries: [], unreadable: [], onProgress };
+  await walkDir(ctx, rootPath, true);
+  return {
+    entries: ctx.entries,
+    complete: ctx.unreadable.length === 0,
+    unreadable: ctx.unreadable,
+  };
 }
 
 /** Recursively walks `rootPath`, returning a flat list of IndexEntry. */
@@ -192,4 +229,86 @@ export async function buildIndex(
   onProgress?: (scanned: number) => void
 ): Promise<IndexEntry[]> {
   return (await buildIndexReport(rootPath, onProgress)).entries;
+}
+
+/**
+ * Re-checks only `relPaths` — root-relative, forward-slash paths, exactly what
+ * the directory watcher flushes — instead of walking the whole location again.
+ *
+ * A path that is gone lands in `removed`; a directory is listed like the full
+ * walk does (its whole subtree) and lands in `replaced`; a file yields one
+ * entry. Links are treated as in the full walk: a linked file is indexed
+ * through its target, a linked directory is never followed (so its stored
+ * rows go, exactly as they would after a full walk). Paths under an ignored
+ * directory (`.whale`, `node_modules`, `.git`) and outside the root are not
+ * touched; the latter are reported as unreadable so nothing is dropped
+ * silently.
+ */
+export async function buildTouchReport(
+  rootPath: string,
+  relPaths: readonly string[]
+): Promise<TouchReport> {
+  const report: TouchReport = { entries: [], replaced: [], removed: [], unreadable: [] };
+  const ctx: WalkContext = { rootPath, entries: report.entries, unreadable: report.unreadable };
+  const root = path.resolve(rootPath);
+
+  for (const spelled of relPaths) {
+    const full = path.resolve(root, spelled);
+    if (!isSameOrDescendantPath(root, full) || full === root) {
+      report.unreadable.push(full);
+      continue;
+    }
+    const rel = toRel(root, full);
+    if (rel.split('/').some((segment) => IGNORE_DIRS.has(segment))) continue;
+
+    let stat: Stats;
+    try {
+      const link = await fsp.lstat(full);
+      if (link.isSymbolicLink()) {
+        const target = await fsp.stat(full);
+        if (target.isDirectory()) {
+          report.removed.push(rel);
+          continue;
+        }
+        stat = target;
+      } else {
+        stat = link;
+      }
+    } catch (error) {
+      if (isVanished(error)) report.removed.push(rel);
+      else report.unreadable.push(full);
+      continue;
+    }
+
+    if (stat.isDirectory()) {
+      const outcome = await walkDir(ctx, full, false);
+      if (outcome === 'walked') {
+        // The directory's own row too: a full walk gets it from the parent's
+        // listing, and `replaced` drops the stored one with its subtree.
+        ctx.entries.push(
+          makeEntry(rootPath, full, path.basename(full), true, stat.mtime.getTime(), 0, [])
+        );
+        report.replaced.push(rel);
+      } else if (outcome === 'vanished') report.removed.push(rel);
+    } else if (stat.isFile()) {
+      const name = path.basename(full);
+      let tags: string[] = [];
+      let tagsUnreadable = false;
+      try {
+        const sidecars = await readSidecars(path.dirname(full), [name]);
+        tags = mergeTags(name, sidecars[name]?.tags ?? []);
+      } catch (error) {
+        // Same degradation as a full walk: keep the stored tags.
+        tagsUnreadable = true;
+        console.warn('[indexer] Sidecar read failed; indexing without stored tags:', path.dirname(full), error);
+      }
+      report.entries.push(
+        makeEntry(rootPath, full, name, false, stat.mtime.getTime(), stat.size, tags, tagsUnreadable)
+      );
+    } else {
+      // Sockets, FIFOs… are never indexed; a row stored for that path is stale.
+      report.removed.push(rel);
+    }
+  }
+  return report;
 }

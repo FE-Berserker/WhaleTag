@@ -29,7 +29,7 @@ describe('ThumbIcon', () => {
     let loadCalls = 0;
     inject('-/services/ipc-api', {
       ipcApi: {
-        loadThumbnail: () => {
+        getThumbnail: () => {
           loadCalls += 1;
           return new Promise<string | null>((_resolve, reject) => {
             rejectLoad = reject;
@@ -45,10 +45,12 @@ describe('ThumbIcon', () => {
     });
     (globalThis as { IntersectionObserver?: unknown }).IntersectionObserver = class {
       constructor(
-        private readonly callback: (entries: { isIntersecting: boolean }[]) => void
+        private readonly callback: (
+          entries: { target: Element; isIntersecting: boolean }[]
+        ) => void
       ) {}
-      observe(): void {
-        this.callback([{ isIntersecting: true }]);
+      observe(target: Element): void {
+        this.callback([{ target, isIntersecting: true }]);
       }
       unobserve(): void {}
       disconnect(): void {}
@@ -114,7 +116,7 @@ describe('ThumbIcon', () => {
     const pending: Array<(url: string | null) => void> = [];
     inject('-/services/ipc-api', {
       ipcApi: {
-        loadThumbnail: () =>
+        getThumbnail: () =>
           new Promise<string | null>((resolve) => {
             pending.push((url) => resolve(url));
           }),
@@ -128,10 +130,12 @@ describe('ThumbIcon', () => {
     });
     (globalThis as { IntersectionObserver?: unknown }).IntersectionObserver = class {
       constructor(
-        private readonly callback: (entries: { isIntersecting: boolean }[]) => void
+        private readonly callback: (
+          entries: { target: Element; isIntersecting: boolean }[]
+        ) => void
       ) {}
-      observe(): void {
-        this.callback([{ isIntersecting: true }]);
+      observe(target: Element): void {
+        this.callback([{ target, isIntersecting: true }]);
       }
       unobserve(): void {}
       disconnect(): void {}

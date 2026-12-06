@@ -20,14 +20,23 @@ import {
   type FileListTagActions,
   type UseFileListTagActionsOptions,
 } from './useFileListTagActions';
+import * as nowModule from '../../hooks/useNow';
 
 let cleanupDom: (() => void) | undefined;
+const originalGetNowSnapshot = nowModule.getNowSnapshot;
 
+// The handlers read the clock when they run (`getNowSnapshot`), so the tests
+// pin it. The spy works because the transpiled CommonJS module reads the
+// binding at call time (same trick as TagMetaContextProvider.test.tsx).
 before(() => {
   cleanupDom = globalJsdom();
+  (nowModule as { getNowSnapshot: unknown }).getNowSnapshot = () => NOW;
 });
 afterEach(() => cleanup());
-after(() => cleanupDom?.());
+after(() => {
+  cleanupDom?.();
+  (nowModule as { getNowSnapshot: unknown }).getNowSnapshot = originalGetNowSnapshot;
+});
 
 function entry(name: string): DirEntry {
   return {
@@ -79,7 +88,6 @@ function harness(
     showNotice: (msg) => {
       notices.push(msg);
     },
-    now: NOW,
     ...overrides,
   };
   return { options, saved, savedMany, notices };

@@ -12,10 +12,13 @@ import { isSameOrDescendantPath } from './path-fold';
  *  1. broadcast as `fs:dirChanged` to every window — the renderer refreshes
  *     the file area when the change touches the open directory (see
  *     `DirectoryContentContextProvider`);
- *  2. re-run the INCREMENTAL index build for that root — but only when its
- *     index already exists (a root whose index was never built stays on the
- *     manual build path; we never create `.whale/index.db` unprompted, which
- *     also keeps read-only locations write-free).
+ *  2. refresh the index of that root — but only when its index already exists
+ *     (a root whose index was never built stays on the manual build path; we
+ *     never create `.whale/index.db` unprompted, which also keeps read-only
+ *     locations write-free). A small burst re-checks only the paths it
+ *     touched (`index:refreshPaths`, one lstat each); a blanket marker, a
+ *     burst too large to be worth it, or a retry after a failed attempt walks
+ *     the whole root instead (`index:build`, see `planReindex`).
  *
  * Platform: `fs.watch {recursive: true}` works on Windows + macOS. Linux has
  * no recursive mode (`ERR_FEATURE_UNAVAILABLE_ON_PLATFORM`), so `startWatch`
@@ -63,6 +66,28 @@ const WATCH_SKIP_DIRS = new Set(['.whale', 'node_modules', '.git']);
 const MAX_DIR_WATCHERS = 4_096;
 /** Backoff before re-indexing a root after its last change flush. */
 const REINDEX_DEBOUNCE_MS = 1500;
+/** Ceiling on the paths one targeted rebuild re-checks. Past it (a checkout,
+ *  an unzip) a single walk is cheaper than a thousand separate stat calls and
+ *  the batch is routed to the full build. */
+const MAX_TARGETED_REINDEX_PATHS = 1_000;
+
+/**
+ * What the next rebuild of a root should do. `targeted`: re-check only the
+ * paths flushed since the last successful rebuild. `full`: walk the whole
+ * root — the batch carried the blanket marker (`''`, "anything may have
+ * changed"), was too large to be worth it, held nothing (nothing to target),
+ * or the previous attempt failed: a retry must account for every change,
+ * including the ones flushed while the failing attempts were backing off.
+ */
+export type ReindexPlan = { kind: 'full' } | { kind: 'targeted'; paths: string[] };
+
+export function planReindex(paths: Iterable<string>, forcedFull: boolean): ReindexPlan {
+  const list = [...paths];
+  if (forcedFull || list.length === 0 || list.length > MAX_TARGETED_REINDEX_PATHS || list.includes('')) {
+    return { kind: 'full' };
+  }
+  return { kind: 'targeted', paths: list };
+}
 
 /** True when `rel` (relative, either slash style) touches `.whale`. */
 export function isMetaPath(rel: string): boolean {
@@ -108,6 +133,12 @@ interface RootWatch {
   reindexTimer: NodeJS.Timeout | null;
   /** Consecutive failed rebuilds — drives the retry backoff. */
   reindexFailures: number;
+  /** Paths flushed since the last rebuild attempt started (relative, forward
+   *  slash): the input of the next targeted rebuild. */
+  reindexPaths: Set<string>;
+  /** True after a failed attempt: the next rebuild walks the whole root
+   *  instead of trusting the path set to be complete (see `planReindex`). */
+  reindexFull: boolean;
   /**
    * Set by {@link stopWatch}. In-flight async work (a reindex awaiting the
    * worker, the per-dir tree walk) re-checks this so a stopped root stops
@@ -190,6 +221,7 @@ function flush(rootPath: string, w: RootWatch): void {
     if (paths.length === MAX_PATHS_PER_FLUSH) break;
   }
   for (const p of paths) w.pending.delete(p);
+  for (const p of paths) w.reindexPaths.add(p);
   broadcast?.({ rootPath, paths });
   scheduleReindex(rootPath, w);
   scheduleFulltextReindex(rootPath, paths);
@@ -263,10 +295,22 @@ async function reindexIfBuilt(rootPath: string, w: RootWatch): Promise<void> {
     if (w.stopped) return;
     if (!status.exists) {
       w.reindexFailures = 0;
+      w.reindexFull = false;
+      w.reindexPaths.clear();
       return;
     }
-    await request('index:build', { rootPath });
+    // Snapshot what accumulated since the last attempt started. Paths flushed
+    // from here on belong to the next attempt, which `reindexDirty` guarantees
+    // (the flush re-arms the debounce while this one is in flight).
+    const plan = planReindex(w.reindexPaths, w.reindexFull);
+    w.reindexPaths.clear();
+    if (plan.kind === 'targeted') {
+      await request('index:refreshPaths', { rootPath, paths: plan.paths });
+    } else {
+      await request('index:build', { rootPath });
+    }
     w.reindexFailures = 0;
+    w.reindexFull = false;
   } catch (error) {
     // The root was removed while this rebuild was running: don't count the
     // failure or arm a retry — a stopped root must not keep pinging the
@@ -276,8 +320,11 @@ async function reindexIfBuilt(rootPath: string, w: RootWatch): Promise<void> {
     // nothing retries on a quiet root, leaving the index stale indefinitely.
     // Arm the dirty flag and back off (1.5 s doubling, capped at 60 s) so a
     // transient worker failure heals itself without hot-looping a dead one.
+    // The retry walks the whole root: a targeted set may be missing whatever
+    // was flushed while the failing attempts were in flight.
     w.reindexFailures += 1;
     w.reindexDirty = true;
+    w.reindexFull = true;
     console.warn(
       `[dir-watcher] index rebuild failed for ${rootPath} (attempt ${w.reindexFailures}); retrying in ${retryDelay(w.reindexFailures)} ms`,
       error
@@ -551,6 +598,8 @@ function startWatch(rootPath: string, forcePerDir = false): RootWatch | null {
     reindexDirty: false,
     reindexTimer: null,
     reindexFailures: 0,
+    reindexPaths: new Set(),
+    reindexFull: false,
     stopped: false,
   };
   if (!forcePerDir) {
@@ -585,6 +634,8 @@ function stopWatch(rootPath: string): void {
   w.pending.clear();
   w.pendingSince = null;
   w.reindexDirty = false;
+  w.reindexPaths.clear();
+  w.reindexFull = false;
   for (const watcher of w.watchers.values()) {
     try {
       watcher.close();

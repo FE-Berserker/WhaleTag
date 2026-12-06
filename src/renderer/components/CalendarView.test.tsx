@@ -30,6 +30,7 @@ const require_ = createRequire(__filename);
 let CalendarView: typeof import('./CalendarView').default;
 let shouldJumpCursor: typeof import('./CalendarView').shouldJumpCursor;
 import type { FileCellData } from './file-cell';
+import { NO_FOCUS } from './focus-store';
 import { CurrentLocationContext } from '../hooks/CurrentLocationContextProvider';
 import { DirectoryContentContext, DirectoryUIContext } from '../hooks/DirectoryContentContextProvider';
 import { DirectoryTreeRefreshContextProvider } from '../hooks/DirectoryTreeRefreshContextProvider';
@@ -82,7 +83,7 @@ function makeData(entries: DirEntry[] = []): FileCellData {
     t: makeT(),
     thumbCache: new Map(),
     isSelected: () => false,
-    focusIndex: null,
+    focusStore: NO_FOCUS,
     columnWidths: { name: 240, size: 64, modified: 96 },
     hiddenColumns: [],
     listZebra: false,

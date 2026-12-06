@@ -572,8 +572,8 @@ export default function ExtensionHost({
           // one string. The MIME type still comes from the filename extension.
           imageDataUrl = await readImageFileAsDataUrl(p);
         } else {
-          await ipcApi.generateThumbnail(p);
-          imageDataUrl = await ipcApi.loadThumbnail(p);
+          // Cached thumbnail, else generate it and load it — one IPC.
+          imageDataUrl = await ipcApi.getThumbnail(p);
         }
       } catch (err) {
         console.warn('[extHost] embed gen failed, using generic icon:', err);

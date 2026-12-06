@@ -87,8 +87,7 @@ function buildRig(): TestRig {
     calls.push(args);
   };
   injectMock('../thumbnail', {
-    generateThumbnail: () => undefined,
-    loadThumbnail: () => undefined,
+    getThumbnail: () => null,
     loadFolderThumbnail: record(thumbnailCalls.loadFolderThumbnail),
     loadFolderBackground: record(thumbnailCalls.loadFolderBackground),
     setFolderThumbnail: record(thumbnailCalls.setFolderThumbnail),
@@ -264,6 +263,20 @@ describe('IPC boundary guards', () => {
     // One stray path is enough to reject the whole batch.
     await assert.rejects(async () => read([insideFile, outsideFile]), /Refused/);
     await read([insideFile]);
+  });
+
+  it('sidecar:readForPathsDetailed refuses a directory that is a link out of the location', async () => {
+    const read = (filePaths: string[]) =>
+      rig.handlers.get('sidecar:readForPathsDetailed')!({}, filePaths);
+    const link = path.join(root, 'linked-out');
+    await fsp.symlink(outside, link, 'junction');
+    // Lexically inside `root`, but the directory resolves to `outside`: the
+    // per-directory realpath stage is what refuses it.
+    await assert.rejects(async () => read([path.join(link, 'a.txt')]), /Refused/);
+    // The realpath stage is per directory — many files in one directory are
+    // still one check, and an ordinary batch passes.
+    const many = Array.from({ length: 50 }, (_, i) => path.join(root, `f${i}.txt`));
+    await read(many);
   });
 
   const searchCases = [

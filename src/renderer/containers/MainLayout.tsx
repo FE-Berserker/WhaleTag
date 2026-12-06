@@ -23,7 +23,6 @@ import {
 import CreateNewFolderIcon from '@mui/icons-material/CreateNewFolder';
 
 import { useCurrentLocationContext } from '-/hooks/CurrentLocationContextProvider';
-import { FileSelectionProvider } from '-/hooks/FileSelectionContextProvider';
 import { addLocation } from '-/reducers/locations';
 import Sidebar, { SidebarActionsBar } from '-/components/Sidebar';
 import DirectoryTree from '-/components/DirectoryTree';
@@ -104,245 +103,243 @@ export default function MainLayout() {
   };
 
   return (
-    <FileSelectionProvider>
-      <PeriodTagDialogProvider>
-        {/* SettingsDialogProvider owns the `<SettingsDialog>` mount so any
-            context menu (Sidebar / EntryContextMenu / KanbanEntryMenu /
-            CalendarEntryMenu) can deep-link to a section via
-            `useSettingsDialog().openDialog({ section })`. Sidebar's gear
-            icon now goes through this hook too. */}
-        <SettingsDialogProvider>
+    <PeriodTagDialogProvider>
+    {/* SettingsDialogProvider owns the `<SettingsDialog>` mount so any
+        context menu (Sidebar / EntryContextMenu / KanbanEntryMenu /
+        CalendarEntryMenu) can deep-link to a section via
+        `useSettingsDialog().openDialog({ section })`. Sidebar's gear
+        icon now goes through this hook too. */}
+      <SettingsDialogProvider>
+        <Box
+          sx={{
+            display: 'flex',
+            flexDirection: 'column',
+            height: '100vh',
+            overflow: 'hidden',
+          }}
+        >
+          <TitleBar />
           <Box
             sx={{
+              flex: 1,
+              minHeight: 0,
               display: 'flex',
-              flexDirection: 'column',
-              height: '100vh',
               overflow: 'hidden',
             }}
           >
-            <TitleBar />
-            <Box
-              sx={{
-                flex: 1,
-                minHeight: 0,
-                display: 'flex',
-                overflow: 'hidden',
-              }}
-            >
-              {narrow ? (
-                <Box
-                  sx={{
-                    width: 240,
-                    flexShrink: 0,
-                    borderRight: 1,
-                    borderColor: 'divider',
-                    display: 'flex',
-                    flexDirection: 'column',
-                  }}
-                >
-                  {/* Tab bar: Locations / Folders + an add-location glyph (the
-                      Sidebar's own add button is hidden in embedded mode). */}
-                  <Box
-                    sx={{
-                      display: 'flex',
-                      alignItems: 'center',
-                      borderBottom: 1,
-                      borderColor: 'divider',
-                      flexShrink: 0,
-                      pr: 0.5,
-                    }}
-                  >
-                    <Tabs
-                      value={activeTab}
-                      onChange={(_e, v: 'locations' | 'tree') => setLeftTab(v)}
-                      variant="fullWidth"
-                      sx={{ minHeight: 40, flex: 1 }}
-                    >
-                      <Tab
-                        value="locations"
-                        label={t('locations')}
-                        sx={{ minHeight: 40, textTransform: 'none' }}
-                      />
-                      <Tab
-                        value="tree"
-                        label={t('folders')}
-                        disabled={!currentLocation}
-                        sx={{ minHeight: 40, textTransform: 'none' }}
-                      />
-                    </Tabs>
-                    <Tooltip title={t('addLocation')}>
-                      <IconButton size="small" onClick={() => setAddOpen(true)}>
-                        <CreateNewFolderIcon fontSize="small" />
-                      </IconButton>
-                    </Tooltip>
-                  </Box>
-                  {/* Both mounted, one shown via display — preserves the tree's
-                      scroll / expand state across tab switches (unmounting the
-                      DirectoryTree would reset it). Absolute fill avoids flex
-                      sizing quirks between the two embedded components. */}
-                  <Box
-                    sx={{
-                      flex: 1,
-                      minHeight: 0,
-                      position: 'relative',
-                      overflow: 'hidden',
-                    }}
-                  >
-                    <Box
-                      sx={{
-                        position: 'absolute',
-                        inset: 0,
-                        display: activeTab === 'locations' ? 'flex' : 'none',
-                      }}
-                    >
-                      <Sidebar embedded onAddLocation={() => setAddOpen(true)} />
-                    </Box>
-                    <Box
-                      sx={{
-                        position: 'absolute',
-                        inset: 0,
-                        display: activeTab === 'tree' ? 'flex' : 'none',
-                      }}
-                    >
-                      {currentLocation ? <DirectoryTree embedded /> : null}
-                    </Box>
-                  </Box>
-                  {/* Actions bar pinned to the panel bottom, OUTSIDE the tab
-                      content — otherwise the tree tab's absolute-fill content
-                      covers it (the "tree occludes the buttons" regression).
-                      The embedded Sidebar skips its own copy. */}
-                  <Divider />
-                  <SidebarActionsBar />
-                </Box>
-              ) : (
-                <>
-                  <Sidebar onAddLocation={() => setAddOpen(true)} />
-                  {currentLocation ? <DirectoryTree /> : null}
-                </>
-              )}
+            {narrow ? (
               <Box
                 sx={{
-                  flex: 1,
+                  width: 240,
+                  flexShrink: 0,
+                  borderRight: 1,
+                  borderColor: 'divider',
                   display: 'flex',
                   flexDirection: 'column',
-                  minWidth: 0,
                 }}
               >
+                {/* Tab bar: Locations / Folders + an add-location glyph (the
+                    Sidebar's own add button is hidden in embedded mode). */}
+                <Box
+                  sx={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    borderBottom: 1,
+                    borderColor: 'divider',
+                    flexShrink: 0,
+                    pr: 0.5,
+                  }}
+                >
+                  <Tabs
+                    value={activeTab}
+                    onChange={(_e, v: 'locations' | 'tree') => setLeftTab(v)}
+                    variant="fullWidth"
+                    sx={{ minHeight: 40, flex: 1 }}
+                  >
+                    <Tab
+                      value="locations"
+                      label={t('locations')}
+                      sx={{ minHeight: 40, textTransform: 'none' }}
+                    />
+                    <Tab
+                      value="tree"
+                      label={t('folders')}
+                      disabled={!currentLocation}
+                      sx={{ minHeight: 40, textTransform: 'none' }}
+                    />
+                  </Tabs>
+                  <Tooltip title={t('addLocation')}>
+                    <IconButton size="small" onClick={() => setAddOpen(true)}>
+                      <CreateNewFolderIcon fontSize="small" />
+                    </IconButton>
+                  </Tooltip>
+                </Box>
+                {/* Both mounted, one shown via display — preserves the tree's
+                    scroll / expand state across tab switches (unmounting the
+                    DirectoryTree would reset it). Absolute fill avoids flex
+                    sizing quirks between the two embedded components. */}
                 <Box
                   sx={{
                     flex: 1,
                     minHeight: 0,
-                    display: 'flex',
-                    flexDirection: 'column',
+                    position: 'relative',
+                    overflow: 'hidden',
                   }}
                 >
-                  {currentLocation ? (
-                    <>
-                      <FileToolbar />
-                      {/* FileList stays mounted at the base layer (its
-                          MediaLightbox is driven by lightboxEntry and must
-                          survive tab open/close). When a tab is open, the
-                          ExtensionViewPanel overlays it absolutely; closing
-                          every tab drops the overlay and FileList shows
-                          through. */}
+                  <Box
+                    sx={{
+                      position: 'absolute',
+                      inset: 0,
+                      display: activeTab === 'locations' ? 'flex' : 'none',
+                    }}
+                  >
+                    <Sidebar embedded onAddLocation={() => setAddOpen(true)} />
+                  </Box>
+                  <Box
+                    sx={{
+                      position: 'absolute',
+                      inset: 0,
+                      display: activeTab === 'tree' ? 'flex' : 'none',
+                    }}
+                  >
+                    {currentLocation ? <DirectoryTree embedded /> : null}
+                  </Box>
+                </Box>
+                {/* Actions bar pinned to the panel bottom, OUTSIDE the tab
+                    content — otherwise the tree tab's absolute-fill content
+                    covers it (the "tree occludes the buttons" regression).
+                    The embedded Sidebar skips its own copy. */}
+                <Divider />
+                <SidebarActionsBar />
+              </Box>
+            ) : (
+              <>
+                <Sidebar onAddLocation={() => setAddOpen(true)} />
+                {currentLocation ? <DirectoryTree /> : null}
+              </>
+            )}
+            <Box
+              sx={{
+                flex: 1,
+                display: 'flex',
+                flexDirection: 'column',
+                minWidth: 0,
+              }}
+            >
+              <Box
+                sx={{
+                  flex: 1,
+                  minHeight: 0,
+                  display: 'flex',
+                  flexDirection: 'column',
+                }}
+              >
+                {currentLocation ? (
+                  <>
+                    <FileToolbar />
+                    {/* FileList stays mounted at the base layer (its
+                        MediaLightbox is driven by lightboxEntry and must
+                        survive tab open/close). When a tab is open, the
+                        ExtensionViewPanel overlays it absolutely; closing
+                        every tab drops the overlay and FileList shows
+                        through. */}
+                    <Box
+                      sx={{
+                        flex: 1,
+                        minHeight: 0,
+                        display: 'flex',
+                        flexDirection: 'column',
+                      }}
+                    >
                       <Box
                         sx={{
                           flex: 1,
                           minHeight: 0,
-                          display: 'flex',
-                          flexDirection: 'column',
+                          display: activeView ? 'none' : 'flex',
                         }}
                       >
+                        <FileList />
+                      </Box>
+                      {activeView ? (
                         <Box
                           sx={{
                             flex: 1,
                             minHeight: 0,
-                            display: activeView ? 'none' : 'flex',
+                            display: 'flex',
+                            flexDirection: 'column',
                           }}
                         >
-                          <FileList />
-                        </Box>
-                        {activeView ? (
-                          <Box
-                            sx={{
-                              flex: 1,
-                              minHeight: 0,
-                              display: 'flex',
-                              flexDirection: 'column',
+                          <ErrorBoundary
+                            resetKey={extensionAttempt}
+                            onError={() => {
+                              extensionFailedRef.current = true;
                             }}
+                            fallback={
+                              <Box
+                                sx={{
+                                  flex: 1,
+                                  minHeight: 0,
+                                  display: 'flex',
+                                  flexDirection: 'column',
+                                  bgcolor: 'background.default',
+                                }}
+                              >
+                                <ExtensionTabBar
+                                  tabs={tabs}
+                                  activeTabId={activeTabId}
+                                  onActivate={activateTab}
+                                  onClose={(id) => void closeTab(id)}
+                                />
+                                <Alert
+                                  severity="error"
+                                  action={
+                                    <Button
+                                      color="inherit"
+                                      size="small"
+                                      onClick={retryExtension}
+                                    >
+                                      {t('retry')}
+                                    </Button>
+                                  }
+                                >
+                                  {t('errorOccurred')}
+                                </Alert>
+                              </Box>
+                            }
                           >
-                            <ErrorBoundary
-                              resetKey={extensionAttempt}
-                              onError={() => {
-                                extensionFailedRef.current = true;
-                              }}
+                            <Suspense
                               fallback={
                                 <Box
                                   sx={{
                                     flex: 1,
                                     minHeight: 0,
-                                    display: 'flex',
-                                    flexDirection: 'column',
                                     bgcolor: 'background.default',
                                   }}
-                                >
-                                  <ExtensionTabBar
-                                    tabs={tabs}
-                                    activeTabId={activeTabId}
-                                    onActivate={activateTab}
-                                    onClose={(id) => void closeTab(id)}
-                                  />
-                                  <Alert
-                                    severity="error"
-                                    action={
-                                      <Button
-                                        color="inherit"
-                                        size="small"
-                                        onClick={retryExtension}
-                                      >
-                                        {t('retry')}
-                                      </Button>
-                                    }
-                                  >
-                                    {t('errorOccurred')}
-                                  </Alert>
-                                </Box>
+                                />
                               }
                             >
-                              <Suspense
-                                fallback={
-                                  <Box
-                                    sx={{
-                                      flex: 1,
-                                      minHeight: 0,
-                                      bgcolor: 'background.default',
-                                    }}
-                                  />
-                                }
-                              >
-                                <ExtensionViewPanel theme={resolvedThemeMode} />
-                              </Suspense>
-                            </ErrorBoundary>
-                          </Box>
-                        ) : null}
-                      </Box>
-                    </>
-                  ) : (
-                    <WelcomePanel onAddLocation={() => setAddOpen(true)} />
-                  )}
-                </Box>
+                              <ExtensionViewPanel theme={resolvedThemeMode} />
+                            </Suspense>
+                          </ErrorBoundary>
+                        </Box>
+                      ) : null}
+                    </Box>
+                  </>
+                ) : (
+                  <WelcomePanel onAddLocation={() => setAddOpen(true)} />
+                )}
               </Box>
             </Box>
-            <AddLocationDialog
-              open={addOpen}
-              onClose={() => setAddOpen(false)}
-              onAdd={handleAdd}
-            />
-            {/* MCP write-op approvals (external AI clients) — one at a time. */}
-            <McpApprovalDialog />
           </Box>
-        </SettingsDialogProvider>
-      </PeriodTagDialogProvider>
-    </FileSelectionProvider>
+          <AddLocationDialog
+            open={addOpen}
+            onClose={() => setAddOpen(false)}
+            onAdd={handleAdd}
+          />
+          {/* MCP write-op approvals (external AI clients) — one at a time. */}
+          <McpApprovalDialog />
+        </Box>
+    </SettingsDialogProvider>
+    </PeriodTagDialogProvider>
   );
 }

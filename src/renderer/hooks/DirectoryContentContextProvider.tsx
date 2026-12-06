@@ -18,6 +18,7 @@ import {
   type ViewMode,
 } from '../../shared/whale-meta';
 import type { SidecarMeta } from '../../shared/whale-meta';
+import { compareNames } from '../../shared/name-collator';
 import { useTranslation } from 'react-i18next';
 import { notifyApp } from '-/services/app-notice';
 import { extractTags } from '-/services/tags';
@@ -135,7 +136,7 @@ function compareEntries(a: DirEntry, b: DirEntry, sort: SortState): number {
   if (a.isDirectory !== b.isDirectory) {
     return a.isDirectory ? -1 : 1;
   }
-  let cmp = 0;
+  let cmp: number;
   switch (sort.key) {
     case 'size':
       cmp = a.size - b.size;
@@ -148,7 +149,7 @@ function compareEntries(a: DirEntry, b: DirEntry, sort: SortState): number {
       break;
     case 'name':
     default:
-      cmp = a.name.localeCompare(b.name, undefined, { sensitivity: 'base' });
+      cmp = compareNames(a.name, b.name);
   }
   return sort.dir === 'asc' ? cmp : -cmp;
 }

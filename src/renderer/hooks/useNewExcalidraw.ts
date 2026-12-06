@@ -5,7 +5,7 @@ import { joinPath } from '-/services/path-util';
 import { useCurrentLocationContext } from '-/hooks/CurrentLocationContextProvider';
 import { useDirectoryContent } from '-/hooks/DirectoryContentContextProvider';
 import { useIOActionsContext } from '-/hooks/IOActionsContextProvider';
-import { useExtensionContext } from '-/hooks/ExtensionContextProvider';
+import { useExtensionActions } from '-/hooks/ExtensionContextProvider';
 
 /** Minimal valid empty Excalidraw scene, written when creating a new drawing. */
 const EMPTY_EXCALIDRAW = JSON.stringify({
@@ -26,7 +26,7 @@ export function useNewExcalidraw() {
   const { currentDirectoryPath, currentLocation } = useCurrentLocationContext();
   const { entries } = useDirectoryContent();
   const { createFile } = useIOActionsContext();
-  const { openWithExtension, registry } = useExtensionContext();
+  const { openWithExtension, registry } = useExtensionActions();
 
   const available = !!registry?.extensions.some(
     (m) => m.id === 'excalidraw-editor'

@@ -20,7 +20,7 @@ import type { DirEntry } from '../../shared/ipc-types';
 import { isImageFile, isVideoFile } from '../../shared/whale-meta';
 import { mediaPlaylist, wrapIndex } from '../domain/gallery';
 import { encodeWhaleFileUrl } from '../../shared/whale-file-url';
-import { ipcApi } from '-/services/ipc-api';
+import { fetchWhaleFileBlob, withFallbackMime } from '../services/whale-file';
 import { bindWindowPan } from './media-pan';
 
 interface MediaLightboxProps {
@@ -37,7 +37,8 @@ interface MediaLightboxProps {
   thumbCache?: Map<string, string>;
 }
 
-/** Maps common image/video extensions to MIME types for blob URLs. */
+/** Maps common image/video extensions to MIME types, as a fallback for a
+ *  response whose own Content-Type says nothing usable (see `loadBlobFor`). */
 function mimeTypeOf(name: string): string {
   const ext = name.slice(name.lastIndexOf('.') + 1).toLowerCase();
   const map: Record<string, string> = {
@@ -77,17 +78,30 @@ function streamingUrlFor(filePath: string): string | null {
 }
 
 /**
+ * An image's bytes, fetched through the same `whale-file://` protocol the
+ * videos stream over (docs/15): the response body is streamed, so a large
+ * photo is no longer structured-cloned across the IPC bridge by
+ * `fs:readFile` on every open. The Blob is then turned into an object URL,
+ * which is what the LRU below holds — an object URL swaps in instantly when
+ * the user pages back to a neighbour, something a re-fetched protocol URL
+ * (`Cache-Control: no-cache`) would not.
+ */
+async function loadBlobFor(filePath: string): Promise<Blob> {
+  return withFallbackMime(await fetchWhaleFileBlob(filePath), mimeTypeOf(filePath));
+}
+
+/**
  * Full-screen image/video lightbox with prev/next navigation and keyboard
  * shortcuts. The playlist is filtered to only image/video files from the
  * provided entries.
  *
  * B2 fix: videos no longer read the entire file into memory. They play
  * straight from `whale-file://` so multi-GB files scrub without OOM'ing the
- * renderer. Images keep the readFile→Blob path because they're small and
- * object URLs simplify memory cleanup via `revokedRef`.
+ * renderer. Images are fetched over the same protocol (`loadBlobFor`) and
+ * kept as object URLs, which makes memory cleanup simple via the LRU below.
  *
  * P1-3 (preload adjacent): when the user navigates to index N, the loader
- * also kicks off readFile→Blob for index N-1 and N+1 (images only — videos
+ * also fetches index N-1 and N+1 (images only — videos
  * stream instantly via whale-file://, no point preloading). On ←/→ the
  * current image is already a hot object URL, so there's no loading flash.
  *
@@ -183,9 +197,8 @@ export default function MediaLightbox({
     setError(null);
     void (async () => {
       try {
-        const buf = await ipcApi.readFile(currentPath);
+        const blob = await loadBlobFor(currentPath);
         if (cancelled) return;
-        const blob = new Blob([buf], { type: mimeTypeOf(currentPath) });
         const url = URL.createObjectURL(blob);
         // P1-3/4 race guard: a concurrent preload may have stored this same
         // path while our readFile was in flight (the cache check at the top of
@@ -238,8 +251,7 @@ export default function MediaLightbox({
       if (isVideoFile(entry.name)) continue;
       void (async () => {
         try {
-          const buf = await ipcApi.readFile(path);
-          const blob = new Blob([buf], { type: mimeTypeOf(path) });
+          const blob = await loadBlobFor(path);
           const url = URL.createObjectURL(blob);
           // Race: navigation/unmount may have moved on while we were loading.
           // The mounted component would revoke its own map on unmount, but a

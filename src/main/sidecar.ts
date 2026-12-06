@@ -14,7 +14,6 @@ import {
 } from '../shared/whale-meta';
 import { atomicWriteJson } from './atomic-write';
 import { withLock } from './dir-lock';
-import { mapWithConcurrency } from './concurrency';
 import {
   assertWritable,
   assertWithinAllowedRoot,
@@ -579,17 +578,14 @@ export async function readSidecars(
  * existing per-directory fast path so the wsd.json-read amortization is
  * preserved while collapsing 50 IPCs into 1.
  *
- * **Two-pass fallback for subdirs without wsd.json**: Whale's aggregated
- * `wsd.json` is created lazily when a tag is first written to a file
- * in that directory. A freshly-scanned subdir usually has no wsd.json
- * yet, even though its files may carry *legacy* per-file sidecars
- * (`.whale/<file>.json` from older code paths). The bulk `readSidecards`
- * only reads wsd.json, so it would silently miss every legacy sidecar
- * in a never-tagged subdir. To make H.24's tag library + property tray
- * honest for those users, this function falls back to the per-file
- * `readSidecar` for any name that the wsd.json read returned no entry
- * for. Per-file reads are guarded by the existing `withLock` so the
- * migration from legacy -> aggregated is safe under concurrent writes.
+ * **Legacy per-file sidecars**: Whale's aggregated `wsd.json` is created
+ * lazily when a tag is first written to a file in that directory, so a
+ * freshly-scanned subdir usually has no wsd.json yet even though its files
+ * may carry *legacy* per-file sidecars (`.whale/<file>.json` from older code
+ * paths). They are covered without a second pass: when a directory has no
+ * wsd.json, the per-directory read runs the under-lock slow path
+ * (`loadFilesOrMigrate`) that folds the legacy files into its result -- and
+ * into wsd.json, or in memory only for a read-only location.
  *
  * Empty / unknown paths are skipped silently -- they correspond to files
  * that no longer exist on disk between `listDirectoryRecursive` and the
@@ -600,7 +596,7 @@ export async function readSidecardsForPathsDetailed(
 ): Promise<SidecarReadResult> {
   if (filePaths.length === 0) return { sidecars: {}, issues: [] };
 
-  // Pass 1: group by parent directory and bulk-read wsd.json.
+  // Group by parent directory and read each directory once.
   // Read each directory in parallel -- `readSidecars` is internally
   // concurrency-safe (its per-dir lock only blocks writes to the same
   // `.whale/wsd.json`). For 50 subdirs this turns a 50-IPC sequential
@@ -642,14 +638,10 @@ export async function readSidecardsForPathsDetailed(
   const dirIndex = new Map<string, number>();
   dirEntries.forEach(([dir], i) => dirIndex.set(dir, i));
   const out: Record<string, SidecarMeta> = {};
-  // Track which paths the wsd.json read did NOT cover so we can fall
-  // back to the per-file legacy path.
-  const missing: string[] = [];
   for (const fp of filePaths) {
     if (!fp) continue;
-    const dir = path.dirname(fp);
     const name = path.basename(fp);
-    const idx = dirIndex.get(dir);
+    const idx = dirIndex.get(path.dirname(fp));
     if (idx === undefined) continue;
     const result = perDir[idx];
     // A corrupt/unreadable directory is reported once and is not retried once
@@ -658,35 +650,17 @@ export async function readSidecardsForPathsDetailed(
     if (result.value.issues.length > 0) continue;
     const meta = ownEntry(result.value.sidecars, name);
     if (meta) out[fp] = meta;
-    else missing.push(fp);
   }
 
-  // Pass 2: per-file legacy fallback for paths the aggregated wsd.json
-  // didn't cover. Mostly relevant for never-tagged subdirs whose only
-  // sidecar format is the legacy per-file `.whale/<name>.json`.
-  if (missing.length > 0) {
-    // Cap concurrency: a recursive view over thousands of untagged files used
-    // to fan out one readSidecar per file at once (and each miss re-reads that
-    // dir's wsd.json) — enough to exhaust the file-handle table (EMFILE) on
-    // Windows. 8 matches the other batch file readers.
-    const perFile = await mapWithConcurrency(missing, 8, async (fp) => {
-      try {
-        return { path: fp, meta: await readSidecar(fp), error: null as unknown };
-      } catch (error) {
-        return { path: fp, meta: null, error };
-      }
-    });
-    for (const entry of perFile) {
-      if (entry.meta) out[entry.path] = entry.meta;
-      else if (entry.error) {
-        console.error(
-          '[sidecar] Legacy sidecar read failed:',
-          entry.path,
-          entry.error
-        );
-      }
-    }
-  }
+  // Pass 2 was a per-file legacy fallback for the names pass 1 did not cover.
+  // It is gone: `readSidecarsDetailed` already runs the under-lock slow path
+  // (`loadFilesOrMigrate`) whenever a directory has no wsd.json, which folds
+  // every legacy `.whale/<name>.json` into its result (and into wsd.json; in
+  // a read-only location they are parsed in memory instead). So the old
+  // fallback could only ever re-read a name that was genuinely untagged —
+  // once per file, with a wsd.json read, a directory lock and a failing
+  // readdir each time. A recursive scan of a never-tagged directory paid
+  // that for every file it listed.
 
   return { sidecars: out, issues };
 }

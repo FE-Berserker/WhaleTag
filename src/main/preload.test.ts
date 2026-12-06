@@ -154,7 +154,7 @@ describe('preload bridge — exposed shape', () => {
       'zipEntries',
       'writeSidecar',
       'readSidecarsDetailed',
-      'generateThumbnail',
+      'getThumbnail',
       'loadFolderBackground',
       'buildLocationIndex',
       'getLanStatus',

@@ -44,8 +44,9 @@ import type { SearchQuery } from '../shared/search-query';
  * the JSON/JSONL line-scan they replace and need no full in-memory load. See
  * plan §6.6 P2.
  *
- * `better-sqlite3` is synchronous; all of this runs on the main thread inside
- * short transactions. DB handles are cached per root (open once, reused).
+ * `better-sqlite3` is synchronous; all of this runs inside the index utility
+ * process, never on the Electron main thread, and inside short transactions.
+ * DB handles are cached per root (open once, reused).
  */
 
 const INDEX_DB_FILE = 'index.db';
@@ -140,6 +141,12 @@ function getDb(rootPath: string): DB {
   if (!db) {
     db = new Database(dbPath(rootPath));
     db.pragma('journal_mode = WAL');
+    // index.db is a rebuildable cache of the indexed files. Under WAL,
+    // NORMAL can lose only the commits since the last checkpoint after a
+    // power loss (the next scan re-ingests them); FULL would fsync on every
+    // batch commit and each per-file EXIF write for data nobody keeps a
+    // single copy of.
+    db.pragma('synchronous = NORMAL');
     db.exec(SCHEMA);
     openDbs.set(rootPath, db);
   }
@@ -306,6 +313,50 @@ function isUnderAnyUnreadable(target: string, unreadable: string[]): boolean {
   return false;
 }
 
+/**
+ * The upsert half shared by `ingestFiles` and `ingestTouchedPaths`: writes the
+ * rows that actually changed, `INGEST_BATCH` per transaction with an
+ * event-loop yield between batches (see `ingestFiles`). Reports
+ * `(writtenInThisBatch, totalToWrite)` after each batch.
+ *
+ * `tagsUnreadable` rows keep the tags already stored (`@keep_tags`): the walk
+ * could not read the sidecar, which is no reason to forget what it said.
+ */
+async function upsertEntries(
+  db: DB,
+  changed: readonly IndexEntry[],
+  onProgress?: (written: number, total: number) => void
+): Promise<void> {
+  const upsert = prepareCached(
+    db,
+    `INSERT INTO files (path, name, is_dir, size, mtime, ext, tags)
+     VALUES (@path, @name, @is_dir, @size, @mtime, @ext, @tags)
+     ON CONFLICT(path) DO UPDATE SET
+       name=excluded.name, is_dir=excluded.is_dir, size=excluded.size,
+       mtime=excluded.mtime, ext=excluded.ext,
+       tags=CASE WHEN @keep_tags THEN files.tags ELSE excluded.tags END`
+  );
+  const upsertBatch = db.transaction((rows: readonly IndexEntry[]) => {
+    for (const e of rows) {
+      upsert.run({
+        path: e.path,
+        name: e.name,
+        is_dir: e.isDir ? 1 : 0,
+        size: e.size,
+        mtime: e.mtime,
+        ext: e.ext,
+        tags: (e.tags ?? []).join(' '),
+        keep_tags: e.tagsUnreadable ? 1 : 0,
+      });
+    }
+  });
+  for (let i = 0; i < changed.length; i += INGEST_BATCH) {
+    upsertBatch(changed.slice(i, i + INGEST_BATCH));
+    onProgress?.(Math.min(INGEST_BATCH, changed.length - i), changed.length);
+    await yieldToEventLoop();
+  }
+}
+
 export async function ingestFiles(
   rootPath: string,
   entries: IndexEntry[],
@@ -318,14 +369,6 @@ export async function ingestFiles(
   // from the index on a transient error — keep them until a complete walk.
   const complete = options.complete !== false;
   const db = getDb(rootPath);
-  const upsert = db.prepare(`
-    INSERT INTO files (path, name, is_dir, size, mtime, ext, tags)
-    VALUES (@path, @name, @is_dir, @size, @mtime, @ext, @tags)
-    ON CONFLICT(path) DO UPDATE SET
-      name=excluded.name, is_dir=excluded.is_dir, size=excluded.size,
-      mtime=excluded.mtime, ext=excluded.ext,
-      tags=CASE WHEN @keep_tags THEN files.tags ELSE excluded.tags END
-  `);
 
   const prior = filesPrior(rootPath);
   const seen = new Set<string>();
@@ -379,26 +422,10 @@ export async function ingestFiles(
     await yieldToEventLoop();
   }
 
-  const upsertBatch = db.transaction((rows: IndexEntry[]) => {
-    for (const e of rows) {
-      upsert.run({
-        path: e.path,
-        name: e.name,
-        is_dir: e.isDir ? 1 : 0,
-        size: e.size,
-        mtime: e.mtime,
-        ext: e.ext,
-        tags: (e.tags ?? []).join(' '),
-        keep_tags: e.tagsUnreadable ? 1 : 0,
-      });
-    }
+  // Already filtered against `prior` above; the shared helper batches it.
+  await upsertEntries(db, changed, (written) => {
+    onProgress?.(done + written, total);
   });
-  for (let i = 0; i < changed.length; i += INGEST_BATCH) {
-    upsertBatch(changed.slice(i, i + INGEST_BATCH));
-    done += Math.min(INGEST_BATCH, changed.length - i);
-    onProgress?.(done, total);
-    await yieldToEventLoop();
-  }
 
   // P2-2: the files table now holds exactly `seen` (every current entry —
   // unchanged rows stay, changed/new are upserted, removed are deleted), so
@@ -416,6 +443,73 @@ export async function ingestFiles(
     `INSERT INTO meta(key, value) VALUES('files_count', ?)
      ON CONFLICT(key) DO UPDATE SET value = excluded.value`
   ).run(fileCount);
+}
+
+/** The part of `indexer.TouchReport` the ingester reads. Declared here as a
+ *  plain shape so the store does not have to import the walker. */
+export interface TouchedPaths {
+  entries: readonly IndexEntry[];
+  replaced: readonly string[];
+  removed: readonly string[];
+  unreadable: readonly string[];
+}
+
+/**
+ * Targeted counterpart of {@link ingestFiles}, fed by
+ * `indexer.buildTouchReport`: applies what one directory-watcher burst
+ * touched instead of walking the whole location again.
+ *
+ * Every row at or under a `removed` or `replaced` prefix is dropped — except
+ * under an `unreadable` path, whose rows stay exactly as with an incomplete
+ * walk — and the fresh entries are upserted with the same signature skip as
+ * `ingestFiles` (FTS follows through the triggers). A touched directory that
+ * could only partly be listed therefore keeps the rows of the part it could
+ * not read and refreshes the rest.
+ */
+export async function ingestTouchedPaths(
+  rootPath: string,
+  report: TouchedPaths
+): Promise<void> {
+  const db = getDb(rootPath);
+  const unreadable = report.unreadable.map((p) => path.resolve(p));
+  const delStmt = db.prepare('DELETE FROM files WHERE path = ?');
+  const selectAtOrUnder = db.prepare(
+    "SELECT path FROM files WHERE path = ? OR path LIKE ? ESCAPE '\\'"
+  );
+  const purge = db.transaction((prefixes: readonly string[]) => {
+    for (const prefix of prefixes) {
+      const rows = selectAtOrUnder.all(prefix, `${escapeLike(prefix)}/%`) as {
+        path: string;
+      }[];
+      for (const { path: stale } of rows) {
+        if (isUnderAnyUnreadable(path.resolve(rootPath, stale), unreadable)) continue;
+        delStmt.run(stale);
+      }
+    }
+  });
+  // The watcher caps a targeted burst, so the stale set is small: one
+  // transaction keeps "drop stale, insert fresh" from being seen half-way.
+  purge([...report.removed, ...report.replaced]);
+
+  // Read AFTER the purge: the rows of a replaced subtree are gone, so every
+  // entry under it is new; touched files keep their signature skip.
+  const prior = filesPrior(rootPath);
+  const changed: IndexEntry[] = [];
+  for (const e of report.entries) {
+    const prevSig = prior.get(e.path);
+    if (prevSig !== undefined && prevSig === filesSignature(e)) continue;
+    changed.push(e);
+  }
+  await upsertEntries(db, changed);
+
+  // A touch never sees the whole root, so the cached count is recounted
+  // instead of derived (`ingestFiles` derives it from what it walked).
+  const row = db.prepare('SELECT COUNT(*) AS c FROM files').get() as { c: number };
+  prepareCached(
+    db,
+    `INSERT INTO meta(key, value) VALUES('files_count', ?)
+     ON CONFLICT(key) DO UPDATE SET value = excluded.value`
+  ).run(row.c);
 }
 
 /**

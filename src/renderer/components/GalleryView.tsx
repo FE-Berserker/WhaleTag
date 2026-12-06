@@ -17,6 +17,7 @@ import type { DirEntry } from '../../shared/ipc-types';
 import type { TagGroup } from '../domain/tag-library';
 import { mediaPlaylist } from '../domain/gallery';
 import GalleryCell from './GalleryCell';
+import { useFocusIndexStore } from './focus-store';
 
 // Stable fallbacks: GalleryCellData requires both containers, but FileList may
 // pass them as undefined while tags are still loading. Reusing module-level
@@ -24,6 +25,7 @@ import GalleryCell from './GalleryCell';
 const EMPTY_TAG_MAP = new Map<string, string[]>();
 const EMPTY_TAG_COLORS: Record<string, string> = {};
 const EMPTY_TAG_GROUPS: TagGroup[] = [];
+const EMPTY_SELECTED: Set<string> = new Set<string>();
 interface GalleryViewProps {
   entries: DirEntry[];
   thumbCache: Map<string, string>;
@@ -112,8 +114,16 @@ export default function GalleryView({
   const columnWidth = gridWidth > 0 ? Math.floor(gridWidth / cols) : entrySize;
 
   // Keyboard focus index. The container captures arrow keys; this is the caret
-  // position inside `mediaEntries`, not the global `visible` index.
-  const [focusedIndex, setFocusedIndex] = useState(0);
+  // position inside `mediaEntries`, not the global `visible` index. Owned as a
+  // store so the per-tile props bag below keeps one identity while the cursor
+  // moves (each tile subscribes through `focusStore` for its own outline).
+  const {
+    focusIndex: cursor,
+    setFocusIndex: setFocusedIndex,
+    store: focusStore,
+  } = useFocusIndexStore(0);
+  // Unlike the list, the gallery always has a caret: the first tile.
+  const focusedIndex = cursor ?? 0;
   // `useGridRef()` is typed as `GridImperativeAPI | undefined`, but the Grid's
   // `gridRef` prop is `Ref<GridImperativeAPI>` whose current is `… | null`.
   // A plain ref keeps both sides on the same null-based shape.
@@ -124,7 +134,7 @@ export default function GalleryView({
     if (focusedIndex >= mediaEntries.length) {
       setFocusedIndex(Math.max(0, mediaEntries.length - 1));
     }
-  }, [mediaEntries.length, focusedIndex]);
+  }, [mediaEntries.length, focusedIndex, setFocusedIndex]);
 
   // Reset focus when the directory changes.
   useEffect(() => {
@@ -144,11 +154,11 @@ export default function GalleryView({
   const moveFocus = useCallback(
     (delta: number) => {
       setFocusedIndex((i) => {
-        const next = Math.max(0, Math.min(mediaEntries.length - 1, i + delta));
+        const next = Math.max(0, Math.min(mediaEntries.length - 1, (i ?? 0) + delta));
         return next;
       });
     },
-    [mediaEntries.length]
+    [mediaEntries.length, setFocusedIndex]
   );
 
   const handleContainerKeyDown = useCallback(
@@ -212,7 +222,7 @@ export default function GalleryView({
           break;
       }
     },
-    [moveFocus, cols, mediaEntries, focusedIndex, onOpen, onSelect]
+    [moveFocus, cols, mediaEntries, focusedIndex, setFocusedIndex, onOpen, onSelect]
   );
 
   // Memoize the props bag for react-window's per-cell shallow comparison.
@@ -225,15 +235,19 @@ export default function GalleryView({
       tagsByName: tagsByName ?? EMPTY_TAG_MAP,
       tagColors: tagColors ?? EMPTY_TAG_COLORS,
       groups: groups ?? EMPTY_TAG_GROUPS,
-      selected: selected ?? new Set(),
+      // A module-level fallback: `new Set()` here gave every recompute of
+      // this memo a fresh identity, which react-window's per-cell shallow
+      // compare read as "selection changed" for every tile.
+      selected: selected ?? EMPTY_SELECTED,
       onSelect,
       onOpen,
       onDropTag,
       onContextEntry,
       readOnly,
       showTags,
-      focusIndex: focusedIndex,
-      onFocus: setFocusedIndex,
+      focusStore,
+      // Narrowed to the cell contract (a plain index); the memo keeps it stable.
+      onFocus: (index: number) => setFocusedIndex(index),
     }),
     [
       mediaEntries,
@@ -250,7 +264,8 @@ export default function GalleryView({
       onContextEntry,
       readOnly,
       showTags,
-      focusedIndex,
+      focusStore,
+      setFocusedIndex,
     ]
   );
 

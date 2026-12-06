@@ -11,6 +11,7 @@ import {
   removeDateTagsFromEntries,
   setDateTagForEntries,
 } from '-/hooks/useListCommands';
+import { getNowSnapshot } from '-/hooks/useNow';
 import { tagsAfterMove } from '../../domain/kanban';
 import { formatGeoTag, withoutGeoTags } from '../../domain/geo-tag';
 import { isDateTypedTag } from '../../domain/calendar';
@@ -42,8 +43,6 @@ export interface UseFileListTagActionsOptions
   saveMany: (
     updates: { entry: DirEntry; meta: SidecarMeta }[]
   ) => Promise<void>;
-  /** Wall clock used to resolve `today` / `month-YYYYMM` template input. */
-  now: Date;
 }
 
 export interface FileListTagActions {
@@ -71,7 +70,6 @@ export function useFileListTagActions({
   save,
   saveMany,
   showNotice,
-  now,
 }: UseFileListTagActionsOptions): FileListTagActions {
   // Kanban: drop card(s) into a column. Applies mutually-exclusive group
   // semantics — replace the file's tags from `groupTags` with `targetTag`
@@ -189,7 +187,10 @@ export function useFileListTagActions({
       // unchanged. Without this step the exclusion chain below can't recognize
       // the freshly-typed tag (it sees the raw template name, not the
       // resolved shape), and the raw template would land in the sidecar.
-      const resolved = resolveInputTag(tag, now);
+      // Read the clock when the handler runs, not when the list renders: a
+      // live `now` in the dependency array gave `handleAddTag` — and through
+      // the cell-data bag every row — a new identity once a minute.
+      const resolved = resolveInputTag(tag, getNowSnapshot());
       const current = tagsByName.get(entry.path) ?? [];
       if (current.includes(resolved)) return;
       const description = descByName.get(entry.path);
@@ -200,7 +201,7 @@ export function useFileListTagActions({
         showNotice(e instanceof Error ? e.message : String(e))
       );
     },
-    [currentLocation, tagsByName, descByName, normalize, save, now, showNotice]
+    [currentLocation, tagsByName, descByName, normalize, save, showNotice]
   );
 
   const handleRemoveTag = useCallback(

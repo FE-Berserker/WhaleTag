@@ -5,6 +5,7 @@ import os from 'os';
 import { promises as fsp } from 'fs';
 import {
   ingestFiles,
+  ingestTouchedPaths,
   filesPrior,
   queryFiles,
   advancedQuery,
@@ -368,6 +369,134 @@ describe('index-db (SQLite + FTS5 trigram)', () => {
         'an unreadable sibling directory no longer freezes the delete pass'
       );
       assert.equal(indexStatus(root).count, 2, 'cached count matches the table');
+    } finally {
+      closeDb(root);
+      await fsp.rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('ingestTouchedPaths applies one change burst without a full walk', async () => {
+    const root = await tmpRoot();
+    try {
+      await setup(root);
+      await ingestFiles(root, [
+        entry({ path: 'docs', name: 'docs', isDir: true }),
+        entry({ path: 'docs/old.txt', name: 'old.txt', tags: ['stale'] }),
+        entry({ path: 'docs/report-final.md', name: 'report-final.md' }),
+        entry({ path: 'keep.txt', name: 'keep.txt' }),
+      ]);
+
+      // One watcher burst: `report-final.md` was edited (size + tags),
+      // `old.txt` was deleted, and a new directory `src` appeared with a file.
+      await ingestTouchedPaths(root, {
+        entries: [
+          entry({ path: 'src', name: 'src', isDir: true }),
+          entry({ path: 'src/main.ts', name: 'main.ts', ext: 'ts' }),
+          entry({ path: 'docs/report-final.md', name: 'report-final.md', size: 42, tags: ['fresh'] }),
+        ],
+        replaced: ['src'],
+        removed: ['docs/old.txt'],
+        unreadable: [],
+      });
+
+      assert.deepEqual(advancedQuery(root, emptyQ()).map((hit) => hit.path).sort(), [
+        'docs',
+        'docs/report-final.md',
+        'keep.txt',
+        'src',
+        'src/main.ts',
+      ]);
+      assert.deepEqual(queryFiles(root, 'report-final')[0].tags, ['fresh']);
+      assert.equal(queryFiles(root, 'old').length, 0, 'the deleted row is gone from FTS too');
+      assert.equal(queryFiles(root, 'main').length, 1, 'the new row is searchable');
+      assert.equal(indexStatus(root).count, 5, 'the cached count is recounted after a touch');
+    } finally {
+      closeDb(root);
+      await fsp.rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('a removed directory takes its whole subtree, and only that subtree', async () => {
+    const root = await tmpRoot();
+    try {
+      await setup(root);
+      await ingestFiles(root, [
+        entry({ path: 'docs', name: 'docs', isDir: true }),
+        entry({ path: 'docs/a/b.txt', name: 'b.txt' }),
+        entry({ path: 'docs-old/keep.txt', name: 'keep.txt' }),
+        entry({ path: 'keep.txt', name: 'keep.txt' }),
+      ]);
+
+      await ingestTouchedPaths(root, { entries: [], replaced: [], removed: ['docs'], unreadable: [] });
+
+      assert.deepEqual(advancedQuery(root, emptyQ()).map((hit) => hit.path).sort(), [
+        'docs-old/keep.txt',
+        'keep.txt',
+      ]);
+      assert.equal(indexStatus(root).count, 2);
+    } finally {
+      closeDb(root);
+      await fsp.rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('ingestTouchedPaths keeps the rows under a path the burst could not read', async () => {
+    const root = await tmpRoot();
+    try {
+      await setup(root);
+      await ingestFiles(root, [
+        entry({ path: 'keep.txt', name: 'keep.txt' }),
+        entry({ path: 'locked/inside.txt', name: 'inside.txt', tags: ['old'] }),
+        entry({ path: 'gone.txt', name: 'gone.txt' }),
+      ]);
+
+      // `locked/` itself failed with EACCES (reported unreadable), and a
+      // sibling vanished — the same partial picture an incomplete walk gives.
+      await ingestTouchedPaths(root, {
+        entries: [],
+        replaced: [],
+        removed: ['gone.txt'],
+        unreadable: [path.join(root, 'locked')],
+      });
+
+      assert.equal(queryFiles(root, 'inside').length, 1, 'rows under an unreadable path survive');
+      assert.equal(queryFiles(root, 'gone').length, 0, 'an unreadable sibling no longer freezes deletes');
+      assert.equal(indexStatus(root).count, 2, 'the cached count matches the table');
+    } finally {
+      closeDb(root);
+      await fsp.rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('a touched directory that was only partly readable keeps the part it could not read', async () => {
+    const root = await tmpRoot();
+    try {
+      await setup(root);
+      await ingestFiles(root, [
+        entry({ path: 'pkg', name: 'pkg', isDir: true }),
+        entry({ path: 'pkg/a.txt', name: 'a.txt', tags: ['before'] }),
+        entry({ path: 'pkg/locked/b.txt', name: 'b.txt', tags: ['old'] }),
+      ]);
+
+      // `pkg` was listed again (so its prefix is "replaced") but `pkg/locked`
+      // was not readable: its stored row must not be treated as deleted.
+      await ingestTouchedPaths(root, {
+        entries: [
+          entry({ path: 'pkg', name: 'pkg', isDir: true }),
+          entry({ path: 'pkg/a.txt', name: 'a.txt', tags: ['after'] }),
+        ],
+        replaced: ['pkg'],
+        removed: [],
+        unreadable: [path.join(root, 'pkg', 'locked')],
+      });
+
+      assert.deepEqual(advancedQuery(root, emptyQ()).map((hit) => hit.path).sort(), [
+        'pkg',
+        'pkg/a.txt',
+        'pkg/locked/b.txt',
+      ]);
+      assert.deepEqual(queryFiles(root, 'a.txt')[0].tags, ['after']);
+      assert.equal(indexStatus(root).count, 3);
     } finally {
       closeDb(root);
       await fsp.rm(root, { recursive: true, force: true });

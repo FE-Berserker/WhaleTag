@@ -23,6 +23,7 @@ import { HTML5Backend } from 'react-dnd-html5-backend';
 
 import type { DirEntry } from '../../../shared/ipc-types';
 import type { FileCellData } from '../file-cell';
+import { NO_FOCUS } from '../focus-store';
 import type { CalendarDay } from '../../domain/calendar';
 import { CurrentLocationContext } from '../../hooks/CurrentLocationContextProvider';
 import {
@@ -107,7 +108,7 @@ function makeData(entries: DirEntry[] = []): FileCellData {
     t: makeT(),
     thumbCache: new Map(),
     isSelected: () => false,
-    focusIndex: null,
+    focusStore: NO_FOCUS,
     columnWidths: { name: 240, size: 64, modified: 96 },
     hiddenColumns: [],
     listZebra: false,

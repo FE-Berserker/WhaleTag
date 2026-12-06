@@ -541,8 +541,8 @@ describe('read-side allowedRoots guards', () => {
     assert.equal(rig.openPathCalls.length, 0);
   });
 
-  it('thumbnail:load refuses a file outside every allowed root', async () => {
-    const handler = rig.ipcHandlers.get('thumbnail:load')!;
+  it('thumbnail:get refuses a file outside every allowed root', async () => {
+    const handler = rig.ipcHandlers.get('thumbnail:get')!;
     await assert.rejects(
       async () => handler({}, path.join(os.tmpdir(), 'outside.jpg')),
       /Refused/

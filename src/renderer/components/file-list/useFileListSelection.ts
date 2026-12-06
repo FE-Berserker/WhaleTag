@@ -2,6 +2,10 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { MutableRefObject } from 'react';
 
 import type { DirEntry } from '../../../shared/ipc-types';
+import {
+  useFocusIndexStore,
+  type FocusIndexStore,
+} from '../focus-store';
 
 /** Tri-state for the list header's select-all checkbox. */
 export type SelectAllState = 'checked' | 'indeterminate' | 'unchecked';
@@ -39,6 +43,12 @@ export interface FileListSelection {
   ) => void;
   focusIndex: number | null;
   setFocusIndex: (index: number | null) => void;
+  /**
+   * The same cursor as a store with a stable identity. It goes into the
+   * per-cell data bag (see `focus-store.ts`): each row subscribes by itself,
+   * so moving the cursor re-renders two rows instead of every mounted one.
+   */
+  focusStore: FocusIndexStore;
 }
 
 export interface UseFileListSelectionOptions {
@@ -68,13 +78,10 @@ export function useFileListSelection({
 
   // H.23 P1-1 keyboard navigation: focusIndex is the row index the user is
   // currently focused on (via ↑↓ / Home / End / click). Row visuals + the
-  // ref-based keyboard handler both read this. Storing in state (not just
-  // ref) so Row can react with its own outline / auto-focus when the parent
-  // toggles focus programmatically.
-  const [focusIndex, setFocusIndexState] = useState<number | null>(null);
-  const setFocusIndex = useCallback((index: number | null) => {
-    setFocusIndexState(index);
-  }, []);
+  // ref-based keyboard handler both read this. It lives in a store rather than
+  // plain state so the value handed to rows keeps one identity: this component
+  // still renders on every change, the rows that do not care do not.
+  const { focusIndex, setFocusIndex, store: focusStore } = useFocusIndexStore();
 
   // Back-compat shim: a few call sites (notably `useListCommands`) update
   // selection by passing an `updater: (prev) => Set<string>` callback. We
@@ -253,5 +260,6 @@ export function useFileListSelection({
     selectRow,
     focusIndex,
     setFocusIndex,
+    focusStore,
   };
 }

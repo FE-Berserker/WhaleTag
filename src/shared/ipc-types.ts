@@ -318,10 +318,10 @@ export interface WhaleApi {
     tag: string
   ) => Promise<void>;
 
-  // Image thumbnails — generate writes `.whale/thumbs/<file>.jpg`; load returns
-  // a data: URL (null if none yet). See plan §6.6 P1.
-  generateThumbnail: (filePath: string) => Promise<void>;
-  loadThumbnail: (filePath: string) => Promise<string | null>;
+  // File thumbnails (`.whale/thumbs/<file>.jpg`): `getThumbnail` returns the
+  // cached data: URL, generating the thumbnail first when there is none yet
+  // (null when the file yields no thumbnail). See plan §6.6 P1.
+  getThumbnail: (filePath: string) => Promise<string | null>;
 
   // Folder thumbnails / backgrounds (`wst.jpg` / `wsb.jpg`).
   loadFolderThumbnail: (dirPath: string) => Promise<string | null>;

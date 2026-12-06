@@ -8,7 +8,7 @@ import EntryContextMenu, {
   type EntryContextMenuProps,
 } from '-/components/EntryContextMenu';
 import { useCurrentLocationContext } from '-/hooks/CurrentLocationContextProvider';
-import { useExtensionContext } from '-/hooks/ExtensionContextProvider';
+import { useExtensionActions } from '-/hooks/ExtensionContextProvider';
 import { useIOActionsContext } from '-/hooks/IOActionsContextProvider';
 import type { ListCommands } from '-/hooks/useListCommands';
 import { useNewDrawio } from '-/hooks/useNewDrawio';
@@ -75,7 +75,7 @@ export default function FileListEntryContextMenu({
   const { t } = useTranslation();
   const { currentLocation, currentDirectoryPath } = useCurrentLocationContext();
   const { openWithExtension, registry, userDefaults, enabledOverrides } =
-    useExtensionContext();
+    useExtensionActions();
   const { openNative, refreshTree } = useIOActionsContext();
   const newExcalidraw = useNewExcalidraw();
   const newDrawio = useNewDrawio();

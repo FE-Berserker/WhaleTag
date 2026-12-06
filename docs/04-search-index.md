@@ -25,7 +25,8 @@
 
 ```ts
 // IPC 入口(src/main/ipc/search-index.ts → index utilityProcess)与对应的 preload API
-index:build    → buildLocationIndex(rootPath)    // 全量重建:目录遍历(目录并发 8 / 条目并发 16)
+index:build        → buildLocationIndex(rootPath)    // 全量重建:目录遍历(目录并发 8 / 条目并发 16)
+index:refreshPaths → (仅 dir-watcher 内部调用)       // 定向重建:只重扫一批变更触碰到的路径(见 §10)
 fulltext:build → buildFulltextIndex(rootPath)    // 全文增量重建(遍历 + 抽取,每批 100 条)
 
 // 以下是 index-db.ts 的内部函数,不是 IPC(渲染层不可见)
@@ -116,6 +117,7 @@ loadExifProcessed(rootPath)                 // 查询(IPC `exif:load-processed`)
 > 本节只留"当前形态下仍会踩的坑";实现细节见 §1 / §2 / §3,逐轮证据见 [docs/19](./19-code-audit.md)。
 
 - **DB 连接生命周期**：`index:close` 关连接、`index:shutdown` 干净 close（WAL checkpoint）;`before-quit` 两段式先 `shutdownIndexWorker()`（1s 超时兜底）。
-- **变更 → 重建**：仅当 `index:status.exists` 为真才增量 `index:build`（1.5s 去抖、per-root in-flight、dirty 补跑、失败按 1.5s 起翻倍到 60s 退避）;fulltext 仅当 `fulltext:has` 为真;`.whale/**` 回声过滤;Linux 无 recursive 时 per-dir 监听（上限 4096）。退避期间持续到来的变更不会把定时器重置回 1.5s 去抖 —— 已排队的重试按原退避继续,反复抖动的目录不会把退避永久压平。
+- **变更 → 重建**：仅当 `index:status.exists` 为真才重建（1.5s 去抖、per-root in-flight、dirty 补跑、失败按 1.5s 起翻倍到 60s 退避）;fulltext 仅当 `fulltext:has` 为真;`.whale/**` 回声过滤;Linux 无 recursive 时 per-dir 监听（上限 4096）。退避期间持续到来的变更不会把定时器重置回 1.5s 去抖 —— 已排队的重试按原退避继续,反复抖动的目录不会把退避永久压平。
+- **小批量变更走定向重建**：watcher 把自上次成功重建以来 flush 出的相对路径攒进 `reindexPaths`,`planReindex` 判定这批 ≤ 1000 条、不含溢出标记 `''`、且上一次重建没有失败时,发 `index:refreshPaths { rootPath, paths }` 而不是 `index:build`。worker 端 `indexer.buildTouchReport` 只列这些路径:文件 → 单条行;目录 → 以它为根走一遍(`replaced`,连同目录自身一行);已不存在 → `removed`;`node_modules` / `.git` / `.whale` 下的路径跳过;打不开的路径进 `unreadable`。`index-db.ingestTouchedPaths` 在一个事务里删掉 `removed` / `replaced` 前缀下的旧行（`unreadable` 之下的行原样保留,与不完整 walk 同一规则）,再按签名跳过后批量 upsert,最后重数 `files_count`。任一条件不满足——溢出、超过上限、上一次重建失败——退回 `index:build` 全量,失败后的重试一定是全量。
 - **静默失效防线**：worker 请求看门狗（`WorkerRequestTimeout`，60s / 30s / 5s）、watcher 自愈退避、走查不完整只冻结不可读子树。
 - **并发与遍历边界**：`index:build` / `fulltext:build` 按 root 串行;符号链接文件跟随、目录不下降;500 条/批突发改「下一 tick 续 drain」+ 5s 强制 flush。

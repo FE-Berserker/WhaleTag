@@ -175,11 +175,9 @@ const whaleApi: WhaleApi = {
   clearTagLibraryDescription: (locationRoot: string, tag: string) =>
     ipcRenderer.invoke('tagLibrary:clearDescription', locationRoot, tag),
 
-  // Image thumbnails
-  generateThumbnail: (filePath: string) =>
-    ipcRenderer.invoke('thumbnail:generate', filePath),
-  loadThumbnail: (filePath: string) =>
-    ipcRenderer.invoke('thumbnail:load', filePath),
+  // File thumbnails
+  getThumbnail: (filePath: string) =>
+    ipcRenderer.invoke('thumbnail:get', filePath),
 
   // Folder thumbnails / backgrounds
   loadFolderThumbnail: (dirPath: string) =>

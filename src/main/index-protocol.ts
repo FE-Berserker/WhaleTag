@@ -22,6 +22,7 @@ import type { SearchQuery } from '../shared/search-query';
 export type IndexWorkerOp =
   // files index
   | 'index:build'
+  | 'index:refreshPaths'
   | 'index:query'
   | 'index:advanced'
   | 'index:readonly-advanced'
@@ -47,6 +48,8 @@ export type IndexWorkerOp =
  */
 export type IndexWorkerArg =
   | { op: 'index:build'; arg: { rootPath: string } }
+  /** Targeted rebuild: only the given root-relative paths are re-checked. */
+  | { op: 'index:refreshPaths'; arg: { rootPath: string; paths: string[] } }
   | { op: 'index:query'; arg: { rootPath: string; q: string; pathPrefix?: string } }
   | {
       op: 'index:advanced';
@@ -82,6 +85,7 @@ export type IndexWorkerArg =
 /** Per-op return type. Same discriminated-union shape as `IndexWorkerArg`. */
 export type IndexWorkerResult =
   | { op: 'index:build'; result: { count: number } }
+  | { op: 'index:refreshPaths'; result: { count: number } }
   | { op: 'index:query'; result: IndexEntry[] }
   | { op: 'index:advanced'; result: IndexEntry[] }
   | {

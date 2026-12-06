@@ -9,6 +9,7 @@ import ffmpegStatic from 'ffmpeg-static';
 import {
   generateThumbnail,
   loadThumbnail,
+  getThumbnail,
   removeThumbnail,
   moveThumbnail,
   copyThumbnail,
@@ -167,6 +168,59 @@ describe('image thumbnails (.whale/thumbs/<file>.jpg)', () => {
     } finally {
       await fsp.rm(dir, { recursive: true, force: true });
     }
+  });
+
+  describe('getThumbnail (the one-call load-or-generate)', () => {
+    it('generates a missing thumbnail and returns it as a data URL', async () => {
+      const dir = await tmpDir();
+      try {
+        const src = path.join(dir, 'a.png');
+        await makePng(src);
+        assert.equal(existsSync(thumbPathFor(src)), false, 'nothing cached yet');
+        const url = await getThumbnail(src);
+        assert.ok(url?.startsWith('data:image/jpeg;base64,'), 'one call yields the thumbnail');
+        assert.ok(existsSync(thumbPathFor(src)), 'the thumbnail was written');
+      } finally {
+        await fsp.rm(dir, { recursive: true, force: true });
+      }
+    });
+
+    it('answers from the cache without touching the source again', async () => {
+      const dir = await tmpDir();
+      try {
+        const src = path.join(dir, 'a.png');
+        await makePng(src);
+        const first = await getThumbnail(src);
+        assert.ok(first);
+        // Remove the source: a cached thumbnail must still be served, and no
+        // generation may be attempted (it would silently find nothing).
+        await fsp.rm(src);
+        assert.equal(await getThumbnail(src), first, 'the same data URL, from cache');
+      } finally {
+        await fsp.rm(dir, { recursive: true, force: true });
+      }
+    });
+
+    it('returns null for a file that yields no thumbnail', async () => {
+      const dir = await tmpDir();
+      try {
+        const src = path.join(dir, 'notes.txt');
+        await fsp.writeFile(src, 'hello', 'utf8');
+        assert.equal(await getThumbnail(src), null);
+        assert.ok(!existsSync(thumbPathFor(src)), 'no thumbnail written for a text file');
+      } finally {
+        await fsp.rm(dir, { recursive: true, force: true });
+      }
+    });
+
+    it('returns null for a source that is already gone', async () => {
+      const dir = await tmpDir();
+      try {
+        assert.equal(await getThumbnail(path.join(dir, 'absent.png')), null);
+      } finally {
+        await fsp.rm(dir, { recursive: true, force: true });
+      }
+    });
   });
 
   it('reuses an existing thumbnail when the source is unchanged (mtime)', async () => {

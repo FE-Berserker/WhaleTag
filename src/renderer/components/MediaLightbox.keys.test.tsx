@@ -49,8 +49,11 @@ before(async () => {
     'blob:test/image';
   (globalThis.URL as unknown as { revokeObjectURL: () => void }).revokeObjectURL =
     () => undefined;
+  // Images are fetched over `whale-file://` (not `fs:readFile`): stand in for
+  // the protocol with an in-memory response, the way the extension tests do.
+  (globalThis as { fetch: unknown }).fetch = async () =>
+    new Response(new Blob([new Uint8Array([0xff, 0xd8, 0xff])], { type: 'image/jpeg' }));
   (window as unknown as { whale: unknown }).whale = {
-    readFile: async () => new Uint8Array([0xff, 0xd8, 0xff]),
     onMediaChanged: () => () => undefined,
   };
 

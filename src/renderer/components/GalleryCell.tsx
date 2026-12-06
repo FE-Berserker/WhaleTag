@@ -17,6 +17,7 @@ import { DND_TYPE_TAG, type TagDragItem } from '../services/dnd';
 import { useTagDisplayLabels } from '../hooks/useTagDisplayLabels';
 import { usePeriodTagDialog } from './PeriodTagDialog';
 import ThumbIcon from './ThumbIcon';
+import { useIsFocused, type FocusIndexStore } from './focus-store';
 import { todayIsoLocal } from '../domain/calendar';
 
 const TILE_TAG_MAX = 2;
@@ -55,8 +56,10 @@ export interface GalleryCellData {
   readOnly?: boolean;
   /** When false, hide the tag/rating overlay chips for a clean thumbnail view. */
   showTags?: boolean;
-  /** Index of the tile currently focused via keyboard nav. */
-  focusIndex: number;
+  /** Index of the tile currently focused via keyboard nav, as a stable store
+   *  (see `focus-store.ts`): the tile subscribes for itself, so moving the
+   *  cursor re-renders two tiles instead of every mounted one. */
+  focusStore: FocusIndexStore;
   /** Move keyboard focus to `index`. */
   onFocus: (index: number) => void;
 }
@@ -85,7 +88,7 @@ export default function GalleryCell({
   onContextEntry,
   readOnly,
   showTags = true,
-  focusIndex,
+  focusStore,
   onFocus,
 }: CellComponentProps<GalleryCellData>) {
   const index = rowIndex * columnCount + columnIndex;
@@ -153,11 +156,13 @@ export default function GalleryCell({
     [targetPath, onDropTag, readOnly, entries, selected, entry, openPeriodDialog]
   );
 
+  // Before the early return below, like every hook in this component.
+  const isFocused = useIsFocused(focusStore, index);
+
   if (!entry) return <div style={style} />;
 
   const dropActive = isOver && canDrop;
   const isSelected = selected.has(entry.path);
-  const isFocused = index === focusIndex;
 
   const tags = tagsByName.get(entry.path) ?? [];
   const hasRating = tags.some((tag) => ratingOfTag(tag) !== null);

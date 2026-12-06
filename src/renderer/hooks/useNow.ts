@@ -67,6 +67,19 @@ export function useNow(): Date {
   return useSyncExternalStore(subscribe, getSnapshot);
 }
 
+const noSubscription = (): (() => void) => () => undefined;
+
+/**
+ * `useNow` behind a switch: subscribes to the minute tick only while
+ * `enabled` is true. A consumer whose freshness checks are conditional (the
+ * file list only classifies tag freshness under a `date:` / `smart:` fold
+ * filter) pays no per-minute re-render while they are off. The returned Date
+ * is still the latest snapshot — it simply does not change on its own.
+ */
+export function useNowWhen(enabled: boolean): Date {
+  return useSyncExternalStore(enabled ? subscribe : noSubscription, getSnapshot);
+}
+
 /**
  * Raw store access for ADVANCED consumers that gate the subscription behind a
  * condition (e.g. `useTagDisplayLabels` only subscribes when a shown tag is

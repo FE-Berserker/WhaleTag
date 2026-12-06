@@ -2,6 +2,7 @@ import type { TFunction } from 'i18next';
 import type { DirEntry } from '../../shared/ipc-types';
 import type { TagGroup } from '../domain/tag-library';
 import type { FileDragItem } from '../services/dnd';
+import type { FocusIndexStore } from './focus-store';
 
 /**
  * Build the drag payload at drag-start time, not at render time. FileList
@@ -190,12 +191,13 @@ export interface FileCellData {
    */
   listDateFormat: 'absolute' | 'relative';
   /**
-   * H.23 P1-1: index of the row currently focused via keyboard nav
-   * (↑↓ / Home / End / click). `null` when nothing focused. Each row
-   * compares its own `index` against this and renders an outline + auto-focuses
-   * its `ListItemButton` on match. The grid view currently ignores it.
+   * H.23 P1-1: the keyboard cursor (↑↓ / Home / End / click) as a stable
+   * store rather than a plain value. A row subscribes with `useFocusIndex`
+   * and renders its outline + auto-focuses its `ListItemButton` when its own
+   * `index` matches. Handing out the raw index here would change this bag on
+   * every key press and re-render every mounted row. The grid view ignores it.
    */
-  focusIndex: number | null;
+  focusStore: FocusIndexStore;
   /**
    * H.23 P1-4: in-place rename state. `inlineRenameEntry?.path` identifies
    * the row currently in inline edit mode (only one at a time). When the

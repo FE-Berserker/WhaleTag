@@ -1,3 +1,4 @@
+import path from 'path';
 import { ipcMain } from 'electron';
 import {
   readSidecarsDetailed,
@@ -12,6 +13,7 @@ import {
   clearTagLibraryDescription,
 } from '../tag-library';
 import {
+  assertLexicallyWithinAllowedRoot,
   assertNotLocationRoot,
   assertWritable,
   assertWithinAllowedRoot,
@@ -27,9 +29,20 @@ import type { RecoverCorruptSidecarRequest } from '../../shared/ipc-types';
  */
 
 /** Every path must sit inside a configured location — one stray path rejects
- *  the whole batch before any read happens. */
+ *  the whole batch before any read happens.
+ *
+ *  The realpath stage runs once per distinct directory, the lexical gate per
+ *  file. The batch read only derives `<dir>/.whale/` from each path and never
+ *  opens the file itself, so the directory is the real boundary; a recursive
+ *  scan of 10 000 entries used to pay 10 000 `realpath` calls (about 0.35 s
+ *  on the main thread) for what is usually a few dozen directories. */
 function assertEachWithinAllowedRoot(paths: string[]): void {
-  for (const target of paths) assertWithinAllowedRoot(target);
+  const dirs = new Set<string>();
+  for (const target of paths) {
+    assertLexicallyWithinAllowedRoot(target);
+    dirs.add(path.dirname(target));
+  }
+  for (const dir of dirs) assertWithinAllowedRoot(dir);
 }
 
 export function registerMetaHandlers(): void {

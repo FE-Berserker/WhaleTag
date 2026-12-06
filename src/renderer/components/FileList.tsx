@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useDispatch } from 'react-redux';
 import { useShallowEqualSelector } from '-/hooks/useShallowEqualSelector';
@@ -36,8 +36,7 @@ import {
 } from '-/hooks/DirectoryContentContextProvider';
 import { useIOActionsContext } from '-/hooks/IOActionsContextProvider';
 import { useTagMetaContext } from '-/hooks/TagMetaContextProvider';
-import { useExtensionContext } from '-/hooks/ExtensionContextProvider';
-import { useFileSelectionContext } from '-/hooks/FileSelectionContextProvider';
+import { useExtensionActions } from '-/hooks/ExtensionContextProvider';
 import { selectExtension } from '-/services/extension-dispatch';
 import { GRID_CELL_FOOTER, GRID_CELL_GAP } from '-/components/GridCell';
 import PropertiesTray from '-/components/PropertiesTray';
@@ -80,7 +79,7 @@ import {
   withSinglePeriodTag,
 } from '../../shared/smart-tags';
 import { useListCommands } from '-/hooks/useListCommands';
-import { useNow } from '-/hooks/useNow';
+import { useNowWhen } from '-/hooks/useNow';
 import { useListColumnLabels } from '-/hooks/useListColumnLabels';
 import { useFolderBackground } from '-/hooks/useFolderBackground';
 
@@ -118,7 +117,7 @@ const ENTRY_SIZE_STEP = 32;
  * - Multi-select via checkbox for batch tagging.
  * - Single-row tag editor writes sidecar (`.whale/<file>.json`).
  */
-export default function FileList() {
+function FileList() {
   const { t } = useTranslation();
   const dispatch = useDispatch();
   const { navigateTo, goBack, canGoBack, currentLocation, currentDirectoryPath } =
@@ -162,7 +161,12 @@ export default function FileList() {
   // Phase 3 / §3: freshness classification for the `date:` / `smart:*` fold
   // filters. Refreshes once a minute via the shared useNow hook — but only
   // reaches the `visible` memo when such a filter is active (see `nowTick`).
-  const now = useNow();
+  // The minute tick only matters while a fold filter classifies tag freshness
+  // (`nowTick` below). Otherwise the list does not subscribe at all, so a
+  // quiet list no longer re-renders — and re-bundles every row's cell data —
+  // once a minute (docs/01 §12).
+  const freshnessFilter = activeTag === 'date:' || (activeTag?.startsWith('smart:') ?? false);
+  const liveNow = useNowWhen(freshnessFilter);
   const tagColors = useShallowEqualSelector(
     (s: RootState) => s.settings?.tagColors ?? {}
   );
@@ -454,10 +458,9 @@ export default function FileList() {
 
   // Only the `date:` / `smart:*` fold filters classify tag freshness against
   // wall-clock — gate the memo's `now` dependency on them so the per-minute
-  // `useNow` tick doesn't recompute (and re-render all visible rows) for
-  // plain tag / `geo:` / `period:` filters (docs/01 §12).
-  const freshnessFilter = activeTag === 'date:' || (activeTag?.startsWith('smart:') ?? false);
-  const nowTick = freshnessFilter ? now : FROZEN_NOW;
+  // tick doesn't recompute (and re-render all visible rows) for plain tag /
+  // `geo:` / `period:` filters (docs/01 §12).
+  const nowTick = freshnessFilter ? liveNow : FROZEN_NOW;
 
   const visible = useMemo(
     () => filterEntriesByTag(entries, tagsByName, activeTag, nowTick),
@@ -483,6 +486,7 @@ export default function FileList() {
     selectRow,
     focusIndex,
     setFocusIndex,
+    focusStore,
   } = useFileListSelection({ visible, currentDirectoryPath, ensureTrayVisible });
 
   // Keep both playlist identities stable across unrelated FileList renders.
@@ -493,14 +497,6 @@ export default function FileList() {
     () => (lightboxEntry ? [lightboxEntry] : []),
     [lightboxEntry]
   );
-
-  // Mirror the selection into FileSelectionContext so sibling surfaces
-  // can read the current selection without reaching into FileList's internals.
-  const { setSelectedEntries: setSelectedEntriesCtx } =
-    useFileSelectionContext();
-  useEffect(() => {
-    setSelectedEntriesCtx(selectedEntries);
-  }, [selectedEntries, setSelectedEntriesCtx]);
 
   // P0-4: lookup table for `cellData.resolveEntry` — drop targets use it to
   // turn dragged paths into full DirEntry objects without scanning `visible`
@@ -545,8 +541,10 @@ export default function FileList() {
     [entryIndex, selectRow]
   );
 
+  // Actions and registry only: a tab switch must not re-render the file list
+  // (it stays mounted, hidden, while an extension view is open).
   const { openWithExtension, registry, userDefaults, enabledOverrides } =
-    useExtensionContext();
+    useExtensionActions();
   const newExcalidraw = useNewExcalidraw();
   const newDrawio = useNewDrawio();
 
@@ -718,7 +716,6 @@ export default function FileList() {
     save,
     saveMany,
     showNotice,
-    now,
   });
   const {
     handleMoveToColumn,
@@ -850,7 +847,7 @@ export default function FileList() {
       hiddenColumns,
       listZebra,
       listDateFormat,
-      focusIndex,
+      focusStore,
     },
     inlineRename: {
       inlineRenameEntry,
@@ -1196,3 +1193,11 @@ export default function FileList() {
     </Box>
   );
 }
+
+/**
+ * `FileList` takes no props, so `memo` means exactly one thing: a re-render
+ * of its parent — MainLayout re-renders on every switch of the extension
+ * panel's tabs, while the list stays mounted (hidden) — no longer re-renders
+ * the list. Its context and store subscriptions still update it as before.
+ */
+export default memo(FileList);

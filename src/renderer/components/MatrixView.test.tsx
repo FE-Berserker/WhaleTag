@@ -29,6 +29,7 @@ import i18next from 'i18next';
 
 import MatrixView from './MatrixView';
 import type { FileCellData } from './file-cell';
+import { NO_FOCUS } from './focus-store';
 import { CurrentLocationContext } from '../hooks/CurrentLocationContextProvider';
 import { DirectoryContentContext, DirectoryUIContext } from '../hooks/DirectoryContentContextProvider';
 import { DirectoryTreeRefreshContextProvider } from '../hooks/DirectoryTreeRefreshContextProvider';
@@ -94,7 +95,7 @@ function makeData(
     t: makeT(),
     thumbCache: new Map(),
     isSelected: () => false,
-    focusIndex: null,
+    focusStore: NO_FOCUS,
     columnWidths: { name: 240, size: 64, modified: 96 },
     hiddenColumns: [],
     listZebra: false,

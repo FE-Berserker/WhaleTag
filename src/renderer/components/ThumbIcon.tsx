@@ -6,6 +6,7 @@ import type { DirEntry } from '../../shared/ipc-types';
 import { isThumbnailable } from '../../shared/whale-meta';
 import { ipcApi } from '-/services/ipc-api';
 import { enqueueThumbLoad, cancelThumbLoad } from '-/services/thumb-load-queue';
+import { observeThumbVisibility } from '-/services/thumb-visibility';
 import FileTypeIcon from './FileTypeIcon';
 
 /**
@@ -106,17 +107,14 @@ function ThumbIconBase({
 
     const doLoad = async (): Promise<void> => {
       if (!observed) return;
-      let url: string | null = null;
+      let url: string | null;
       try {
         if (entry.isDirectory) {
           url = await ipcApi.loadFolderThumbnail(entry.path);
         } else {
-          url = await ipcApi.loadThumbnail(entry.path);
-          if (!url) {
-            // Not generated yet — generate (mtime-shortcircuited in main), re-read.
-            await ipcApi.generateThumbnail(entry.path);
-            url = await ipcApi.loadThumbnail(entry.path);
-          }
+          // Cached data URL, else generate (mtime-shortcircuited in main) and
+          // load — resolved in main, so one IPC instead of three per cell.
+          url = await ipcApi.getThumbnail(entry.path);
         }
         if (!observed) return; // scrolled away / unmounted mid-load
         if (url) {
@@ -142,8 +140,9 @@ function ThumbIconBase({
       }
     };
 
-    // IntersectionObserver — only run `doLoad` when the cell scrolls into view
-    // (with a 200px lookahead so the visible viewport fills without a flash).
+    // Visibility — only run `doLoad` when the cell scrolls into view (with a
+    // 200px lookahead so the visible viewport fills without a flash). All
+    // cells share one IntersectionObserver (thumb-visibility.ts).
     // `observed` is a state-machine flag: true while the cell is (or just
     // re-entered) the viewport, false after it leaves. doLoad's two guards
     // ignore late results from in-flight loads whose cell has since been
@@ -154,26 +153,20 @@ function ThumbIconBase({
     // re-entry hits the first `if (!observed) return;` guard and never
     // issues IPC. The visible symptom is a row of gray Skeleton tiles that
     // never fill in as the user scrolls back over them.
-    const io = new IntersectionObserver(
-      (entries) => {
-        for (const e of entries) {
-          if (e.isIntersecting) {
-            observed = true;
-            enqueueThumbLoad(cacheKey, doLoad);
-          } else {
-            cancelThumbLoad(cacheKey);
-            observed = false;
-          }
-        }
-      },
-      { rootMargin: '200px' }
-    );
-    io.observe(el);
+    const detach = observeThumbVisibility(el, (visible) => {
+      if (visible) {
+        observed = true;
+        enqueueThumbLoad(cacheKey, doLoad);
+      } else {
+        cancelThumbLoad(cacheKey);
+        observed = false;
+      }
+    });
 
     return () => {
       observed = false;
       cancelThumbLoad(cacheKey);
-      io.disconnect();
+      detach();
     };
     // Re-run when the file identity or thumbnailability changes. The latter
     // matters because Office thumbnails are opt-in: enabling the setting must

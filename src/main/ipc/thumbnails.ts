@@ -1,7 +1,6 @@
 import { ipcMain } from 'electron';
 import {
-  generateThumbnail,
-  loadThumbnail,
+  getThumbnail,
   loadFolderThumbnail,
   loadFolderBackground,
   setFolderThumbnail,
@@ -26,14 +25,11 @@ function assertPickedSource(sourcePath: string): void {
 
 export function registerThumbnailHandlers(): void {
   // ---- Image thumbnails (`.whale/thumbs/<file>.jpg`) ----
-  ipcMain.handle('thumbnail:generate', (_event, filePath: string) => {
-    assertWithinAllowedRoot(filePath); // writes under .whale/thumbs/
-    return generateThumbnail(filePath);
-  });
-
-  ipcMain.handle('thumbnail:load', (_event, filePath: string) => {
-    assertWithinAllowedRoot(filePath); // reads <dir>/.whale/thumbs/
-    return loadThumbnail(filePath);
+  // One channel for "cached, else generate, then load": the renderer used to
+  // issue three IPCs per uncached cell and every one re-ran the guard.
+  ipcMain.handle('thumbnail:get', (_event, filePath: string) => {
+    assertWithinAllowedRoot(filePath); // reads <dir>/.whale/thumbs/, may write one
+    return getThumbnail(filePath);
   });
 
   // ---- Folder thumbnails / backgrounds (`.whale/wst.jpg` / `.whale/wsb.jpg`) ----

@@ -86,9 +86,6 @@ before(async () => {
       },
     }),
   });
-  inject('-/hooks/FileSelectionContextProvider', {
-    FileSelectionProvider: PassChildren,
-  });
   inject('-/components/PeriodTagDialog', {
     PeriodTagDialogProvider: PassChildren,
   });

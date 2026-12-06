@@ -108,21 +108,33 @@ export function buildTree(
   // to `value`; if we filtered first then aggregated, every dir's
   // value would be 0 and the chart would be empty. See plan §H.20 F
   // for the rationale — user feedback 2026-06-30.)
+  // Child lookup by name, one map per node. A `find` over `children` made
+  // pass 1 quadratic in the width of a directory (10k siblings in one folder
+  // → ~50 million comparisons); the map keeps it linear. Insertion order in
+  // `children` is unchanged, so the chart draws the same tree as before.
+  const childIndex = new Map<FolderVizNode, Map<string, FolderVizNode>>();
+  const namedChild = (node: FolderVizNode, name: string): FolderVizNode | undefined =>
+    childIndex.get(node)?.get(name);
+  const adoptChild = (node: FolderVizNode, child: FolderVizNode): void => {
+    if (!node.children) node.children = [];
+    node.children.push(child);
+    let byName = childIndex.get(node);
+    if (!byName) {
+      byName = new Map();
+      childIndex.set(node, byName);
+    }
+    byName.set(child.name, child);
+  };
+
   for (const entry of entries) {
     const segments = relativeSegments(rootPath, entry.path);
     if (segments.length === 0) continue; // skip root itself or out-of-tree
     if (segments.length > maxDepth) continue;
 
-    let current: FolderVizNode | null = root;
+    let current: FolderVizNode = root;
     for (let i = 0; i < segments.length - 1; i++) {
-      if (!current) break;
       const seg = segments[i];
-      if (!current.children) current.children = [];
-      // Explicit annotation breaks the `child` → `current` → `child`
-      // inference cycle (TS7022 under strict).
-      let child: FolderVizNode | undefined = current.children.find(
-        (c) => c.name === seg
-      );
+      let child = namedChild(current, seg);
       if (!child) {
         child = {
           name: seg,
@@ -132,15 +144,13 @@ export function buildTree(
           value: 0,
           fileCount: 0,
         };
-        current.children.push(child);
+        adoptChild(current, child);
       }
       current = child;
     }
-    if (!current) continue;
 
     const lastSeg = segments[segments.length - 1];
-    if (!current.children) current.children = [];
-    const existing = current.children.find((c) => c.name === lastSeg);
+    const existing = namedChild(current, lastSeg);
     if (existing) {
       // A placeholder directory now gets real data, or a duplicate entry.
       existing.path = entry.path;
@@ -148,7 +158,7 @@ export function buildTree(
       existing.size = entry.size;
       existing.value = entry.size;
     } else {
-      current.children.push({
+      adoptChild(current, {
         name: lastSeg,
         path: entry.path,
         isDirectory: entry.isDirectory,

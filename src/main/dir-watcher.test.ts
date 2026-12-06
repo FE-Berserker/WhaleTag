@@ -20,9 +20,15 @@ import {
   _reconnectPendingForTest,
   _setReconnectBaseDelayForTest,
   _setRetryBaseDelayForTest,
+  planReindex,
   type DirChangedEvent,
 } from './dir-watcher';
 import * as indexWorkerHost from './index-worker-host';
+
+/** Either rebuild op: a small burst is targeted (`index:refreshPaths`), the
+ *  blanket marker / a large burst / a retry walks (`index:build`). */
+const isRebuild = (op: string): boolean =>
+  op === 'index:build' || op === 'index:refreshPaths';
 
 /**
  * dir-watcher tests (docs/04 §10). The pure path predicates are unit-tested;
@@ -87,14 +93,35 @@ describe('isFulltextRootTouched', () => {
   });
 });
 
+describe('planReindex', () => {
+  it('targets a small, explicit burst', () => {
+    assert.deepEqual(planReindex(['a.txt'], false), { kind: 'targeted', paths: ['a.txt'] });
+    assert.deepEqual(planReindex(new Set(['a.txt', 'b/c.txt']), false), {
+      kind: 'targeted',
+      paths: ['a.txt', 'b/c.txt'],
+    });
+  });
+
+  it("walks for the blanket marker '', an empty set, an oversized burst, or after a failure", () => {
+    assert.deepEqual(planReindex(['a.txt', ''], false), { kind: 'full' });
+    assert.deepEqual(planReindex([], false), { kind: 'full' });
+    assert.deepEqual(planReindex(['a.txt'], true), { kind: 'full' });
+    const many = Array.from({ length: 1_001 }, (_, i) => `f${i}.txt`);
+    assert.deepEqual(planReindex(many, false), { kind: 'full' });
+    assert.deepEqual(planReindex(many.slice(0, 1_000), false).kind, 'targeted');
+  });
+});
+
 describe('dir-watcher (real fs.watch on temp dir)', () => {
   let root = '';
   let events: DirChangedEvent[];
   let requestCalls: string[];
+  /** Path batches handed to `index:refreshPaths`. */
+  let refreshPathBatches: string[][];
   let origRequest: typeof indexWorkerHost.request;
   let fulltextHas: boolean;
   let requestOverride:
-    | ((op: string, arg?: { rootPath?: string }) => Promise<unknown> | unknown)
+    | ((op: string, arg?: { rootPath?: string; paths?: string[] }) => Promise<unknown> | unknown)
     | null;
 
   before(async () => {
@@ -102,6 +129,7 @@ describe('dir-watcher (real fs.watch on temp dir)', () => {
     await fsp.mkdir(path.join(root, '.whale'), { recursive: true });
     events = [];
     requestCalls = [];
+    refreshPathBatches = [];
     fulltextHas = true;
     requestOverride = null;
     setDirChangedBroadcast((ev) => events.push(ev));
@@ -111,9 +139,10 @@ describe('dir-watcher (real fs.watch on temp dir)', () => {
     origRequest = indexWorkerHost.request;
     (indexWorkerHost as { request: unknown }).request = async (
       op: string,
-      arg?: { rootPath?: string }
+      arg?: { rootPath?: string; paths?: string[] }
     ) => {
       requestCalls.push(`${op} ${arg?.rootPath ?? ''}`.trim());
+      if (op === 'index:refreshPaths') refreshPathBatches.push(arg?.paths ?? []);
       if (requestOverride) return requestOverride(op, arg);
       if (op === 'index:status') return { count: 5, ready: true, exists: true };
       if (op === 'fulltext:has') return fulltextHas;
@@ -153,10 +182,18 @@ describe('dir-watcher (real fs.watch on temp dir)', () => {
     );
     assert.ok(events.every((e) => e.rootPath === root));
 
-    // Index existed (stubbed ready) → status probe + incremental rebuild.
-    await sleep(2200);
-    assert.ok(requestCalls.some((c) => c.startsWith('index:status')));
-    assert.ok(requestCalls.some((c) => c.startsWith('index:build')));
+    // Index existed (stubbed ready) → status probe + a targeted rebuild that
+    // re-checks the one changed path. A full walk is not needed for it.
+    await waitFor(
+      () => requestCalls.some((c) => c.startsWith('index:refreshPaths')),
+      'the targeted rebuild',
+      8000
+    );
+    assert.ok(!requestCalls.some((c) => c.startsWith('index:build')), `a one-file change must not walk the root: ${requestCalls.join(', ')}`);
+    assert.ok(
+      refreshPathBatches.some((paths) => paths.some((p) => p.endsWith('hello.txt'))),
+      `hello.txt among the re-checked paths: ${JSON.stringify(refreshPathBatches)}`
+    );
   });
 
   it('keeps rebuilding a root whose index exists but holds no rows', async () => {
@@ -170,14 +207,11 @@ describe('dir-watcher (real fs.watch on temp dir)', () => {
       requestCalls.length = 0;
       await fsp.writeFile(path.join(root, 'revived.txt'), 'x');
       const deadline = Date.now() + 10_000;
-      while (
-        !requestCalls.some((c) => c.startsWith('index:build')) &&
-        Date.now() < deadline
-      ) {
+      while (!requestCalls.some((c) => isRebuild(c.split(' ')[0])) && Date.now() < deadline) {
         await sleep(250);
       }
       assert.ok(
-        requestCalls.some((c) => c.startsWith('index:build')),
+        requestCalls.some((c) => isRebuild(c.split(' ')[0])),
         `expected a rebuild for an emptied index, calls=${JSON.stringify(requestCalls)}`
       );
     } finally {
@@ -192,15 +226,15 @@ describe('dir-watcher (real fs.watch on temp dir)', () => {
   });
 
   it('retries a failed index rebuild on a quiet root (dirty flag + backoff)', async () => {
-    let builds = 0;
+    const attempts: string[] = [];
     requestOverride = async (op: string) => {
       if (op === 'index:status') return { count: 5, ready: true, exists: true };
-      if (op === 'index:build') {
-        builds += 1;
+      if (isRebuild(op)) {
+        attempts.push(op);
         // Fail the first attempt only: nothing else will touch the root, so a
         // second build proves the watcher re-armed itself instead of waiting
         // for an unrelated filesystem event.
-        if (builds === 1) throw new Error('index worker unavailable');
+        if (attempts.length === 1) throw new Error('index worker unavailable');
         return undefined;
       }
       return undefined;
@@ -208,11 +242,16 @@ describe('dir-watcher (real fs.watch on temp dir)', () => {
     try {
       await fsp.writeFile(path.join(root, 'retry.txt'), 'x');
       const deadline = Date.now() + 12_000;
-      while (builds < 2 && Date.now() < deadline) await sleep(250);
+      while (attempts.length < 2 && Date.now() < deadline) await sleep(250);
       assert.ok(
-        builds >= 2,
-        `expected a retry after the failed build (builds=${builds})`
+        attempts.length >= 2,
+        `expected a retry after the failed build (attempts=${attempts.join(', ')})`
       );
+      // The burst named one file, so the first attempt was targeted. The
+      // retry walks: whatever was flushed while the failing attempt was
+      // backing off may not be in that path set any more.
+      assert.equal(attempts[0], 'index:refreshPaths');
+      assert.equal(attempts[1], 'index:build');
     } finally {
       requestOverride = null;
       await fsp.rm(path.join(root, 'retry.txt'), { force: true });
@@ -224,7 +263,7 @@ describe('dir-watcher (real fs.watch on temp dir)', () => {
     let builds = 0;
     requestOverride = async (op: string) => {
       if (op === 'index:status') return { count: 5, ready: true, exists: true };
-      if (op === 'index:build') {
+      if (isRebuild(op)) {
         builds += 1;
         throw new Error('index worker unavailable');
       }
@@ -310,7 +349,7 @@ describe('dir-watcher (real fs.watch on temp dir)', () => {
     let buildCount = 0;
     requestOverride = async (op: string) => {
       if (op === 'index:status') return { count: 5, ready: true, exists: true };
-      if (op === 'index:build') {
+      if (isRebuild(op)) {
         buildCount += 1;
         if (buildCount === 1) await firstBuild.promise;
       }
@@ -393,7 +432,7 @@ describe('dir-watcher (real fs.watch on temp dir)', () => {
     let buildCount = 0;
     requestOverride = async (op: string) => {
       if (op === 'index:status') return { count: 5, ready: true, exists: true };
-      if (op === 'index:build') {
+      if (isRebuild(op)) {
         buildCount += 1;
         if (buildCount === 1) await firstBuild.promise;
       }
@@ -532,7 +571,7 @@ describe('dir-watcher self-heal', () => {
     origRequest = indexWorkerHost.request;
     (indexWorkerHost as { request: unknown }).request = async (op: string) => {
       if (op === 'index:status') return { count: 1, ready: true, exists: true };
-      if (op === 'index:build') {
+      if (isRebuild(op)) {
         buildCount += 1;
         if (buildGate && buildCount === 1) {
           await buildGate.promise;
