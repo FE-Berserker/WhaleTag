@@ -12,21 +12,23 @@ Whale：本地优先、离线、隐私安全的 Electron 文件管理与打标�
 | 命令 | 作用 | 备注 |
 |---|---|---|
 | `npm run dev` | 开发模式（webpack watch + electronmon） | 环境残留 `ELECTRON_RUN_AS_NODE` 会让 Electron 退化成 Node，见 plan.md §C.1 |
-| `npm run lint` | ESLint 全量（js/jsx/ts/tsx） | |
-| `npm run type-check` | `tsc --noEmit` | **注意脚本名是 `type-check` 不是 `typecheck`** |
-| `npm test` | 全量测试（默认并行，约 1 分钟） | `pretest` 自动先跑 type-check；`WHALE_TEST_CONCURRENCY=1` 强制串行；测试失败先看是类型错还是断言错 |
+| `npm run lint` | ESLint 全量（flat config `eslint.config.js`，ESLint 9） | 非测试源码开了 type-aware 规则（`no-floating-promises` / `no-misused-promises` / `unbound-method`）：即发即弃的 Promise 要 `void` 并补 `.catch`，脱离接收者传递的方法要改成函数属性 |
+| `npm run type-check` | `tsc -p tsconfig.node.json && tsc -p tsconfig.web.json` | **注意脚本名是 `type-check` 不是 `typecheck`**；根 `tsconfig.json` 只服务 ts-node / ts-loader / IDE，**不在** `npm run type-check` 里 |
+| `npm test` | 全量测试（默认并行，约 1 分钟） | `pretest` 自动先跑 type-check；`WHALE_TEST_CONCURRENCY=1` 或 `npm run test:serial` 强制串行；测试失败先看是类型错还是断言错 |
+| `npm run check` | `lint` + 全量 `test`（提交前一条命令） | CI 的 Windows 门禁跑的就是这两步 + `build` |
+| `npm run audit` | 只看运行时依赖的 `npm audit --omit=dev` | CI 的 `runtime-audit` 作业只报告、不拦截 |
 | `npx electron-rebuild -f -o better-sqlite3` | 把原生模块重编译到当前 Electron 的 ABI | `npm ci` 之后必跑一次（见"已知坑"第 7 条） |
-| `npm run build` | 产出 main + extensions + renderer | |
+| `npm run build` | 产出 main + extensions + renderer + mobile | |
 | `npm run package:win` | Windows 打包（electron-builder） | 打包排坑见 docs/14 |
 
-任何代码改动在宣布完成前必须通过 `lint` / `type-check` / `test` 三件套（由 test-runner / lint-guard 执行）；GitHub Actions 的 `ci.yml` 在 PR/main push 跑同样的 Windows 门禁，`packaged-smoke.yml` 提供手动 fresh 打包与四条冒烟（主进程/worker、真实 GUI、Draw.io、Excalidraw/Mermaid）。
+任何代码改动在宣布完成前必须通过 `lint` / `type-check` / `test` 三件套（由 test-runner / lint-guard 执行）；GitHub Actions 的 `ci.yml` 在 PR/main push 跑同样的 Windows 门禁（外加完整 `build` 与一个只报告的运行时依赖审计作业），`packaged-smoke.yml` 提供手动 fresh 打包与四条冒烟（主进程/worker、真实 GUI、Draw.io、Excalidraw/Mermaid）。
 
 ## 测试约定
 
 - 框架：Node 内建 `node:test`（`import { describe, it } from 'node:test'`），断言用 `node:assert/strict`，经 Electron `--test` 执行。
 - **共置**：测试文件 `foo.test.ts` 放在被测文件旁边，不集中建 tests/ 目录。
 - **自动发现 + 并行**：`scripts/run-tests.cjs` 扫描 `src/` 与 `scripts/` 下所有 `*.test.ts(x)`，新增测试文件**无需登记清单**（旧的手工清单曾漏 8 个文件，勿走回头路）。runner 默认 `--test-concurrency = min(6, ceil(cpu/2))`，4 分钟无输出即树杀并自动改串行重跑（30 分钟硬上限）；测试之间不要共享进程级状态（端口用 `listen(0)`，临时目录用 `mkdtemp`）。
-- 现状约 210 个测试文件（2026-11 为 214 个），覆盖 main/renderer/shared/extensions/mobile/scripts 六层；具体 suites / tests 数以 `npm test` 输出为准。
+- 现状 227 个测试文件（2026-12），覆盖 main/renderer/shared/extensions/mobile/scripts 六层；具体 suites / tests 数以 `npm test` 输出为准。
 - **renderer 测试**：jsdom 在 `before` 里用 `globalJsdom()` 创建的测试文件，必须在其后**动态** `await import('@testing-library/react')`（静态 import 会让 react-dom 在 DOM 出现前加载，按键事件走 IE8 兼容分支并报 `attachEvent is not a function`）。
 
 ## 目录职责

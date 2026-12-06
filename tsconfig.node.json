@@ -1,0 +1,28 @@
+{
+  // Node side of the code base: the Electron main process, the shared
+  // contract layer (also compiled by tsconfig.web.json), the test / build
+  // scripts and the webpack configs. `npm run type-check` runs this file and
+  // tsconfig.web.json in turn; the root tsconfig.json stays the single source
+  // of compiler options for ts-node (tests) and ts-loader (bundles), which
+  // only ever transpile.
+  //
+  // Only the ECMAScript library is loaded here, so a DOM global that slipped
+  // into main-process code fails this check instead of compiling into a
+  // runtime TypeError. Everything Node exposes as a global (fetch, Response,
+  // Blob, URL, AbortController …) comes from @types/node.
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "module": "CommonJS",
+    "moduleResolution": "node",
+    "lib": ["es2022"],
+    "types": ["node"],
+    "noEmit": true
+  },
+  "include": [
+    "src/main/**/*.ts",
+    "src/shared/**/*.ts",
+    "scripts/**/*.ts",
+    ".erb/configs/**/*.ts"
+  ],
+  "exclude": ["node_modules", "release/build", "release/app/dist"]
+}

@@ -540,11 +540,11 @@ export function layoutGraph(
   //    `physics:true, collide:true` puts f1 and f7 at x=30 — the left
   //    margin — overlapping in y). `physics` is kept as an option so
   //    future callers can experiment, but it's off by default.
-  // `false &&` keeps the FR pass compiled-in but unreachable (H.19 disabled
-  // it because it pushed files to the canvas edge); the eslint disable is for
-  // this deliberate constant condition.
-  // eslint-disable-next-line no-constant-condition
-  if (false && physics) {
+  // The FR pass is off: H.19 disabled
+  // it because it pushed files to the canvas edge) but stays compiled-in;
+  // `physics` (the caller's option) only matters once it is turned back on.
+  const forcePassEnabled: boolean = false;
+  if (physics && forcePassEnabled) {
     runForcePass(pos, graph, canvas.span * 0.04, canvas.span);
   }
 

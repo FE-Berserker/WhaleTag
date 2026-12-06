@@ -24,7 +24,7 @@
 | [src/renderer/components/McpSection.tsx](../src/renderer/components/McpSection.tsx) | 设置 → MCP 服务器面板(开关 / 只读开关 / endpoint / token 显隐与再生成) |
 | [src/renderer/components/McpApprovalDialog.tsx](../src/renderer/components/McpApprovalDialog.tsx) | 审批弹窗(MainLayout 挂载,一次一条,重载后通过 `mcp:pendingApprovals` 拉回**当前队首**):明细列**完整路径**(可滚动,超 20 条显式标注未展示数),Deny 为默认焦点——快速 Enter 永不等于放行 |
 
-依赖:`@modelcontextprotocol/sdk`(纯 JS,打进 main bundle)+ peer `zod` / `@cfworker/json-schema`。
+依赖:`@modelcontextprotocol/sdk`(纯 JS,打进 main bundle)与其 peer `zod`(项目代码直接使用)。`@cfworker/json-schema` 只是 SDK 的普通依赖,项目代码不引用,也无需在 `package.json` 里声明。
 
 ## 3. 工具面(20 个)
 

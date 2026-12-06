@@ -367,7 +367,7 @@ export default function SearchBar() {
             if (isImeComposing(e)) return;
             if (e.key === 'Enter') {
               e.preventDefault();
-              runSearch();
+              void runSearch();
             } else if (e.key === 'Escape') {
               clear();
             }

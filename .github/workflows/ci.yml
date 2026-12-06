@@ -8,6 +8,12 @@ on:
 permissions:
   contents: read
 
+# One run per branch / pull request: a new push cancels the run that is still
+# working through the previous commit of the same ref.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
 jobs:
   lint-type-check-test:
     runs-on: windows-latest
@@ -32,3 +38,24 @@ jobs:
       # never loads the renderer or extension builds, so a broken webpack
       # config would otherwise surface only in the manual packaged smoke.
       - run: npm run build
+
+  # Security advisories in what ships to users (`dependencies` only; dev-only
+  # findings stay a local concern). It is a signal, not a gate: the result is
+  # visible on every run, but an advisory published for an unchanged
+  # dependency must not fail the build. Make it a gate by removing
+  # `continue-on-error` once the remaining findings are worked off
+  # (docs/19-code-audit.md keeps the list).
+  runtime-audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      # Audit only needs the dependency tree, not built artifacts: skip the
+      # Electron download and the native addon builds.
+      - run: npm ci --ignore-scripts
+      - run: npm run audit

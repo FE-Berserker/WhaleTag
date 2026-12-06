@@ -451,7 +451,9 @@ export default function MapiqueView({
     processedRef.current = new Set();
     if (!rootPath) return;
     let cancelled = false;
-    (async () => {
+    // Fire-and-forget: the IIFE handles its own errors, the effect only
+    // flips `cancelled`.
+    void (async () => {
       try {
         const records = await ipcApi.loadExifProcessed(rootPath);
         if (cancelled) return;

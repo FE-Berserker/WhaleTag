@@ -156,7 +156,8 @@ async function main() {
     } catch (error) {
       const bodyText = await page.locator('body').innerText();
       throw new Error(
-        `${error instanceof Error ? error.message : error}\nRenderer text:\n${bodyText.slice(0, 4000)}`
+        `${error instanceof Error ? error.message : error}\nRenderer text:\n${bodyText.slice(0, 4000)}`,
+        { cause: error }
       );
     }
     assert.equal(await row.count(), 1, 'Expected exactly one fixture file row');

@@ -148,11 +148,13 @@ export interface BootGuardOptions {
 }
 
 export interface BootGuard {
-  /** Called once the React tree has mounted; cancels the watchdog. */
-  markReady(): void;
+  /** Called once the React tree has mounted; cancels the watchdog. Function
+   *  properties rather than methods: they are passed as callbacks on their
+   *  own (`<BootReady onReady={boot.markReady} />`) and use no `this`. */
+  markReady: () => void;
   /** Remove listeners and the watchdog (tests / hot reload). */
-  dispose(): void;
-  isReady(): boolean;
+  dispose: () => void;
+  isReady: () => boolean;
 }
 
 /**

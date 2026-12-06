@@ -1,4 +1,5 @@
 import path from 'path';
+import type { Configuration } from 'webpack';
 import TsconfigPathsPlugin from 'tsconfig-paths-webpack-plugin';
 import { ROOT_PATH } from './webpack.paths';
 
@@ -20,8 +21,13 @@ export interface BaseOptions {
  * Shared resolution + TS transpilation rules. Pass `{ esnext: true }` for the
  * renderer (enables code-splitting); omit it for the main process + extensions.
  * Path alias `-` is resolved from tsconfig.json (`-/*` -> src/renderer/*).
+ *
+ * The return type is spelled out as `Configuration` on purpose: without it
+ * `webpack-merge` infers the second argument of `merge(createBase(), {...})`
+ * from this literal's exact shape and rejects every standard option the base
+ * happens not to set (`mode`, `resolve.fallback`, `devServer`, …).
  */
-export function createBase(opts: BaseOptions = {}) {
+export function createBase(opts: BaseOptions = {}): Configuration {
   return {
     resolve: {
       extensions: ['.js', '.jsx', '.json', '.ts', '.tsx'],

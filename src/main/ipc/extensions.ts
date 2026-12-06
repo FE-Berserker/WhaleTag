@@ -132,7 +132,8 @@ export async function loadExtensionRegistry(
     throw new Error(
       `Failed to read extension registry at ${registryPath}: ${
         e instanceof Error ? e.message : String(e)
-      }`
+      }`,
+      { cause: e }
     );
   }
   try {
@@ -141,7 +142,8 @@ export async function loadExtensionRegistry(
     throw new Error(
       `Malformed extension registry at ${registryPath}: ${
         e instanceof Error ? e.message : String(e)
-      }`
+      }`,
+      { cause: e }
     );
   }
 }

@@ -26,8 +26,5 @@ export const MOBILE_SRC = path.resolve(SRC_PATH, 'mobile');
 export const EXTENSIONS_SRC = path.resolve(SRC_PATH, 'extensions');
 export const EXTENSIONS_DIST = path.resolve(DIST_PATH, 'extensions');
 
-/** Dev-only DLL build cache (reserved for future HMR optimization). */
-export const DLL_PATH = path.resolve(root, '.erb', 'dll');
-
 /** Dev renderer server port — must match the URL loaded in main.ts. */
 export const DEV_SERVER_PORT = 4002;

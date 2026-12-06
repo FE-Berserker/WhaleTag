@@ -69,9 +69,9 @@ export async function renderPdfThumb(srcPath: string): Promise<Buffer> {
     wasmUrl: pdfWasmUrl,
   });
 
-  let doc: Awaited<typeof loadingTask.promise> | null = null;
+
   try {
-    doc = await loadingTask.promise;
+    const doc = await loadingTask.promise;
     const page = await doc.getPage(1);
     try {
       // Choose a viewport scale so the larger edge becomes a high-res source
@@ -83,7 +83,9 @@ export async function renderPdfThumb(srcPath: string): Promise<Buffer> {
       const ctx = canvas.getContext('2d');
       await page.render({
         canvas: null,
-        canvasContext: ctx as unknown as CanvasRenderingContext2D,
+        // pdfjs types its context against the browser canvas; the
+        // `@napi-rs/canvas` context offers the same drawing surface.
+        canvasContext: ctx as unknown as Parameters<typeof page.render>[0]['canvasContext'],
         viewport: scaled,
       }).promise;
       const pngBuf = await canvas.encode('png');

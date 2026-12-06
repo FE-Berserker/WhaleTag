@@ -124,5 +124,23 @@ npm run package:win > package.log 2>&1
 | `scripts/packaged-drawio-smoke.js` | 真实 Draw.io init/render/label edit、宿主 Save 与磁盘新 label 读回冒烟 |
 | `scripts/packaged-excalidraw-smoke.js` | 真实 Excalidraw canvas/edit/Save 与 Mermaid lazy preview/Insert/二次磁盘读回冒烟 |
 | `scripts/packaged-lan-smoke.js` | 只读局域网冒烟(`npm run test:lan`):打包版开服务、配对、只读 API、独立手机/平板视口、停止失效与 `.whale` 只读快照;是否通过以实际运行结果为准 |
-| `.github/workflows/ci.yml` / `packaged-smoke.yml` | Windows 三件套 + 完整 `build` 门禁(含 better-sqlite3 rebuild,35 分钟超时)/ 手动 fresh unpacked 构建、四类冒烟与可复跑 GUI 回归;LAN 冒烟(`test:lan`)只挂在后者的 `Smoke read-only LAN desktop and mobile clients` 步骤 |
+| `.github/workflows/ci.yml` / `packaged-smoke.yml` | Windows 三件套 + 完整 `build` 门禁(含 better-sqlite3 rebuild,35 分钟超时)/ 手动 fresh unpacked 构建、四类冒烟与可复跑 GUI 回归;LAN 冒烟(`test:lan`)只挂在后者的 `Smoke read-only LAN desktop and mobile clients` 步骤。2026-12 起 `ci.yml` 带 `concurrency`(同一 PR / 分支的新推送取消旧的一跑)和一个**只报告不拦截**的 `runtime-audit` 作业(ubuntu,`npm run audit` = `npm audit --omit=dev`) |
 | `tools/nsis-resources-3.4.1/` | 离线 nsis-resources |
+
+## 7. Electron 大版本升级清单(42 → 45 评估,2026-12-06)
+
+当前 pin `electron@42.11.18`。对 45.x 做了**静态**评估(逐条对照 Electron 官方 breaking changes 与本仓库代码),本轮**没有升级**:换 Electron 大版本必须重新 `npx electron-rebuild -f -o better-sqlite3`(ABI 变了)并跑完 §3 的打包冒烟,而 `npm test` 全部在 Electron 内运行——新二进制或对应的 better-sqlite3 预编译包没就位时整套门禁都会失败。所以升级要单独做一次,在网络与打包验证都可用的环境里完成。
+
+| Electron 变更 | 本仓库 | 处理 |
+|---|---|---|
+| 45:沙箱 preload 不再有 `events` / `timers` / `url` shim 与 `Buffer` / `setImmediate` 全局 | `src/main/preload.ts` 都不使用 | 无 |
+| 45:`ipcRenderer` / preload 的 `process` 改用原生 EventEmitter | 只用 `on` / `once` / `off` / `invoke` / `send` | 无 |
+| 45:子 frame 创建的 Worker 需 `nodeIntegrationInSubFrames` 才有 Node 集成 | 未开启任何 nodeIntegration | 无 |
+| 45:ASAR 内文件的 fd 只能经 `fs` 使用,写模式打开报 `EACCES` | 运行时只读 asar 内的文件 | 无 |
+| 45:`contentTracing` 改 Perfetto 格式、`enableHeapProfiling()` 删除 | 未使用 | 无 |
+| 45:`safeStorage.isEncryptionAvailable()` / `encryptString()` / `decryptString()` **弃用,46 删除** | [mcp-config.ts](../src/main/mcp/mcp-config.ts) 的 `electronCipher`(MCP bearer token 加密)用的是这三个同步方法 | **升到 46 之前的必做项**:改成 `isAsyncEncryptionAvailable()` / `encryptStringAsync()` / `decryptStringAsync()`(42.11.18 的类型声明里已有这三个方法;旧密文可被异步方法解密)。`TokenCipher` 与首次 `loadMcpConfig()` 因此要变 async,调用方在 `mcp-server.ts` / `mcp-tools.ts` 与 `mcp-config.test.ts` / `mcp-http.test.ts` |
+| 44:Windows ia32 / Linux armv7l 不再发布 | 只打 x64 / AppImage | 无 |
+| 44:macOS 12 不再支持(需 macOS 13+) | mac 尚未正式发布([docs/16](./16-cross-platform.md)) | 文档 |
+| 44:`clipboard` 模块重构(`readText` / `writeText` / `has` 返回 Promise,`readHTML` / `writeHTML` / `readBuffer` 等删除),渲染进程不可用 | `src/main` 未使用 `clipboard` | 无 |
+
+届时的步骤:① `npm install --save-exact electron@45.x`(二进制下载见 §2 的镜像说明)② `npx electron-rebuild -f -o better-sqlite3`(没有对应 ABI 的预编译包时需要本机 C++ 工具链)③ 先完成上表的 safeStorage 迁移 ④ `npm run check` + `npm run build` ⑤ §3 的六条打包冒烟 + `npm run test:lan` ⑥ 同批核对 `electron-builder` / `electron-updater` 的兼容版本。

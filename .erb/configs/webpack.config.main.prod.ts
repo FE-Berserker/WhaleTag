@@ -4,10 +4,18 @@ import { createBase } from './webpack.config.base';
 import { MAIN_DIST, SRC_PATH } from './webpack.paths';
 
 /**
- * Production build for the Electron MAIN process (main.js + preload.js).
+ * Production build for the Electron MAIN process (main.js + preload.js + the
+ * two utilityProcess entries).
+ *
+ * This file is also the base for the dev build (`webpack.config.main.dev.ts`
+ * merges on top of it), so everything that is not "production vs development"
+ * lives here exactly once: entries, output, `node` and `externals`.
  */
 export default merge(createBase(), {
   mode: 'production',
+  // Minification is implied by `mode: 'production'`; it is deliberately not
+  // spelled out as `optimization.minimize` because the dev build inherits
+  // this object through webpack-merge and would then be minified as well.
   devtool: false,
   target: 'electron-main',
   entry: {
@@ -26,6 +34,9 @@ export default merge(createBase(), {
     path: MAIN_DIST,
     filename: '[name].js',
     library: { type: 'commonjs2' },
+    // Drop entries from an earlier build (e.g. a removed worker) so they
+    // cannot be packaged by accident. Same policy as the renderer / mobile.
+    clean: true,
   },
   node: {
     __dirname: false,
@@ -62,7 +73,4 @@ export default merge(createBase(), {
       callback();
     },
   ],
-  optimization: {
-    minimize: true,
-  },
 });

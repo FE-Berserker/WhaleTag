@@ -1,0 +1,28 @@
+# Line endings are LF for every text file (see AGENTS.md: "仓库文本文件为 LF").
+# `eol=lf` makes a fresh checkout LF whatever the developer's core.autocrlf is,
+# and anything saved with CRLF is normalised back to LF on the way into the
+# index, so a commit can never introduce CRLF by accident.
+* text=auto eol=lf
+
+# cmd.exe edge cases (labels, goto) still expect CRLF in batch files.
+*.bat text eol=crlf
+*.cmd text eol=crlf
+
+# Binary assets: never normalised, never diffed or merged as text.
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.gif binary
+*.webp binary
+*.ico binary
+*.icns binary
+*.woff binary
+*.woff2 binary
+*.ttf binary
+*.otf binary
+*.pdf binary
+*.zip binary
+*.exe binary
+*.dll binary
+*.node binary
+*.wasm binary

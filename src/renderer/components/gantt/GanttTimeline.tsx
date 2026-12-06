@@ -850,9 +850,10 @@ function buildTicks(scale: GanttScale, zoom: GanttZoom): Tick[] {
     let m = Number(mStr);
     // `while (true) { … if (…) break; }` — the loop is naturally bounded
     // by the scale end; a `for` would need a synthesized `endYear` /
-    // `endMonth` here, which is more brittle. eslint-disable-next-line is
-    // the cleanest way to keep this idiomatic.
-    // eslint-disable-next-line no-constant-condition
+    // `endMonth` here, which is more brittle. (ESLint's `no-constant-condition`
+    // lets a literal `while (true)` through on its own since v9.)
+
+
     while (true) {
       const key = `${y}-${String(m).padStart(2, '0')}-01`;
       const offsetDays = daysSincePure(scale.startKey, key);

@@ -147,7 +147,11 @@ function createWindow(): void {
   // Open external http(s) links in the user's browser, never in-app.
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
     if (url.startsWith('http://') || url.startsWith('https://')) {
-      shell.openExternal(url);
+      // Fire-and-forget by nature; a rejection (no handler for the scheme)
+      // is logged instead of surfacing as an unhandled rejection.
+      void shell.openExternal(url).catch((err) => {
+        console.error('[main] could not hand the link to the browser', err);
+      });
     }
     return { action: 'deny' };
   });
@@ -216,14 +220,19 @@ function createWindow(): void {
   // itself keeps neither its WindowProxy nor the host's message channel.
   installFrameNavigationGuard(mainWindow.webContents);
 
+  // Both loaders reject (dev server not up yet, renderer files missing);
+  // without a handler that would only surface as an unhandled rejection.
+  const reportLoadFailure = (what: string) => (err: Error) => {
+    console.error(`[main] failed to load the renderer (${what})`, err);
+  };
   if (isDev) {
-    mainWindow.loadURL(DEV_SERVER_URL);
+    mainWindow.loadURL(DEV_SERVER_URL).catch(reportLoadFailure('dev server'));
     mainWindow.webContents.openDevTools({ mode: 'detach' });
   } else {
     // main.js lives in dist/main/, renderer is a sibling dir dist/renderer/.
-    mainWindow.loadFile(
-      path.resolve(__dirname, '..', 'renderer', 'index.html')
-    );
+    mainWindow
+      .loadFile(path.resolve(__dirname, '..', 'renderer', 'index.html'))
+      .catch(reportLoadFailure('index.html'));
   }
 }
 
@@ -280,7 +289,7 @@ function attachRendererCrashGuard(win: BrowserWindow): void {
     }
 
     if (win.isDestroyed()) return;
-    let restart = false;
+    let restart: boolean;
     try {
       const choice = dialog.showMessageBoxSync(win, {
         type: 'error',
@@ -932,7 +941,12 @@ function registerExtensionProtocol(): void {
         }
         headers.set('Content-Security-Policy', csp);
       }
-      return new Response(body as BodyInit, { status: 200, headers });
+      // The body type Node's `Response` accepts; the DOM lib is not loaded for
+      // main-process code, so the global `BodyInit` name is not available here.
+      return new Response(body as ConstructorParameters<typeof Response>[0], {
+        status: 200,
+        headers,
+      });
     }
     // Discriminated by `result.ok === false` in the type union.
     return new Response((result as { msg: string; status: number }).msg, {

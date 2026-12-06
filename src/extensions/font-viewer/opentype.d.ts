@@ -85,8 +85,9 @@ declare module 'opentype.js' {
   }
 
   /** Main entry. `parse` accepts ArrayBuffer / Uint8Array / Buffer. */
-  function parse(buffer: ArrayBuffer | Uint8Array | Buffer): Font;
+  type Parse = (buffer: ArrayBuffer | Uint8Array | Buffer) => Font;
 
-  const opentype: { parse: typeof parse };
+
+  const opentype: { parse: Parse };
   export default opentype;
 }

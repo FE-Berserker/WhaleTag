@@ -527,8 +527,8 @@ function measureFitWidth() {
  // the element has overflow:auto, as long as the element is laid out.
  const prevZoom = contentEl.style.zoom;
  contentEl.style.zoom = '1';
- // Force layout flush.
- contentEl.offsetHeight;
+ // Force a layout flush so the two widths below are measured at zoom 1.
+ contentEl.getBoundingClientRect();
  const containerWidth = contentEl.clientWidth;
  const contentWidth = contentEl.scrollWidth;
  currentFitZoom = computeFitWidthZoom(containerWidth, contentWidth);

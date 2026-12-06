@@ -526,7 +526,7 @@ function updateStatusBar() {
  statusGlyphsEl.textContent = numberFormatter.format(num ?? 0);
  const fam = state.font?.tables.name?.preferredFamily ?? state.font?.tables.name?.fontFamily;
  statusFamilyEl.textContent = fam || T.noValue;
- } catch (err) {
+ } catch {
  // Never let a status-bar failure block content rendering.
  statusSizeEl.textContent = NO_VALUE;
  statusGlyphsEl.textContent = NO_VALUE;
@@ -662,7 +662,7 @@ async function renderFont(content: string, sizeHint: number | undefined) {
 
  // Parse with opentype.js first. If it fails (broken / non-standard file)
  // we surface a generic error instead of pretending everything is fine.
- let parsed: OpentypeFont | null = null;
+ let parsed: OpentypeFont;
  try {
  parsed = parseFont(buffer);
  } catch (err) {

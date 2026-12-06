@@ -128,7 +128,7 @@ export function useImageExport({
     if (!currentDirectoryPath) return;
     setSaving(true);
     setError(null);
-    let destPath: string | null = null;
+    let destPath: string | null;
     try {
       const defaultPath = joinPath(
         currentDirectoryPath,

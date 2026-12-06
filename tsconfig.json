@@ -31,6 +31,11 @@
     "typeRoots": ["./node_modules/@types"],
     "types": ["node"]
   },
+  // `npm run type-check` does NOT use this file: it runs tsconfig.node.json
+  // and tsconfig.web.json, which extend these options and split the tree by
+  // runtime (so main-process code cannot lean on DOM globals). This file is
+  // what ts-node (the test runner), ts-loader (webpack, transpile-only) and
+  // editors read, so it keeps the whole tree in `include`.
   "include": ["src/**/*.ts", "src/**/*.tsx", "scripts/**/*.ts"],
-  "exclude": ["node_modules", "release/build", "release/app/dist", ".erb/dll"]
+  "exclude": ["node_modules", "release/build", "release/app/dist"]
 }

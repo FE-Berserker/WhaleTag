@@ -1,0 +1,18 @@
+# Editor defaults for WhaleTag. Mirrors .gitattributes (LF everywhere) and the
+# two-space indentation the TypeScript, JSON and config sources already use.
+root = true
+
+[*]
+charset = utf-8
+end_of_line = lf
+insert_final_newline = true
+trim_trailing_whitespace = true
+indent_style = space
+indent_size = 2
+
+[*.{bat,cmd}]
+end_of_line = crlf
+
+[*.md]
+# Two trailing spaces are a hard line break in Markdown; leave them alone.
+trim_trailing_whitespace = false

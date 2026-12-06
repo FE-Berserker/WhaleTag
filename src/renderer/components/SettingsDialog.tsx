@@ -104,7 +104,7 @@ export default function SettingsDialog({
 
   const handleNavKeyDown = (event: React.KeyboardEvent) => {
     const current = SECTIONS.findIndex((s) => s.id === active);
-    let nextIndex: number | null = null;
+    let nextIndex: number;
     switch (event.key) {
       case 'ArrowDown':
         nextIndex = (current + 1) % SECTIONS.length;

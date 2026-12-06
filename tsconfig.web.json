@@ -1,0 +1,28 @@
+{
+  // Everything webpack bundles for a browser context: the React renderer, the
+  // eight extension viewers and the LAN mobile page, plus the shared contract
+  // layer (also compiled by tsconfig.node.json). `moduleResolution: bundler`
+  // is how these files are actually resolved at build time (ts-loader emits
+  // ESM for them, see webpack.config.base.ts).
+  //
+  // Node's ambient types stay available on purpose: webpack's DefinePlugin
+  // substitutes `process.env.NODE_ENV` in the renderer build, so that one
+  // reference is legitimate rather than a leak.
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "module": "esnext",
+    "moduleResolution": "bundler",
+    "types": ["node"],
+    "noEmit": true
+  },
+  "include": [
+    "src/renderer/**/*.ts",
+    "src/renderer/**/*.tsx",
+    "src/extensions/**/*.ts",
+    "src/extensions/**/*.tsx",
+    "src/mobile/**/*.ts",
+    "src/mobile/**/*.tsx",
+    "src/shared/**/*.ts"
+  ],
+  "exclude": ["node_modules", "release/build", "release/app/dist"]
+}

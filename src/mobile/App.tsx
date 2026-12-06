@@ -467,7 +467,7 @@ export default function App({
   useEffect(() => {
     const match = window.location.hash.match(/#token=([^&]+)/);
     if (!match) return;
-    let value = '';
+    let value: string;
     try { value = decodeURIComponent(match[1]); } catch { value = match[1]; }
     window.history.replaceState(null, '', `${window.location.pathname}${window.location.search}`);
     void pair(value);

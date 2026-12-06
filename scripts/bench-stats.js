@@ -16,7 +16,7 @@ function summarizeTimings(rounds, keys) {
       try {
         return [key, median(rounds.map((round) => round[key]))];
       } catch (error) {
-        throw new Error(`${key}: ${error instanceof Error ? error.message : String(error)}`);
+        throw new Error(`${key}: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
       }
     })
   );

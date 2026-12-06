@@ -33,7 +33,8 @@ export async function readJsonForMerge(
     throw new Error(
       `Cannot read ${path.basename(filePath)} for a merge: ${
         err instanceof Error ? err.message : String(err)
-      }`
+      }`,
+      { cause: err }
     );
   }
 
@@ -64,7 +65,8 @@ async function quarantine(filePath: string, reason: string): Promise<null> {
     throw new Error(
       `Metadata file is corrupt (${reason}) and could not be backed up at ${filePath}: ${
         err instanceof Error ? err.message : String(err)
-      }`
+      }`,
+      { cause: err }
     );
   }
   console.warn(

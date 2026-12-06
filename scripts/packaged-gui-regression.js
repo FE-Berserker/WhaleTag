@@ -234,7 +234,7 @@ async function main() {
           saveReport();
         }
       }
-      throw new Error(`Step "${name}" failed:\n${errorText(error)}`);
+      throw new Error(`Step "${name}" failed:\n${errorText(error)}`, { cause: error });
     }
   }
 

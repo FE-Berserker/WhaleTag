@@ -1,5 +1,10 @@
 import path from 'path';
 import { merge } from 'webpack-merge';
+// Types only: webpack-dev-server augments webpack's `Configuration` with the
+// `devServer` key, and the augmentation is only visible to tsc once the
+// module's declarations are part of the program. `satisfies` below uses it to
+// check the block against webpack-dev-server's own options.
+import type { Configuration as DevServerConfiguration } from 'webpack-dev-server';
 import HtmlWebpackPlugin from 'html-webpack-plugin';
 import { createBase } from './webpack.config.base';
 import { RENDERER_SRC, DEV_SERVER_PORT, ROOT_PATH } from './webpack.paths';
@@ -73,5 +78,5 @@ export default merge(createBase({ esnext: true }), {
           !/ResizeObserver loop/.test(error?.message ?? ''),
       },
     },
-  },
+  } satisfies DevServerConfiguration,
 });

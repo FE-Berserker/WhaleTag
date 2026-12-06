@@ -562,7 +562,7 @@ export default function ExtensionHost({
       }
       const name = basename(p);
       const isImage = !isDirectory && isImageFile(name);
-      let imageDataUrl: string | null = null;
+      let imageDataUrl: string | null;
       try {
         if (isDirectory) {
           imageDataUrl = await ipcApi.loadFolderThumbnail(p);

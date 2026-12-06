@@ -127,7 +127,8 @@ function loadCspPolicy() {
     policy = JSON.parse(fs.readFileSync(CSP_POLICY_FILE, 'utf8'));
   } catch (error) {
     throw new Error(
-      `CSP policy: cannot read ${CSP_POLICY_FILE}: ${error instanceof Error ? error.message : error}`
+      `CSP policy: cannot read ${CSP_POLICY_FILE}: ${error instanceof Error ? error.message : error}`,
+      { cause: error }
     );
   }
   if (!policy || typeof policy !== 'object' || typeof policy.placeholder !== 'string') {
@@ -619,7 +620,7 @@ module.exports = {
   shouldCopyDrawioAsset,
   configureDrawioOfflineViewer,
   configureDrawioPreConfig,
-  // Exported for scripts/csp-policy.test.ts: the synthesis is pure, so the
+  // Exported for build-extensions.test.ts: the synthesis is pure, so the
   // regression test can pin the baseline without running webpack.
   loadCspPolicy,
   buildCspForExtension,

@@ -487,7 +487,7 @@ export default function Sidebar({ onAddLocation, embedded = false }: SidebarProp
                 }}
                 onRemove={(e) => {
                   e.stopPropagation();
-                  handleRemove(loc.id, loc.name);
+                  void handleRemove(loc.id, loc.name);
                 }}
               />
             ))}
@@ -654,7 +654,7 @@ export default function Sidebar({ onAddLocation, embedded = false }: SidebarProp
               <Divider />
               <MenuItem
                 onClick={() => {
-                  handleRemove(loc.id, loc.name);
+                  void handleRemove(loc.id, loc.name);
                   setCtxMenu(null);
                 }}
               >

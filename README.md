@@ -154,7 +154,7 @@ for the complete tool reference, approval rules and lifecycle details.
 
 ```bash
 cd WhaleTag
-npm install
+npm ci
 npx electron-rebuild -f -o better-sqlite3
 ```
 
@@ -312,7 +312,7 @@ Agent 应先调用 `whale_roots` 获取位置与索引状态,语义打标前调�
 
 ```bash
 cd WhaleTag
-npm install
+npm ci
 npx electron-rebuild -f -o better-sqlite3
 ```
 

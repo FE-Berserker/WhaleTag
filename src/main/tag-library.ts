@@ -121,7 +121,8 @@ export async function readTagLibrary(
     throw new Error(
       `Failed to read the tag library at ${target}: ${
         error instanceof Error ? error.message : String(error)
-      }`
+      }`,
+      { cause: error }
     );
   }
   let parsed: unknown;
@@ -131,7 +132,8 @@ export async function readTagLibrary(
     throw new Error(
       `Malformed tag library at ${target}: ${
         error instanceof Error ? error.message : String(error)
-      }`
+      }`,
+      { cause: error }
     );
   }
   if (!isTagLibraryShape(parsed)) {

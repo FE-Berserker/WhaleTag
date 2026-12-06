@@ -597,7 +597,7 @@ export default function PropertiesTray({
                     onChange={(e) => setNewName(e.target.value)}
                     onKeyDown={(e) => {
                       if (isImeComposing(e)) return;
-                      if (e.key === 'Enter') handleRenameCommit();
+                      if (e.key === 'Enter') void handleRenameCommit();
                       if (e.key === 'Escape') {
                         setRenaming(false);
                         setNewName(stripTagsFromName(single.name));
@@ -810,7 +810,7 @@ export default function PropertiesTray({
                 onKeyDown={(e) => {
                   if (isImeComposing(e)) return;
                   if (e.key === 'Enter' && e.ctrlKey) {
-                    handleSaveDescription();
+                    void handleSaveDescription();
                   }
                 }}
                 placeholder={t('noDescription')}

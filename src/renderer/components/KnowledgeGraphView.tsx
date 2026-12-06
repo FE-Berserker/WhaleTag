@@ -411,7 +411,8 @@ export default function KnowledgeGraphView({ data }: KnowledgeGraphViewProps) {
   const fitSoon = useCallback(() => {
     window.clearTimeout(fitTimer.current);
     fitTimer.current = window.setTimeout(() => {
-      flowRef.current?.fitView({ padding: 0.12, duration: 300, maxZoom: 1.75 });
+      // `fitView` resolves when the viewport transition ends; nobody waits.
+      void flowRef.current?.fitView({ padding: 0.12, duration: 300, maxZoom: 1.75 });
     }, 160);
   }, []);
 
