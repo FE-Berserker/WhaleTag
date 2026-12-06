@@ -282,6 +282,56 @@ function writeCspManifest(policy) {
   return manifest;
 }
 
+function escapeRegExp(text) {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+/** Put a synthesized CSP into the `<meta http-equiv="Content-Security-Policy">`
+ *  of a built index.html. Pure: takes the HTML, returns the rewritten HTML.
+ *
+ *  The whole `content` attribute is rewritten, not just the placeholder text.
+ *  The result therefore does not depend on how webpack's HTML serializer chose
+ *  to quote the built value. webpack 5.113 re-serializes the template and drops
+ *  the quotes from any attribute whose value does not need them, which
+ *  `content="__WHALE_CSP__"` does not; a policy pasted textually into that
+ *  unquoted attribute then ends at its first space, and the browser enforces a
+ *  bare `default-src` that blocks the extension's own bundle, styles and API
+ *  ("The extension failed to load" in every packaged viewer).
+ *
+ *  Fails closed: the placeholder must be found exactly once as a `content`
+ *  value, the policy must not contain a double quote, and the attribute must
+ *  read back verbatim. */
+function injectMetaCsp(html, placeholder, metaCsp) {
+  if (metaCsp.includes('"')) {
+    throw new Error(
+      `CSP policy: the meta policy must not contain a double quote: ${metaCsp}`
+    );
+  }
+  // `content`, optional whitespace around `=`, then the placeholder alone in
+  // double quotes, single quotes or no quotes at all.
+  const attribute = new RegExp(
+    `\\bcontent\\s*=\\s*(["']?)${escapeRegExp(placeholder)}\\1`,
+    'gi'
+  );
+  let replaced = 0;
+  // The attribute is re-emitted in one canonical spelling, so the read-back
+  // check below cannot be fooled by a differently written prefix.
+  const result = html.replace(attribute, () => {
+    replaced += 1;
+    return `content="${metaCsp}"`;
+  });
+  if (replaced !== 1) {
+    throw new Error(
+      `CSP placeholder "${placeholder}" found ${replaced} times in index.html as a content ` +
+        'attribute (the template must use content="__WHALE_CSP__" exactly once)'
+    );
+  }
+  if (!result.includes(`content="${metaCsp}"`)) {
+    throw new Error('CSP: the injected meta policy was not written back verbatim');
+  }
+  return result;
+}
+
 function injectCspIntoHtml(id, policy) {
   const htmlPath = path.join(DIST_EXTENSIONS, id, 'index.html');
   if (!fs.existsSync(htmlPath)) {
@@ -289,17 +339,20 @@ function injectCspIntoHtml(id, policy) {
   }
   const content = fs.readFileSync(htmlPath, 'utf8');
   const placeholder = policy.placeholder;
-  if (!content.includes(placeholder)) {
+  let rewritten;
+  try {
+    rewritten = injectMetaCsp(
+      content,
+      placeholder,
+      buildMetaCspForExtension(policy, id)
+    );
+  } catch (error) {
     throw new Error(
-      `Extension ${id}: CSP placeholder "${placeholder}" not found in index.html` +
-        ' (the template must use content="__WHALE_CSP__")'
+      `Extension ${id}: ${error instanceof Error ? error.message : error}`,
+      { cause: error }
     );
   }
-  fs.writeFileSync(
-    htmlPath,
-    content.replace(placeholder, () => buildMetaCspForExtension(policy, id)),
-    'utf8'
-  );
+  fs.writeFileSync(htmlPath, rewritten, 'utf8');
 }
 
 function replaceManifestPlaceholder(content, id, manifest) {
@@ -617,6 +670,7 @@ function watchSources() {
 
 module.exports = {
   replaceManifestPlaceholder,
+  injectMetaCsp,
   shouldCopyDrawioAsset,
   configureDrawioOfflineViewer,
   configureDrawioPreConfig,

@@ -141,6 +141,7 @@ const {
   buildCspForExtension,
   buildMetaCspForExtension,
   buildCspManifest,
+  injectMetaCsp,
   CSP_POLICY_FILE,
   CSP_MANIFEST_FILENAME,
   REQUIRED_CSP_DIRECTIVES,
@@ -150,6 +151,7 @@ const {
   buildCspForExtension: (policy: CspPolicy, id: string) => string;
   buildMetaCspForExtension: (policy: CspPolicy, id: string) => string;
   buildCspManifest: (policy: CspPolicy) => CspManifest;
+  injectMetaCsp: (html: string, placeholder: string, metaCsp: string) => string;
   CSP_POLICY_FILE: string;
   CSP_MANIFEST_FILENAME: string;
   REQUIRED_CSP_DIRECTIVES: string[];
@@ -417,6 +419,109 @@ describe('extension CSP header manifest', () => {
     assert.ok(
       mainModule.parseCspManifest(manifest),
       'the main process validator must accept the generated manifest'
+    );
+  });
+});
+
+// The built index.html is produced in two steps: webpack re-serializes the
+// template with the placeholder as the attribute value, then the build script
+// swaps the placeholder for the policy. The swap must own the quoting: in an
+// unquoted attribute the policy would end at its first space, leaving a bare
+// `default-src` that blocks the viewer's own bundle (every packaged extension
+// showed "The extension failed to load" on 2026-12-06, after webpack 5.105 →
+// 5.113 started dropping the quotes).
+describe('extension CSP meta injection', () => {
+  const policy = loadCspPolicy();
+  const ids = discoverExtensionIds();
+  const { placeholder } = policy;
+
+  it('writes a quoted attribute whatever quoting webpack left on the placeholder', () => {
+    // The head of the file webpack 5.113 emitted for 0.7.0.
+    const unquoted =
+      '<!doctype html><html lang=en><head><meta charset=UTF-8>' +
+      `<meta http-equiv=Content-Security-Policy content=${placeholder}>` +
+      '<title>Text Editor</title></head><body></body></html>';
+    assert.equal(
+      injectMetaCsp(
+        unquoted,
+        placeholder,
+        "default-src 'self'; script-src 'self';"
+      ),
+      '<!doctype html><html lang=en><head><meta charset=UTF-8>' +
+        `<meta http-equiv=Content-Security-Policy content="default-src 'self'; script-src 'self';">` +
+        '<title>Text Editor</title></head><body></body></html>'
+    );
+
+    // The source template, in case a future webpack keeps its quotes.
+    const template = `<meta\n      http-equiv="Content-Security-Policy"\n      content="${placeholder}"\n    />`;
+    assert.equal(
+      injectMetaCsp(template, placeholder, "default-src 'self';"),
+      `<meta\n      http-equiv="Content-Security-Policy"\n      content="default-src 'self';"\n    />`
+    );
+
+    // Attribute name case and whitespace around `=` do not matter either:
+    // the attribute is re-emitted in one canonical spelling.
+    assert.equal(
+      injectMetaCsp(
+        `<META CONTENT = '${placeholder}'>`,
+        placeholder,
+        "default-src 'self';"
+      ),
+      `<META content="default-src 'self';">`
+    );
+  });
+
+  it('yields a policy the HTML tokenizer reads back whole, for every viewer', () => {
+    for (const id of ids) {
+      const meta = buildMetaCspForExtension(policy, id);
+      const html = injectMetaCsp(
+        `<meta http-equiv=Content-Security-Policy content=${placeholder}><script src=./bundle.js>`,
+        placeholder,
+        meta
+      );
+      // A quoted value runs to the closing quote, so this is what the
+      // browser sees (an unquoted one would have stopped at "default-src").
+      const readBack = /content="([^"]*)"/.exec(html);
+      assert.ok(readBack, `${id}: no quoted content attribute`);
+      assert.equal(readBack[1], meta, id);
+      assert.ok(meta.startsWith("default-src 'self';"), `${id}: ${meta}`);
+      // Exactly one content attribute, nothing left unquoted.
+      assert.equal(html.match(/\bcontent\s*=/gi)?.length, 1, id);
+      assert.equal(html.includes(placeholder), false, id);
+      assert.ok(html.endsWith('<script src=./bundle.js>'), `${id}: trailing HTML kept`);
+    }
+  });
+
+  it('fails closed when the placeholder is missing or ambiguous', () => {
+    assert.throws(
+      () =>
+        injectMetaCsp(
+          '<meta content="default-src \'none\'">',
+          placeholder,
+          "default-src 'self';"
+        ),
+      /found 0 times in index.html as a content attribute/
+    );
+    // An occurrence outside an attribute does not count as injected.
+    assert.throws(
+      () => injectMetaCsp(`<!-- ${placeholder} -->`, placeholder, "default-src 'self';"),
+      /found 0 times/
+    );
+    assert.throws(
+      () =>
+        injectMetaCsp(
+          `<meta content=${placeholder}><meta content=${placeholder}>`,
+          placeholder,
+          "default-src 'self';"
+        ),
+      /found 2 times/
+    );
+  });
+
+  it('refuses a policy it could not quote safely', () => {
+    assert.throws(
+      () => injectMetaCsp(`<meta content=${placeholder}>`, placeholder, 'default-src "self"'),
+      /must not contain a double quote/
     );
   });
 });

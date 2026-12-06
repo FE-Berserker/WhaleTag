@@ -35,6 +35,7 @@ npm run package:win > package.log 2>&1
 - 日志收尾有 `building block map`(electron-builder 最后一步)。
 - `grep -c "file:///C:/Whale" release/app/dist/main/main.js` = 0(无 import.meta.url 硬编码,见坑 4)。
 - **白名单检查**(0.5.1 起,见 §5):`npx asar list release/build/win-unpacked/resources/app.asar | grep -o 'node_modules/[^/]*' | sort -u` 顶层只剩 §5 表里的运行时白名单包,不应再出现 `ajv`、`electron-updater`、`d3-dsv` 或任何嵌套 `node_modules`。白名单改动后除了下面的冒烟,还要对 `app.asar` 里每个运行时包做一次真实 `require`(Electron 42 自带 Node 24.19、`ELECTRON_RUN_AS_NODE=1`,直接给 `app.asar` 路径),因为打包日志不会告诉你少复制了一个文件。
+- **扩展 HTML 的 CSP meta 必须带引号**(2026-12-06 起,见坑 8):`grep -o 'Content-Security-Policy content="[^"]*"' release/app/dist/extensions/*/index.html` 每个查看器恰好命中一次,并以 `default-src 'self'` 开头(同一个文件里 viewport 的 `content=` 是另一个属性,别把它算进来)。只要有一个文件里是 `grep -c 'Content-Security-Policy content=default-src'` 大于 0,也就是不带引号的 `content=default-src 'self'; …`,打包版的**全部**扩展查看器 / 编辑器都会停在 "The extension failed to load."。构建脚本现在写坏即构建失败,这两条检查用来确认产物出自修复后的脚本。
 - **启动冒烟(0.5.0 的教训,必做)**:真启动一次 `release/build/win-unpacked/WhaleTag.exe`,确认主窗口出现且**没有** "A JavaScript error occurred in the main process" 弹窗(0.5.0 曾因 mcp-tools 值导入链把 index-db 守卫打进 main.js,打包版启动即崩,而 dev/test 因 `NODE_ENV≠production` 全绿漏网)。注意冒烟 shell 必须先清 `ELECTRON_RUN_AS_NODE`(坑 3)——不清的话 exe 退化成纯 Node 秒退 exit 0,看起来"正常退出",实际什么都没测到。
 - **主进程自动冒烟**:`node scripts/packaged-smoke.js`(Windows,先完成 `--dir` 打包)用 Playwright 启动现有 `win-unpacked`,隔离 `APPDATA` / `LOCALAPPDATA` 与临时文本 fixture;校验 `isPackaged` / 窗口就绪 / 版本,再显式 fork asar 内真实的 `index-worker.js` 跑全文 build → search → has → shutdown,并检查隔离持久化 JSON。脚本不依赖生产环境测试 IPC,`finally` 关闭 Electron 并清理临时目录。
 - **真实 GUI 冒烟**:`node scripts/packaged-gui-smoke.js` 仅在这一次性 Electron 主进程里把原生目录选择器返回值替换为临时 fixture,随后通过真实 Add Location → Browse → Add 页面按钮进入生产 known-roots / persist / 文件列表链路;再真实点击 Copy Path 并由主进程读回剪贴板,打开 Image Viewer 点击进入/退出 fullscreen,在 Text Editor 输入内容、Ctrl+S 并校验磁盘字节;另保留图片与文本两个标签,从后台关闭带未保存编辑的文本标签,确认打开时目标获得焦点,取消后恢复原活动标签且脏标签仍打开,再保存并关闭清理。OS 剪贴板不能靠隔离 `APPDATA` 隔离:脚本只对空剪贴板或单独 `text/plain` 执行 Copy Path,并在写入前快照、用一次结构化 write 恢复、以有界严格 read-back 校验；遇 HTML/RTF 组合、图片、FileNameW、URI 等不能可靠恢复的格式时不触碰剪贴板,明确跳过 Copy Path 单项并继续其余 GUI 验证,干净 CI 仍执行完整 clipboard 断言。没有新增生产后门或 IPC,超时关闭/kill 并清理隔离数据。
@@ -83,6 +84,12 @@ npm run package:win > package.log 2>&1
 - **症状**:自动更新按 latest.yml 的 `url: WhaleTag-Setup-0.5.1.exe` 找文件,而 NSIS 实际产物是 `WhaleTag Setup 0.5.1.exe`(空格名)——三件套原样上传的话 electron-updater 下载 404。
 - **根因**:electron-builder 写 latest.yml 时按 artifactName 模板把空格规范化成连字符,NSIS 输出文件却保留空格(0.5.0 时代即如此,非新引入)。
 - **修法**:发布前把 exe 与 `.exe.blockmap` 重命名成 yml 里 `url` 的名字再一起上传(yml 里的 sha512/size 描述内容,重命名不影响校验);别反向改 yml 去迁就空格名。
+
+### 坑 8:打包版所有扩展查看器停在 "The extension failed to load."(CSP meta 丢了属性引号)
+- **症状**:0.7.0 的第一次打包,主界面一切正常,但双击任何文件,Text Editor / Image Viewer / Draw.io 等都显示 "The extension failed to load."。`npm run test:gui` 在 extension-open 一步超时,`result.json` 的 `requestFailed` 里该扩展的 `extension-api.js` / `bundle.js` / `styles.css` 都是 `errorText: "csp"`,`extensionConsole` 报 `violates the following Content Security Policy directive: "default-src "`——一条没有任何来源的 default-src。`npm run build`、`npm test` 与 CI 全绿:它们都不加载扩展文档。
+- **根因**:扩展 HTML 分两步生成——webpack 先按模板输出 `index.html`(`content="__WHALE_CSP__"`),`scripts/build-extensions.js` 再把占位符替换成策略串。webpack 从 5.105.2 升到 5.113.0(`ebbc414`)之后会重新序列化模板,并去掉它认为不必要的属性引号,占位符变成了无引号的 `content=__WHALE_CSP__`;带空格的策略串被文本替换进去后,HTML 解析器在第一个空格处截断属性值,meta CSP 就只剩 `default-src`,扩展自己的脚本、样式和 API 全被拦掉。dev 模式同样受影响(走同一个 `build:extensions`)。渲染层与移动端外壳不受影响:EJS 在序列化之前就代入完整策略,值里有空格,引号被保留。
+- **修法**:`scripts/build-extensions.js` 的 `injectMetaCsp(html, placeholder, metaCsp)` 改写整个 `content` 属性并统一输出双引号形式,不再依赖 webpack 给占位符加不加引号;占位符必须恰好作为 `content` 的值出现一次、策略不得含双引号、写回后必须能原样读出,否则构建失败。`scripts/build-extensions.test.ts` 的 "extension CSP meta injection" 用无引号 / 双引号 / 单引号三种输入钉住这一点。
+- **教训**:`npm run build` 成功不代表扩展能加载。升级 webpack 或任何会重新序列化 HTML 的依赖之后,必须跑一次 `npm run test:gui`:extension-open 是唯一会在真实打包版里加载扩展文档的门禁。
 
 ## 5. `files` 白名单(0.5.1 起)与语言包(2026-11-25 起)
 
