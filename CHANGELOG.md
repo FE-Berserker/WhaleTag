@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-06
+
 ### Added
 
 - **并行测试运行器与原生模块 ABI 检查**:`npm test` 默认按 CPU 并行(`min(6, ceil(cpu/2))` 个 worker,本机约 4 分钟 → 1 分钟),某个 worker 4 分钟无输出即树杀并自动改串行重跑,`WHALE_TEST_CONCURRENCY=1` 强制串行。新增 `scripts/check-native-abi.cjs`:`npm run dev` 与测试开始前确认 `better-sqlite3` 能被 Electron 加载,不匹配时提示 `npx electron-rebuild -f -o better-sqlite3`。CI 在 `npm ci` 后执行该 rebuild、跑完整 `npm run build`,超时放宽到 35 分钟;`engines.node` 改为 `^22.13.0 || >=24.0.0`。
