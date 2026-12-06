@@ -38,7 +38,7 @@
 
 `fs:importExternal`(从系统拖入文件)的**源路径来自 preload,不来自页面**:[src/main/preload.ts](../src/main/preload.ts) 的 `importExternalFiles(files, destDir)` 对每个 `File` 调 `webUtils.getPathForFile`,只把真实拖入项的路径交给主进程(页面自造的 Blob 没有路径,被跳过);`WhaleApi` 上不再有接收字符串路径的 `importExternal` / `getPathForFile`。主进程仍校验 `sources` 形状(非空字符串数组,否则 `Refused: import sources must be non-empty paths`)与**目标目录**的 `assertWithinAllowedRoot`。此前渲染层可以传任意字符串,等于把 `~/.ssh/id_rsa` 复制进位置再读回。
 
-**应用数据目录不可触碰**:位置里恰好包含 `%APPDATA%\WhaleTag`(或其它平台等价目录)时,`allowed-roots.ts` 的 `setProtectedDirs([userData])`(启动时登记,realpath 后折叠)让 `assertLexicallyWithinAllowedRoot` / `assertWithinAllowedRoot` 对其下任何路径抛 ``Refused: … is inside the app's own data folder, which no file channel may touch``——persist 存储、`known-roots.json`(位置来历)、`approved-command-templates.json`(命令审批)都不再是"被注入的渲染层可改写的文件";指向它的 junction 同样被拒。LAN 只读服务对同一目录返回 404。
+**应用数据目录不可触碰**:位置里恰好包含 `%APPDATA%\WhaleTag`(或其它平台等价目录)时,`allowed-roots.ts` 的 `setProtectedDirs([userData])`(启动时登记;同一目录按两种拼写各登记一次——native `realpath`(展开 8.3 短名与链接,LAN 服务端用它询问)与 JS `realpath`(保留短名原样,`assertWithinAllowedRoot` 用它询问),见 [docs/09](./09-known-issues.md) §39)让 `assertLexicallyWithinAllowedRoot` / `assertWithinAllowedRoot` 对其下任何路径抛 ``Refused: … is inside the app's own data folder, which no file channel may touch``——persist 存储、`known-roots.json`(位置来历)、`approved-command-templates.json`(命令审批)都不再是"被注入的渲染层可改写的文件";指向它的 junction 同样被拒。LAN 只读服务对同一目录返回 404。
 
 写入侧还有一条同等重要的边界：`fs:move` / `fs:copy` 的**目的地**此前只校验源路径（代码注释称"目的地可以是用户选的任意目录"），等于给注入的渲染层留了一条"把任意内容搬进 Startup / `~/.ssh`"的写逃逸；现在两端都过 `assertWithinAllowedRoot`（[fs-write.ts](../src/main/services/fs-write.ts)），与 `fs:rename` 对齐。`fs:importExternal` 的 `cp` 同时补 `force: false`——Node 默认 `force: true` 会静默覆盖 readdir 快照之后才出现的同名文件。
 

@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **GitHub Windows runner 上 4 个测试一直失败(`os.tmpdir()` 是 8.3 短名)**:位置路径用短名拼写时(`C:\Users\RUNNER~1\…`)`fs.watch` 报回的文件名是规范长路径按给定路径长度截出的尾巴——广播里是不存在的路径,正文索引永远等不到增量重建。现在监听句柄按规范路径打开(`fs.realpathSync.native`),其余仍用配置里的拼写。受保护的应用数据目录按两种拼写登记(native realpath 与 JS realpath),局域网只读服务在短名拼写下也认得出它并返回 404。
+  **Four tests kept failing on GitHub's Windows runner (`os.tmpdir()` is an 8.3 short name)**: for a location spelled through a short name (`C:\Users\RUNNER~1\…`) `fs.watch` reported every file name as the tail of the canonical long path, cut by the length of the path it was handed — the broadcast named folders that do not exist, and the full-text index never saw its incremental rebuild. Watch handles are now opened on the canonical path (`fs.realpathSync.native`); everything else keeps the configured spelling. The protected app-data folder is registered under both spellings (native and JS realpath), so the read-only LAN server recognises it and answers 404 under a short name too.
+
 ## [0.7.0] - 2026-12-06
 
 ### Added

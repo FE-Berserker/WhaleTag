@@ -4,6 +4,8 @@ import path from 'path';
 import os from 'os';
 import fs from 'fs';
 import { promises as fsp } from 'fs';
+import { execFile } from 'child_process';
+import { promisify } from 'util';
 import {
   assertLexicallyWithinAllowedRoot,
   assertNotLocationRoot,
@@ -12,6 +14,7 @@ import {
   assertWritableResolved,
   getRawAllowedRoots,
   isConfiguredRoot,
+  isProtectedDir,
   isReadOnlyPath,
   setAllowedRoots,
   setProtectedDirs,
@@ -22,6 +25,22 @@ import { CASE_INSENSITIVE_FS } from './path-fold';
 /** Per-test scratch directory under the OS temp root. */
 async function tmpDir(): Promise<string> {
   return fsp.mkdtemp(path.join(os.tmpdir(), 'whale-allowed-roots-'));
+}
+
+const execFileAsync = promisify(execFile);
+
+/**
+ * The 8.3 short spelling of an existing folder (`C:\Users\RUNNER~1\...`), or
+ * null when this is not Windows or the volume keeps no short names.
+ */
+async function shortSpelling(dir: string): Promise<string | null> {
+  if (process.platform !== 'win32') return null;
+  // Verbatim arguments: Node must not re-quote the `for` command.
+  const { stdout } = await execFileAsync('cmd.exe', ['/d', '/c', `for %I in ("${dir}") do @echo %~sI`], {
+    windowsVerbatimArguments: true,
+  });
+  const short = stdout.trim();
+  return short && short.toLowerCase() !== dir.toLowerCase() ? short : null;
 }
 
 /**
@@ -99,6 +118,45 @@ describe('protected app data folder', () => {
     } finally {
       setProtectedDirs([]);
       setAllowedRoots([]);
+      await fsp.rm(outer, { recursive: true, force: true });
+    }
+  });
+
+  it('refuses the folder by either spelling: an 8.3 short name and the long name are one folder', async (t) => {
+    const outer = await tmpDir();
+    const data = path.join(outer, 'WhaleTag');
+    try {
+      await fsp.mkdir(data);
+      const short = await shortSpelling(data);
+      if (short === null) {
+        t.skip('this volume keeps no 8.3 short names');
+        return;
+      }
+      // The canonical spelling — what a native realpath reports. (`data`
+      // itself may already be spelled through a short-named parent, as on a
+      // GitHub Windows runner.)
+      const long = fs.realpathSync.native(data);
+      assert.equal(fs.realpathSync.native(short).toLowerCase(), long.toLowerCase());
+
+      // Registered by its short name (the spelling os.tmpdir() has on a
+      // GitHub Windows runner): the filesystem-free gate still knows the
+      // spelling it was given…
+      setProtectedDirs([short]);
+      assert.equal(isProtectedDir(short), true);
+      // …and a guard asking with the long name — the way the LAN server does —
+      // recognises it too.
+      assert.equal(
+        isProtectedDir(path.join(long, 'known-roots.json')),
+        true,
+        'asked with the long name, the way a native realpath reports it'
+      );
+
+      // Registered by its long name.
+      setProtectedDirs([long]);
+      assert.equal(isProtectedDir(long), true);
+      assert.equal(isProtectedDir(path.join(long, 'known-roots.json')), true);
+    } finally {
+      setProtectedDirs([]);
       await fsp.rm(outer, { recursive: true, force: true });
     }
   });

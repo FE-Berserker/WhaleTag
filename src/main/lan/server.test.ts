@@ -4,6 +4,8 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { promises as fsp } from 'node:fs';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
 import type { SearchQuery } from '../../shared/search-query';
 import type { LanIndexReader } from './index-reader';
 import {
@@ -114,6 +116,22 @@ function apiHeaders(extra: http.OutgoingHttpHeaders = {}): http.OutgoingHttpHead
     'Sec-Fetch-Site': 'same-origin',
     ...extra,
   };
+}
+
+const execFileAsync = promisify(execFile);
+
+/**
+ * The 8.3 short spelling of an existing folder (`C:\Users\RUNNER~1\...`), or
+ * null when this is not Windows or the volume keeps no short names.
+ */
+async function shortSpelling(dir: string): Promise<string | null> {
+  if (process.platform !== 'win32') return null;
+  // Verbatim arguments: Node must not re-quote the `for` command.
+  const { stdout } = await execFileAsync('cmd.exe', ['/d', '/c', `for %I in ("${dir}") do @echo %~sI`], {
+    windowsVerbatimArguments: true,
+  });
+  const short = stdout.trim();
+  return short && short.toLowerCase() !== dir.toLowerCase() ? short : null;
 }
 
 beforeEach(async () => {
@@ -249,6 +267,28 @@ describe('LAN HTTP server', () => {
       headers: apiHeaders(),
     });
     assert.equal(parent.status, 200);
+  });
+
+  it('never serves the app data folder when it is registered by an 8.3 short name', async (t) => {
+    const data = path.join(root, 'AppData', 'WhaleTag');
+    await fsp.mkdir(data, { recursive: true });
+    await fsp.writeFile(path.join(data, 'store.json'), '{"token":"secret"}', 'utf8');
+    const short = await shortSpelling(data);
+    if (short === null) {
+      t.skip('this volume keeps no 8.3 short names');
+      return;
+    }
+    // The server resolves every request with a native realpath, which expands
+    // short names: the registration has to match that spelling too.
+    setProtectedDirs([short]);
+    await boot();
+    await login();
+
+    const file = await request(`/api/file?rootId=r1&id=${encodeEntryId('AppData/WhaleTag/store.json')}`, {
+      headers: apiHeaders(),
+    });
+    assert.equal(file.status, 404);
+    assert.equal(file.text.includes('secret'), false);
   });
 
   it('keeps listing files and reports unavailable sidecar metadata', async () => {

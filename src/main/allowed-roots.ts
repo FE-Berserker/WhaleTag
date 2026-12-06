@@ -169,20 +169,43 @@ function refusedProtected(target: string): string {
  */
 const protectedDirs: string[] = [];
 
-/** Replace the protected folders. Pass real, existing directories. */
+/**
+ * Replace the protected folders. Pass real, existing directories.
+ *
+ * One folder goes in under two spellings, because readers hand in either.
+ * `isProtectedDir` compares spellings and never touches the filesystem: the
+ * LAN server asks with a native `realpath` result, which expands 8.3 short
+ * names (`C:\Users\RUNNER~1`, the spelling `os.tmpdir()` has on a GitHub
+ * Windows runner) and links; the guards in `assertWithinAllowedRoot` ask with
+ * the JS `realpath`, which keeps a short name as written. Registered once,
+ * the other spelling walked straight through.
+ *
+ * Not covered, because it cannot be had without a syscall per check: a path
+ * spelled by a short name under a folder registered by its long name. Such a
+ * path still fails the location check unless the location itself is spelled
+ * the same short way (docs/09 §10).
+ */
 export function setProtectedDirs(dirs: readonly string[]): void {
   protectedDirs.length = 0;
+  const remember = (entry: string): void => {
+    if (!protectedDirs.includes(entry)) protectedDirs.push(entry);
+  };
   for (const dir of dirs ?? []) {
     try {
-      protectedDirs.push(foldPath(realpathSync(dir)));
+      remember(foldPath(realpathSync.native(dir)));
     } catch {
-      protectedDirs.push(foldPath(path.resolve(dir)));
+      /* not there (yet): the spelling below still registers it */
+    }
+    try {
+      remember(foldPath(realpathSync(dir)));
+    } catch {
+      remember(foldPath(path.resolve(dir)));
     }
   }
 }
 
 /**
- * True when `target` is (or lies below) a protected folder. Filesystem-free:
+ * True when `target` is (or is below) a protected folder. Filesystem-free:
  * compares the normalised spelling, so pass a path that is already resolved
  * when it may contain links (the LAN server hands in a `realpath` result).
  */

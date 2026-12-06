@@ -1,8 +1,10 @@
-import { describe, it, before, after } from 'node:test';
+import { describe, it, before, after, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'path';
 import os from 'os';
-import { promises as fsp } from 'fs';
+import { promises as fsp, realpathSync } from 'fs';
+import { execFile } from 'child_process';
+import { promisify } from 'util';
 
 import {
   isMetaPath,
@@ -893,5 +895,152 @@ describe('dir-watcher index settle hook', () => {
       setFulltextRoots([]);
       syncWatchedRoots([]);
     }
+  });
+});
+
+/**
+ * The 8.3 short spelling of a folder (`C:\Users\RUNNER~1\...`): the spelling
+ * `os.tmpdir()` has on a GitHub Windows runner. Null when this is not Windows
+ * or the volume keeps no short names.
+ */
+async function shortSpelledDir(): Promise<{ root: string; remove: string } | null> {
+  if (process.platform !== 'win32') return null;
+  const differsFromCanonical = (p: string): boolean =>
+    realpathSync.native(p).toLowerCase() !== path.resolve(p).toLowerCase();
+  const tmp = os.tmpdir();
+  if (differsFromCanonical(tmp)) {
+    // Already the runner's spelling: anything created below it is spelled the
+    // same way.
+    const below = await fsp.mkdtemp(path.join(tmp, 'whale-watch-'));
+    return { root: below, remove: below };
+  }
+  const long = await fsp.mkdtemp(path.join(tmp, 'whale-watch-a-rather-long-directory-name-'));
+  const short = await shortSpelling(long);
+  if (short !== null) return { root: short, remove: long };
+  await fsp.rm(long, { recursive: true, force: true });
+  return null;
+}
+
+const execFileAsync = promisify(execFile);
+
+/**
+ * The 8.3 short spelling of an existing folder (`C:\Users\RUNNER~1\...`), or
+ * null when this is not Windows or the volume keeps no short names.
+ */
+async function shortSpelling(dir: string): Promise<string | null> {
+  if (process.platform !== 'win32') return null;
+  // Verbatim arguments: Node must not re-quote the `for` command.
+  const { stdout } = await execFileAsync('cmd.exe', ['/d', '/c', `for %I in ("${dir}") do @echo %~sI`], {
+    windowsVerbatimArguments: true,
+  });
+  const short = stdout.trim();
+  return short && short.toLowerCase() !== dir.toLowerCase() ? short : null;
+}
+
+/**
+ * `fs.watch` reports names relative to the path it was handed, and libuv on
+ * Windows cuts them out of the canonical path by the LENGTH of that path. For
+ * a root spelled by an 8.3 short name every name came back as the tail of the
+ * long path: the broadcast named folders that do not exist, and the full-text
+ * rebuild never matched its root.
+ */
+describe('dir-watcher: a root spelled by an 8.3 short name', () => {
+  let root = '';
+  let removal = '';
+  let available = false;
+  let events: DirChangedEvent[];
+  let calls: string[];
+  let origRequest: typeof indexWorkerHost.request;
+
+  before(async () => {
+    const spelled = await shortSpelledDir();
+    available = spelled !== null;
+    if (!spelled) return;
+    root = spelled.root;
+    removal = spelled.remove;
+    assert.notEqual(root.toLowerCase(), realpathSync.native(root).toLowerCase(), 'the root is not spelled canonically');
+    await fsp.mkdir(path.join(root, 'sub'), { recursive: true });
+  });
+
+  after(async () => {
+    syncWatchedRoots([]);
+    setFulltextRoots([]);
+    if (removal) await fsp.rm(removal, { recursive: true, force: true }).catch(() => undefined);
+  });
+
+  beforeEach(() => {
+    events = [];
+    calls = [];
+    setDirChangedBroadcast((ev) => events.push(ev));
+    origRequest = indexWorkerHost.request;
+    (indexWorkerHost as { request: unknown }).request = async (op: string) => {
+      calls.push(op);
+      if (op === 'index:status') return { count: 1, ready: true, exists: true };
+      if (op === 'fulltext:has') return true;
+      return undefined;
+    };
+  });
+
+  afterEach(() => {
+    (indexWorkerHost as { request: unknown }).request = origRequest;
+    setDirChangedBroadcast(null);
+  });
+
+  /** Every name the watcher reported names something that exists under the
+   *  root: none is the tail of the canonical path. */
+  async function assertNamesExistUnderRoot(): Promise<void> {
+    for (const reported of events.flatMap((e) => e.paths)) {
+      await assert.doesNotReject(
+        () => fsp.stat(path.join(root, reported)),
+        `reported name "${reported}" does not exist under the root`
+      );
+    }
+  }
+
+  it('reports names relative to the root and rebuilds the full-text root below it (recursive watch)', async (t) => {
+    if (!available) {
+      t.skip('this machine has no 8.3 short name to test with');
+      return;
+    }
+    setFulltextRoots([path.join(root, 'sub')]);
+    syncWatchedRoots([root]);
+    assert.equal(_watchModeForTest(root), 'recursive');
+
+    await fsp.writeFile(path.join(root, 'sub', 'x.txt'), 'x');
+    await waitFor(
+      () => events.flatMap((e) => e.paths).includes('sub/x.txt'),
+      'the change, named relative to the root'
+    );
+    await assertNamesExistUnderRoot();
+    assert.ok(events.every((e) => e.rootPath === root), 'the broadcast keeps the configured spelling');
+    await waitFor(() => calls.includes('fulltext:build'), 'the full-text root below it to be rebuilt');
+  });
+
+  it('reports names relative to the root and follows new folders (per-directory watch)', async (t) => {
+    if (!available) {
+      t.skip('this machine has no 8.3 short name to test with');
+      return;
+    }
+    assert.equal(_startWatchForcedPerDirForTest(root), true);
+    assert.equal(_watchModeForTest(root), 'per-dir');
+    await waitFor(() => (_dirWatcherCountForTest(root) ?? 0) === 2, 'one watcher per real folder');
+
+    await fsp.writeFile(path.join(root, 'sub', 'y.txt'), 'y');
+    await waitFor(
+      () => events.flatMap((e) => e.paths).includes('sub/y.txt'),
+      'a change under the short-spelled root, named relative to it'
+    );
+    await assertNamesExistUnderRoot();
+
+    // A folder created after the initial walk is followed: its first file is
+    // reported too.
+    events.length = 0;
+    await fsp.mkdir(path.join(root, 'fresh'));
+    await fsp.writeFile(path.join(root, 'fresh', 'z.txt'), 'z');
+    await waitFor(
+      () => events.flatMap((e) => e.paths).includes('fresh/z.txt'),
+      'the first file in a folder created after the walk'
+    );
+    await assertNamesExistUnderRoot();
   });
 });

@@ -131,7 +131,7 @@ Edit 工具在 Windows 偶发写入 `\0` null 字节。修法:用 Write 重写�
 
 ## 10. allowedRoots / symlink 逃逸
 
-`sync` symlink 让 allowedRoots 校验看似通过实际写入旁路:必须用 `fs.realpathSync` 解析目标(不存在则递归解析存在的父目录再拼尾部);`setAllowedRoots` 也对 root 做 `realpathSync`(不可达 fallback `path.resolve`)。
+`sync` symlink 让 allowedRoots 校验看似通过实际写入旁路:必须用 `fs.realpathSync` 解析目标(不存在则递归解析存在的父目录再拼尾部);`setAllowedRoots` 也对 root 做 `realpathSync`(不可达 fallback `path.resolve`)。注意 JS 的 `realpathSync` **不展开** 8.3 短名,而 `fsp.realpath` / `realpathSync.native` 会展开——两边的 realpath 结果不能直接互比;`setProtectedDirs` 因此把同一目录按两种拼写各登记一次(见 §39)。
 
 **派生的元数据路径另有自己的闸**([src/main/meta-dir.ts](../src/main/meta-dir.ts),[docs/13](./13-security.md) §2):用户文件的路径过了 `realpath` 校验,不代表 `<dir>/.whale/…` 也过得了——位置里一个 `.whale` junction 就能把索引库、sidecar、缩略图等写到位置之外。现在元数据写入前从所属目录起逐段 `lstat`,遇到链接一律拒绝并提示把链接换成真实文件夹。**已知取舍**:用户自己把 `.whale` 做成链接(想把元数据挪到别处)的布局不再能写入——标签 / 目录元数据 / 标签库仍读得到但改不了;索引算"未建",Build index 与 `whale_build_index` 报同样的错;缩略图不再生成;内置编辑器因写不了修订备份而无法保存。把链接换成真实文件夹即恢复。位置根本身或中间目录是链接不受影响(那是合法布局,仍由用户路径的校验兜底)。
 
@@ -458,3 +458,22 @@ Internal React error: Expected static flag was missing. Please notify the React 
 **修法**:加载 / 缓存 / 刷新逻辑从 `DirectoryTree.tsx` 抽到无头 hook [useDirectoryTreeModel.ts](../src/renderer/components/useDirectoryTreeModel.ts)(reducer + 请求令牌表),规则见 [docs/10-ui.md §17](./10-ui.md);路径匹配统一走 [directory-tree-refresh.ts](../src/renderer/components/directory-tree-refresh.ts) 的 `foldDirKey`(分隔符归一,仅大小写不敏感的文件系统才折叠大小写),`changedParentsToReload` 返回**缓存键的原拼写**;`['']` 与 `[]` 都按"重读全部已加载目录"处理;每个文件夹的响应只在它仍是该文件夹最新请求时落地;所有改目录内容的 IO 入口显式 `refreshTree(path)`,`refreshTree()` = 重读整棵已加载的树(手动刷新同步使用);主列表 `refresh` 改为调用时读 ref;两处去抖共用 [change-coalescer.ts](../src/renderer/domain/change-coalescer.ts)(300 ms 静默 + 1000 ms 最长等待)。
 
 **教训**:跨进程传来的路径没有"规范形式"——`path.join`、原生对话框返回值、`rootPath + '/' + rel` 各有各的拼写。凡是拿路径当 Map 键或做集合比对,都要先过同一个归一化函数,并且比对命中后用**缓存里的键**而不是调用方传入的拼写去写缓存;单测必须包含混合分隔符的真实输入,只用单一分隔符的夹具会把这类错配全放过。另外同一份数据有两个视图时,"刷新 A"的每个入口都要同时刷新 B:不能靠 B 自己的兜底通道,它天然更慢,而且可能整个失效而没人发现。
+
+## 39. 8.3 短名拼写:GitHub runner 上 4 个测试一直失败(2026-12-06)
+
+**症状**:GitHub Actions 的 Windows CI 自 2026-11-21 起连续 12 次全红,本地全绿;失败恒为同样 4 条——`dir-watcher.test.ts` 的"全文根的变更触发 `fulltext:build`"、"最后一次全文重建"、"嵌套目录的事件与新子树"(都是超时等不到事件),`lan/server.test.ts` 的"应用数据目录返回 404"(实际 200)。
+
+**根因**:runner 的 `os.tmpdir()` 是 `C:\Users\RUNNER~1\AppData\Local\Temp`(8.3 短名拼写),测试的临时目录都建在它下面,于是位置根不是规范拼写。两处代码默认了"路径只有一种拼写":
+
+1. **`fs.watch` 报的名字相对于交给它的路径,而 libuv 在 Windows 上按这个路径的字符长度、从规范长路径里截出名字**。根用短名拼写(比长名短)时,截出来的是长路径中间一段的尾巴(如 `l-long-directory-name\p-k1A3jC\sub\a.txt`)——既不是绝对路径,也不相对于根。recursive 模式把它当相对路径广播(广播里是不存在的路径),`isFulltextRootTouched` 永远不匹配 → 正文索引不重建;per-dir 模式 `path.join` 出不存在的路径 → 事件被丢弃,新增的子树不再被跟随。
+2. **JS 的 `fs.realpathSync` 不展开 8.3 短名**(`…\RUNNER~1\…` 原样返回),而 `fsp.realpath` / `realpathSync.native` 返回长名。`setProtectedDirs` 用前者登记、LAN 服务端 `resolveEntry` 用后者询问,`isProtectedDir` 只比拼写 → 永远比不上,应用数据目录保护失效。
+
+不只影响 CI:位置路径本身用短名拼写的用户会遇到同样的"外部改了文件、索引不更新"。
+
+**修法**:
+
+- [dir-watcher.ts](../src/main/dir-watcher.ts):监听句柄按规范路径打开(`watchablePath` = `fs.realpathSync.native`,失败回退原拼写);监听表、广播的 `rootPath`、发给索引的路径仍用配置里的拼写。Windows 把被删 / 被改名的目录本身报成绝对路径时,按根的两种拼写转回相对路径(per-dir 模式再按配置拼写回填,watcher 表的键才对得上)。
+- [allowed-roots.ts](../src/main/allowed-roots.ts):`setProtectedDirs` 同一目录登记两种拼写——native realpath(展开短名与链接)与 JS realpath(保留短名原样)——两种询问方各得其所。**仍未覆盖**:按长名登记、按短名原样询问的路径(不每次查询都做 syscall 就做不到);这种路径仍会被位置校验拒掉,除非位置根本身也用同样的短名拼写。
+- 回归测试:`dir-watcher.test.ts` 用 8.3 短名拼写的根复现两种监听模式(修复前失败);`allowed-roots.test.ts` 与 `lan/server.test.ts` 各加一条短名登记用例;卷不生成短名时跳过。本机复现 CI 条件:把 `TEMP` 指向一个长名目录的短名再跑测试。
+
+**教训**:"同一条路径"在 Windows 上至少有三种拼写(长名、8.3 短名、经链接),JS 的 `fs.realpathSync` 与 `realpathSync.native` 对它们的回答不一样。凡是把路径交给会**回报路径**的 API(`fs.watch`),或把 realpath 的结果跨模块比较,都要先把两侧归到同一种规范形式。测试只在开发者机器的 `os.tmpdir()` 上跑不够——它恰好是规范拼写时,这类问题全部隐身。

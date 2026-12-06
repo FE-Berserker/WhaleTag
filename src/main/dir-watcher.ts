@@ -37,6 +37,12 @@ import { canonicalPathKey, isSameOrDescendantPath } from './path-fold';
  * `filename: null` (fs.watch buffer overflow) degrades to "something under
  * the root changed" (`''`) — consumers treat that as a blanket refresh.
  *
+ * Spelling: the watcher handles are opened on the root's canonical path (the
+ * native `realpath`, see `watchablePath`), because `fs.watch` reports names
+ * relative to the path it was handed and gets them wrong for any other
+ * spelling. Everything else — the watch table, the broadcast, the paths sent
+ * to the index — keeps the configured spelling.
+ *
  * Readers that must not answer from a half-updated index (the MCP search
  * tools) ask {@link whenIndexSettled} first, for the index kind they read: it
  * resolves as soon as that index has nothing left to flush or rebuild, or
@@ -127,6 +133,11 @@ export function isFulltextRootTouched(
 interface RootWatch {
   /** `recursive`: one watcher keyed by the root. `per-dir`: one per folder. */
   mode: 'recursive' | 'per-dir';
+  /**
+   * The root as its watchers see it (see `watchablePath`). Equal to the
+   * configured spelling unless that one is a short name or a link.
+   */
+  realRoot: string;
   watchers: Map<string, fs.FSWatcher>;
   /** Warn once when the per-dir watcher cap is reached. */
   watcherLimitWarned: boolean;
@@ -650,10 +661,63 @@ function queueChange(rootPath: string, w: RootWatch, rel: string): void {
   w.flushTimer.unref?.();
 }
 
+/**
+ * The spelling to hand to `fs.watch`. It reports names relative to the path
+ * it was given, and on Windows libuv cuts them out of the canonical path by
+ * the LENGTH of the given one: for a root spelled by an 8.3 short name
+ * (`C:\Users\RUNNER~1`, what `os.tmpdir()` returns on a GitHub Windows
+ * runner) every name came back as the tail of the long path — the broadcast
+ * named folders that do not exist, and the full-text rebuild never matched
+ * its root. The native realpath expands short names and links. When it fails
+ * (the folder is not there) the caller's own `fs.watch` reports that.
+ */
+function watchablePath(dir: string): string {
+  try {
+    return fs.realpathSync.native(dir);
+  } catch {
+    return dir;
+  }
+}
+
+/** Drop the extended-length prefix Windows reports a folder with. */
+function plainName(filename: string): string {
+  if (filename.startsWith('\\\\?\\UNC\\')) return `\\\\${filename.slice(8)}`;
+  if (filename.startsWith('\\\\?\\')) return filename.slice(4);
+  return filename;
+}
+
+/** True for a `path.relative` result that did not land inside its base. */
+function escapesBase(rel: string): boolean {
+  return !rel || rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel);
+}
+
+/**
+ * `abs` as a path relative to the root — for either spelling of the root,
+ * the configured one and the one its watchers were opened on — or null when
+ * it is the root itself or lies outside it.
+ */
+function relativeUnderRoot(rootPath: string, realRoot: string, abs: string): string | null {
+  for (const base of rootPath === realRoot ? [rootPath] : [rootPath, realRoot]) {
+    const rel = path.relative(base, abs);
+    if (!escapesBase(rel)) return rel.split(path.sep).join('/');
+  }
+  return null;
+}
+
 function onWatchEvent(rootPath: string, w: RootWatch, filename: string | null): void {
-  // fs.watch recursive reports paths relative to the watched root (or null on
-  // buffer overflow — degrade to a blanket refresh marker).
-  queueChange(rootPath, w, filename == null ? '' : filename.split(path.sep).join('/'));
+  // The recursive watcher reports paths relative to the root (or null on
+  // buffer overflow — degrade to a blanket refresh marker). Windows names the
+  // root itself when it is deleted or renamed: that means "everything
+  // changed", not one path.
+  if (filename == null) {
+    queueChange(rootPath, w, '');
+    return;
+  }
+  const name = plainName(filename);
+  const rel = path.isAbsolute(name)
+    ? (relativeUnderRoot(rootPath, w.realRoot, path.normalize(name)) ?? '')
+    : name.split(path.sep).join('/');
+  queueChange(rootPath, w, rel);
 }
 
 /**
@@ -716,7 +780,7 @@ function attachDirWatcher(rootPath: string, w: RootWatch, dir: string): boolean 
     return false;
   }
   try {
-    const watcher = fs.watch(dir, (eventType, filename) =>
+    const watcher = fs.watch(watchablePath(dir), (eventType, filename) =>
       onPerDirEvent(rootPath, w, dir, eventType, filename)
     );
     attachWatcher(rootPath, w, dir, watcher);
@@ -778,12 +842,20 @@ function onPerDirEvent(
   // Windows reports the watched folder itself — sometimes via an extended
   // `\\?\C:\...` path — when that folder is deleted/renamed, so an "absolute
   // filename" must not be joined onto `dir` (that produced junk entries like
-  // `a/b/?/C:/...`).
-  let name = filename;
-  if (name.startsWith('\\\\?\\')) name = name.slice(4);
-  const full = path.isAbsolute(name) ? path.normalize(name) : path.join(dir, name);
-  const rel = path.relative(rootPath, full).split(path.sep).join('/');
-  if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) return;
+  // `a/b/?/C:/...`). A relative name belongs to `dir` as configured; an
+  // absolute one belongs to whichever spelling of the root it names, and is
+  // re-based on the configured one so the watcher map — keyed by configured
+  // paths — still matches.
+  const name = plainName(filename);
+  let full = path.join(dir, name);
+  let rel = path.relative(rootPath, full).split(path.sep).join('/');
+  if (path.isAbsolute(name)) {
+    const under = relativeUnderRoot(rootPath, w.realRoot, path.normalize(name));
+    if (under === null) return;
+    rel = under;
+    full = path.join(rootPath, under);
+  }
+  if (escapesBase(rel)) return;
   queueChange(rootPath, w, rel);
   // Directories added/removed/renamed while running need watcher bookkeeping:
   // a new folder must get its own watcher, and a deleted one must release the
@@ -798,6 +870,7 @@ function onPerDirEvent(
 function startWatch(rootPath: string, forcePerDir = false): RootWatch | null {
   const w: RootWatch = {
     mode: 'recursive',
+    realRoot: watchablePath(rootPath),
     watchers: new Map(),
     watcherLimitWarned: false,
     pending: new Set(),
@@ -814,7 +887,7 @@ function startWatch(rootPath: string, forcePerDir = false): RootWatch | null {
   };
   if (!forcePerDir) {
     try {
-      const watcher = fs.watch(rootPath, { recursive: true }, (_event, filename) =>
+      const watcher = fs.watch(w.realRoot, { recursive: true }, (_event, filename) =>
         onWatchEvent(rootPath, w, filename)
       );
       attachWatcher(rootPath, w, rootPath, watcher);
