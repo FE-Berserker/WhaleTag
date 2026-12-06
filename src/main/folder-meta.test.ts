@@ -128,3 +128,29 @@ describe('folder metadata store (wsm.json)', () => {
     }
   });
 });
+
+describe('folder metadata store: a `.whale` that is a link', () => {
+  it('refuses to write through the link, so no wsm.json lands elsewhere', async () => {
+    const dir = await tmpDir();
+    const elsewhere = await tmpDir();
+    const link = path.join(dir, META_DIR);
+    try {
+      const foreign = path.join(elsewhere, META_DIR);
+      await fsp.mkdir(foreign, { recursive: true });
+      await fsp.symlink(
+        foreign,
+        link,
+        process.platform === 'win32' ? 'junction' : 'dir'
+      );
+      await assert.rejects(
+        writeFolderMeta(dir, { tags: ['x'] }),
+        /symbolic link or junction/
+      );
+      assert.deepEqual(await fsp.readdir(foreign), []);
+    } finally {
+      await fsp.rm(link, { force: true }); // the link itself, never its target
+      await fsp.rm(dir, { recursive: true, force: true });
+      await fsp.rm(elsewhere, { recursive: true, force: true });
+    }
+  });
+});

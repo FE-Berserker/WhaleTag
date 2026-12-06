@@ -9,6 +9,7 @@ import {
   assertNotLocationRoot,
   assertWithinAllowedRoot,
   assertWritable,
+  assertWritableResolved,
   getRawAllowedRoots,
   isConfiguredRoot,
   isReadOnlyPath,
@@ -497,5 +498,77 @@ describe('read-only locations', () => {
       setReadOnlyRoots([]);
       await fsp.rm(dir, { recursive: true, force: true });
     }
+  });
+
+  it('refuses a link in a writable location that leads into a read-only one', async () => {
+    // The delete / move / copy targets here are spelled inside a WRITABLE
+    // location; only the disk knows they land in the read-only one. The guard
+    // resolves every in-location path before it answers, existing or not.
+    const writable = await tmpDir();
+    const locked = await tmpDir();
+    try {
+      await fsp.mkdir(path.join(locked, 'sub'));
+      const link = path.join(writable, 'shortcut');
+      await fsp.symlink(locked, link, process.platform === 'win32' ? 'junction' : 'dir');
+      setAllowedRoots([writable, locked]);
+      setReadOnlyRoots([locked]);
+
+      const throughTheLink = [
+        path.join(link, 'sub', 'victim.txt'),
+        path.join(link, 'note.txt'),
+        path.join(link, 'new', 'note.txt'),
+        link,
+      ];
+      for (const target of throughTheLink) {
+        assert.equal(isReadOnlyPath(target), true, `isReadOnlyPath(${target})`);
+        assert.throws(() => assertWritable(target), /read-only/, target);
+      }
+      assert.doesNotThrow(() => assertWritable(path.join(writable, 'note.txt')));
+    } finally {
+      setAllowedRoots([]);
+      setReadOnlyRoots([]);
+      await fsp.rm(writable, { recursive: true, force: true });
+      await fsp.rm(locked, { recursive: true, force: true });
+    }
+  });
+
+  it('assertWritableResolved refuses a path outside every location that leads into a read-only one', async () => {
+    // A "Save image as…" target folder is not a location, so isReadOnlyPath
+    // never looks at it (see the UNC guard test above). The resolved check is
+    // for that path alone: it follows a junction and still enforces the mark.
+    const locked = await tmpDir();
+    const picked = await tmpDir();
+    const open = await tmpDir();
+    try {
+      const toLocked = path.join(picked, 'to-locked');
+      const toOpen = path.join(picked, 'to-open');
+      await fsp.symlink(locked, toLocked, process.platform === 'win32' ? 'junction' : 'dir');
+      await fsp.symlink(open, toOpen, process.platform === 'win32' ? 'junction' : 'dir');
+      setAllowedRoots([locked]);
+      setReadOnlyRoots([locked]);
+
+      assert.equal(isReadOnlyPath(path.join(toLocked, 'out.png')), false);
+      assert.equal(isReadOnlyPath(picked), false);
+      assert.throws(() => assertWritableResolved(path.join(toLocked, 'out.png')), /read-only/);
+      assert.throws(() => assertWritableResolved(toLocked), /read-only/);
+      assert.doesNotThrow(() => assertWritableResolved(path.join(picked, 'out.png')));
+      assert.doesNotThrow(() => assertWritableResolved(path.join(toOpen, 'out.png')));
+    } finally {
+      setAllowedRoots([]);
+      setReadOnlyRoots([]);
+      await fsp.rm(path.join(picked, 'to-locked'), { force: true });
+      await fsp.rm(path.join(picked, 'to-open'), { force: true });
+      await fsp.rm(picked, { recursive: true, force: true });
+      await fsp.rm(open, { recursive: true, force: true });
+      await fsp.rm(locked, { recursive: true, force: true });
+    }
+  });
+
+  it('assertWritableResolved has nothing to refuse while no location is read-only', () => {
+    setAllowedRoots([]);
+    setReadOnlyRoots([]);
+    assert.doesNotThrow(() =>
+      assertWritableResolved(path.join(os.tmpdir(), 'not-a-location', 'out.png'))
+    );
   });
 });

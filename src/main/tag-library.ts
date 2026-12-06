@@ -4,6 +4,7 @@ import { META_DIR } from '../shared/whale-meta';
 import { atomicWriteJson } from './atomic-write';
 import { withLock } from './dir-lock';
 import { readJsonForMerge } from './merge-read';
+import { assertRealMetaPath } from './meta-dir';
 
 /**
  * Per-location tag library (`.whale/wtaglib.json`).
@@ -161,12 +162,15 @@ export async function setTagLibraryDescription(
   description: string
 ): Promise<void> {
   await withLock(locationRoot, async () => {
+    // wtaglib.json is written, and when the library empties removed, below —
+    // never through a `.whale` that is a link (meta-dir.ts).
+    const target = wtaglibPath(locationRoot);
+    assertRealMetaPath(locationRoot, target);
     const current = await readDescriptionsForMerge(locationRoot);
     const next: Record<string, string> = { ...current };
     const trimmed = description.trim();
     if (trimmed) next[tag] = trimmed;
     else delete next[tag];
-    const target = wtaglibPath(locationRoot);
     if (Object.keys(next).length === 0) {
       await removeOrEmptyLibrary(target, () => ({
         version: TAG_LIBRARY_VERSION,
@@ -197,6 +201,7 @@ export async function clearTagLibraryDescription(
     const next: Record<string, string> = { ...current };
     delete next[tag];
     const target = wtaglibPath(locationRoot);
+    assertRealMetaPath(locationRoot, target);
     if (isTagLibraryEmpty({ version: TAG_LIBRARY_VERSION, descriptions: next })) {
       await removeOrEmptyLibrary(target, () => ({
         version: TAG_LIBRARY_VERSION,

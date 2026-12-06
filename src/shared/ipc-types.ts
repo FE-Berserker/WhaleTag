@@ -283,10 +283,12 @@ export interface WhaleApi {
   /** Distinct tags across the index (for the advanced-search tag picker). */
   indexTags: (rootPath: string) => Promise<string[]>;
   /** Index status: row count, whether it has content (`ready`), and whether an
-   *  index was ever built (`exists` — the flag incremental rebuilds gate on). */
+   *  index was ever built (`exists` — the flag incremental rebuilds gate on).
+   *  `error` explains an index that cannot be used (`.whale` is a link); the
+   *  status then reads as not built. */
   indexStatus: (
     rootPath: string
-  ) => Promise<{ count: number; ready: boolean; exists: boolean }>;
+  ) => Promise<{ count: number; ready: boolean; exists: boolean; error?: string }>;
   /** Server-pushed build progress for `buildLocationIndex` /
    *  `buildFulltextIndex` (docs/04 §10). Returns an unsubscribe function. */
   onIndexProgress: (cb: (ev: IndexProgressEvent) => void) => () => void;

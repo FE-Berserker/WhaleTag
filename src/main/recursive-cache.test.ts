@@ -194,3 +194,52 @@ describe('recursive-cache (P1-3)', () => {
     }
   });
 });
+
+describe('recursive cache: a `.whale` that is a link', () => {
+  it('reads no cache through the link, writes none, and deletes nothing behind it', async () => {
+    const root = await tmpRoot();
+    const elsewhere = await tmpRoot();
+    const link = path.join(root, META_DIR);
+    try {
+      // Somebody else's scan cache sits where ours would go, and it claims to
+      // be a fresh scan of this very folder.
+      const foreign = path.join(elsewhere, INDEX_RECURSIVE_DIR);
+      await fsp.mkdir(foreign, { recursive: true });
+      await fsp.writeFile(
+        path.join(foreign, 'd3.json'),
+        JSON.stringify({
+          entries: [fakeEntry(root, 'planted.txt')],
+          folderMtime: (await fsp.stat(root)).mtimeMs,
+          dirPath: root,
+        })
+      );
+      await fsp.symlink(
+        elsewhere,
+        link,
+        process.platform === 'win32' ? 'junction' : 'dir'
+      );
+
+      let scans = 0;
+      const scan = async (dir: string) => {
+        scans += 1;
+        return [fakeEntry(dir, 'real.txt')];
+      };
+      const first = await loadRecursiveScan(root, 3, scan);
+      assert.equal(scans, 1, 'the planted cache counts as absent');
+      assert.deepEqual(
+        first.map((entry) => entry.name),
+        ['real.txt']
+      );
+      await loadRecursiveScan(root, 3, scan);
+      assert.equal(scans, 2, 'nothing was cached behind the link, so it scans again');
+      assert.deepEqual(await fsp.readdir(foreign), ['d3.json']);
+
+      await invalidateRecursiveScan(path.join(root, 'child', 'x.txt'));
+      assert.deepEqual(await fsp.readdir(foreign), ['d3.json'], 'not removed through the link');
+    } finally {
+      await fsp.rm(link, { force: true }); // the link itself, never its target
+      await fsp.rm(root, { recursive: true, force: true });
+      await fsp.rm(elsewhere, { recursive: true, force: true });
+    }
+  });
+});

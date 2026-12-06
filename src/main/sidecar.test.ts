@@ -716,3 +716,57 @@ describe('LAN read-only sidecar reads', () => {
     }
   });
 });
+
+describe('sidecar store: a `.whale` that is a link', () => {
+  it('keeps tags readable but refuses every write through the link', async () => {
+    const dir = await tmpDir();
+    const elsewhere = await tmpDir();
+    const link = path.join(dir, META_DIR);
+    try {
+      // What the linked folder holds is somebody else's sidecar store.
+      await fsp.mkdir(path.join(elsewhere, META_DIR), { recursive: true });
+      const theirs = {
+        version: SIDECAR_VERSION,
+        files: { 'theirs.txt': { tags: ['theirs'] } },
+      };
+      await fsp.writeFile(wsd(elsewhere), JSON.stringify(theirs));
+      await fsp.symlink(
+        path.join(elsewhere, META_DIR),
+        link,
+        process.platform === 'win32' ? 'junction' : 'dir'
+      );
+
+      // Reading is not a write: the tags behind the link still show.
+      assert.deepEqual((await readSidecar(filePath(dir, 'theirs.txt')))?.tags, [
+        'theirs',
+      ]);
+
+      const mine = filePath(dir, 'mine.txt');
+      await assert.rejects(
+        writeSidecar(mine, { tags: ['mine'] }),
+        /symbolic link or junction/
+      );
+      await assert.rejects(
+        updateFileTags(mine, (tags) => [...tags, 'mine']),
+        /symbolic link or junction/
+      );
+      await assert.rejects(
+        removeSidecar(filePath(dir, 'theirs.txt')),
+        /symbolic link or junction/
+      );
+
+      assert.deepEqual(
+        JSON.parse(await fsp.readFile(wsd(elsewhere), 'utf8')),
+        theirs,
+        'nothing written or removed through the link'
+      );
+      assert.deepEqual(await fsp.readdir(path.join(elsewhere, META_DIR)), [
+        'wsd.json',
+      ]);
+    } finally {
+      await fsp.rm(link, { force: true }); // the link itself, never its target
+      await fsp.rm(dir, { recursive: true, force: true });
+      await fsp.rm(elsewhere, { recursive: true, force: true });
+    }
+  });
+});

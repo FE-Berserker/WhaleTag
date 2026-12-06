@@ -27,6 +27,7 @@ import { withLock } from '../dir-lock';
 import {
   assertNotLocationRoot,
   assertWritable,
+  assertWritableResolved,
   assertWithinAllowedRoot,
 } from '../allowed-roots';
 import { foldPath, isSameOrDescendantPath } from '../path-fold';
@@ -68,13 +69,18 @@ export async function createTextFile(filePath: string, content: string): Promise
  * Inside the locations this is an ordinary write. Outside them the only path
  * that passes is one the user just named in the native "Save image as…"
  * dialog — main handed it to the renderer and takes it back once
- * (picked-sources.ts). A read-only location still refuses, picked or not.
+ * (picked-sources.ts). A read-only location still refuses, picked or not,
+ * including through a junction in the picked folder (assertWritableResolved).
  */
 export async function writeBinaryFile(filePath: string, base64: string): Promise<void> {
-  if (!isPickedFile(filePath)) {
+  if (isPickedFile(filePath)) {
+    // Deliberately outside every location: no lexical fence. Resolve the path
+    // instead, so the read-only mark holds wherever the write really lands.
+    assertWritableResolved(filePath);
+  } else {
     assertWithinAllowedRoot(filePath);
+    assertWritable(filePath);
   }
-  assertWritable(filePath);
   await atomicWriteBytes(filePath, Buffer.from(base64, 'base64'));
 }
 

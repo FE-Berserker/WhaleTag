@@ -19,6 +19,7 @@ import {
   assertWithinAllowedRoot,
   isReadOnlyPath,
 } from './allowed-roots';
+import { assertRealMetaPath, metaPathIsReal } from './meta-dir';
 import type {
   RecoverCorruptSidecarRequest,
   RecoverCorruptSidecarResult,
@@ -236,8 +237,12 @@ async function migrateLatLngInPlace(
   // migrateLegacySidecars below): hand back the migrated map in memory only.
   // Persisting here used to throw on truly read-only media, and because that
   // error carried no sidecar issue the whole directory's tags looked lost.
-  // The legacy fields are re-migrated on every load, cheaply.
-  if (isReadOnlyPath(dirPath)) return next;
+  // The legacy fields are re-migrated on every load, cheaply. A `.whale` that
+  // is a link gets the same treatment: the tags stay readable, nothing is
+  // written through the link (meta-dir.ts).
+  if (isReadOnlyPath(dirPath) || !metaPathIsReal(dirPath, wsdPath(dirPath))) {
+    return next;
+  }
   // Pre-lock migrated snapshot: the answer of last resort if wsd.json
   // disappears before the locked re-read (see below).
   const snapshot = next;
@@ -279,12 +284,18 @@ function isSidecarEmpty(meta: SidecarMeta): boolean {
  * map normally deletes the file; a recovered directory with retained legacy
  * sidecars keeps an empty aggregate so deleting its last tag cannot resurrect
  * the legacy entries on the next read.
+ *
+ * Every sidecar write of this module funnels through here, so this is where
+ * the metadata path itself is checked: a `.whale` that is a link would send
+ * the tags — the user's data — somewhere else, and a removal here would delete
+ * somebody else's file (meta-dir.ts).
  */
 async function persistWsd(
   dirPath: string,
   files: Record<string, SidecarMeta>
 ): Promise<void> {
   const target = wsdPath(dirPath);
+  assertRealMetaPath(dirPath, target);
   if (Object.keys(files).length === 0) {
     const legacy = await readLegacySidecars(dirPath);
     if (legacy.paths.length === 0) {
@@ -373,7 +384,9 @@ async function migrateLegacySidecars(
   // merged map and renames/removes the legacy `.json` files. Hand the parsed
   // tags back as-is instead — they stay visible in the UI, and the legacy files
   // are simply never touched (they are re-parsed on each load, cheaply).
-  if (isReadOnlyPath(dirPath)) {
+  // The same for a `.whale` that is a link: the legacy files behind it are not
+  // ours to remove, and wsd.json must not be written through it.
+  if (isReadOnlyPath(dirPath) || !metaPathIsReal(dirPath, wsdPath(dirPath))) {
     return legacy.files;
   }
 
@@ -728,6 +741,9 @@ export async function recoverCorruptSidecar({
   const target = wsdPath(dirPath);
   assertWithinAllowedRoot(dirPath);
   assertWithinAllowedRoot(target);
+  // The backup lands beside wsd.json and the rewrite replaces it: neither may
+  // go through a linked `.whale`.
+  assertRealMetaPath(dirPath, target);
   return withLock(dirPath, async () => {
     const bytes = await readWsdBytes(dirPath);
     // Valid, blank, and missing sidecars need no recovery. In particular this
@@ -875,9 +891,12 @@ export async function removeSidecar(filePath: string): Promise<void> {
   await withLock(dir, async () => {
     const wsd = await loadWsd(dir);
     if (!wsd?.files || !hasEntry(wsd.files, name)) {
-      await fsp
-        .rm(legacySidecarPath(filePath), { force: true })
-        .catch(() => undefined);
+      const legacy = legacySidecarPath(filePath);
+      // Only through a real `.whale`: a link there makes this somebody else's
+      // `<file>.json` we would be deleting.
+      if (metaPathIsReal(dir, legacy)) {
+        await fsp.rm(legacy, { force: true }).catch(() => undefined);
+      }
       return;
     }
     const next = { ...wsd.files };

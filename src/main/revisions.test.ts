@@ -365,3 +365,57 @@ describe('revision history', () => {
     }
   });
 });
+
+describe('revision history: a `.whale` that is a link', () => {
+  it('refuses to back up through the link', async () => {
+    const dir = await tmpDir();
+    const elsewhere = await tmpDir();
+    const link = path.join(dir, META_DIR);
+    try {
+      const filePath = path.join(dir, 'note.txt');
+      await fsp.writeFile(filePath, 'v1');
+      await fsp.symlink(
+        elsewhere,
+        link,
+        process.platform === 'win32' ? 'junction' : 'dir'
+      );
+      await assert.rejects(backupRevision(filePath), /symbolic link or junction/);
+      assert.deepEqual(
+        await fsp.readdir(elsewhere),
+        [],
+        'no revision folder created behind the link'
+      );
+    } finally {
+      await fsp.rm(link, { force: true }); // the link itself, never its target
+      await fsp.rm(dir, { recursive: true, force: true });
+      await fsp.rm(elsewhere, { recursive: true, force: true });
+    }
+  });
+
+  it('leaves the files a redirected revisions folder points at alone', async () => {
+    const root = await tmpDir();
+    const elsewhere = await tmpDir();
+    const revRoot = path.join(root, META_DIR, 'revisions');
+    try {
+      // The location's `.whale/revisions` is a link to somebody else's folder,
+      // which holds an old file a cleanup pass would otherwise delete.
+      await fsp.mkdir(path.join(root, META_DIR), { recursive: true });
+      const old = path.join(elsewhere, '2026-01-01T00-00-00.000Z.txt');
+      await fsp.writeFile(old, 'keep');
+      await touchMtime(old, new Date('2026-01-01T00:00:00Z'));
+      await fsp.symlink(
+        elsewhere,
+        revRoot,
+        process.platform === 'win32' ? 'junction' : 'dir'
+      );
+
+      await cleanupRevisionsForLocation(root, 1);
+      assert.equal(await fsp.readFile(old, 'utf8'), 'keep');
+      assert.deepEqual(await fsp.readdir(elsewhere), [path.basename(old)]);
+    } finally {
+      await fsp.rm(revRoot, { force: true }); // the link itself, never its target
+      await fsp.rm(root, { recursive: true, force: true });
+      await fsp.rm(elsewhere, { recursive: true, force: true });
+    }
+  });
+});

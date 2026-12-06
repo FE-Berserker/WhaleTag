@@ -8,6 +8,7 @@ import {
 import { atomicWriteJson } from './atomic-write';
 import { withLock } from './dir-lock';
 import { readJsonForMerge } from './merge-read';
+import { assertRealMetaPath } from './meta-dir';
 
 /**
  * Per-folder metadata store (`.whale/wsm.json`). Holds a single folder's
@@ -74,6 +75,9 @@ export async function writeFolderMeta(
   dirPath: string,
   patch: Partial<FolderMeta>
 ): Promise<void> {
+  // wsm.json is written, and on an empty merge removed, by the code below:
+  // neither through a `.whale` that is a link (meta-dir.ts).
+  assertRealMetaPath(dirPath, wsmPath(dirPath));
   await withLock(dirPath, async () => {
     // Merge-safe read: an unreadable wsm.json must not be treated as "empty",
     // or the next single-field patch would rewrite the file with just that one

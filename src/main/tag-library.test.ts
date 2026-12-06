@@ -140,3 +140,48 @@ describe('location tag library (wtaglib.json)', () => {
     }
   });
 });
+
+describe('location tag library: a `.whale` that is a link', () => {
+  it('keeps descriptions readable but refuses to write through the link', async () => {
+    const dir = await tmpDir();
+    const elsewhere = await tmpDir();
+    const link = path.join(dir, META_DIR);
+    try {
+      // Somebody else's tag library, reachable as this location's `.whale`.
+      const foreign = path.join(elsewhere, META_DIR);
+      await fsp.mkdir(foreign, { recursive: true });
+      await fsp.writeFile(
+        path.join(foreign, 'wtaglib.json'),
+        JSON.stringify({ version: 1, descriptions: { a: 'first' } })
+      );
+      await fsp.symlink(
+        foreign,
+        link,
+        process.platform === 'win32' ? 'junction' : 'dir'
+      );
+
+      // Reading is not a write: the descriptions behind the link still show.
+      assert.deepEqual(await readTagLibrary(dir), { a: 'first' });
+
+      await assert.rejects(
+        setTagLibraryDescription(dir, 'b', 'second'),
+        /symbolic link or junction/
+      );
+      await assert.rejects(
+        clearTagLibraryDescription(dir, 'a'),
+        /symbolic link or junction/
+      );
+      // Nothing to clear stays a no-op rather than a refusal.
+      await clearTagLibraryDescription(dir, 'missing');
+
+      assert.deepEqual(
+        JSON.parse(await fsp.readFile(path.join(foreign, 'wtaglib.json'), 'utf8')),
+        { version: 1, descriptions: { a: 'first' } }
+      );
+    } finally {
+      await fsp.rm(link, { force: true }); // the link itself, never its target
+      await fsp.rm(dir, { recursive: true, force: true });
+      await fsp.rm(elsewhere, { recursive: true, force: true });
+    }
+  });
+});

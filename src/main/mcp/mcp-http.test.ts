@@ -1839,4 +1839,57 @@ describe('mcp tool index consistency (docs/21 §5)', () => {
       console.warn = warn;
     }
   });
+
+  it('refuses to build into a `.whale` that is a link, and says so in whale_roots', async (t) => {
+    removeIndexFile();
+    const outside = await fs.promises.realpath(
+      await fs.promises.mkdtemp(path.join(os.tmpdir(), 'whale-mcp-outside-'))
+    );
+    const link = path.join(ROOT, '.whale');
+    try {
+      // A junction needs no symlink privilege on Windows.
+      try {
+        await fs.promises.symlink(outside, link, process.platform === 'win32' ? 'junction' : 'dir');
+      } catch (error) {
+        t.skip(`directory links cannot be created here: ${(error as Error).message}`);
+        return;
+      }
+
+      const { client } = await connectClient();
+      try {
+        const before = workerRequests.length;
+        const build = await client.callTool({ name: 'whale_build_index', arguments: { rootPath: ROOT } });
+        assert.equal(build.isError, true, textOf(build));
+        assert.match(textOf(build), /symbolic link or junction/);
+        assert.deepEqual(requestsSince(before), [], 'the build stops before any walk');
+        assert.deepEqual(await fs.promises.readdir(outside), [], 'no index lands behind the link');
+
+        // What the index worker reports for such a location — indexStatus
+        // refuses the redirected store — is relayed as "unusable", not as
+        // "never built": a build would bounce into the same refusal.
+        workerReplies.set('index:status', {
+          count: 0,
+          ready: false,
+          exists: false,
+          error: `${link} is a symbolic link or junction: WhaleTag would write its metadata outside ${ROOT}.`,
+        });
+        const roots = await client.callTool({ name: 'whale_roots', arguments: {} });
+        const listed = jsonOf<{
+          roots: Array<{ rootPath: string; exists: boolean; error?: string; hint?: string }>;
+        }>(roots);
+        const entry = listed.roots.find((item) => item.rootPath === ROOT);
+        assert.equal(entry?.exists, false);
+        assert.match(entry?.error ?? '', /symbolic link or junction/);
+        assert.match(entry?.hint ?? '', /unusable/);
+        assert.doesNotMatch(entry?.hint ?? '', /call whale_build_index/);
+      } finally {
+        await client.close();
+      }
+    } finally {
+      // The link goes first, so removing the location cannot be led into the
+      // other tree.
+      await fs.promises.rm(link, { force: true }).catch(() => undefined);
+      await fs.promises.rm(outside, { recursive: true, force: true });
+    }
+  });
 });

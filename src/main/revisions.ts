@@ -3,6 +3,7 @@ import { existsSync, promises as fsp } from 'fs';
 import { META_DIR } from '../shared/whale-meta';
 import { atomicWriteBytes } from './atomic-write';
 import { foldPath, isSameOrDescendantPath } from './path-fold';
+import { metaDirRedirect, metaPathIsReal } from './meta-dir';
 import type { RevisionInfo } from '../shared/extension-types';
 
 const REVISIONS_DIR = 'revisions';
@@ -123,6 +124,12 @@ export async function backupRevision(filePath: string): Promise<void> {
   const ext = path.extname(filePath);
   const revDir = revisionsDirFor(filePath);
 
+  // The same refusal as restore and delete (assertRevisionFolderIsReal): a
+  // `.whale` or `revisions` that is a link must not receive the backup — nor
+  // have an existing file there overwritten under a fresh revision name. The
+  // non-throwing walk fits here because the folders may not exist yet.
+  const redirect = metaDirRedirect(path.dirname(path.resolve(filePath)), revDir);
+  if (redirect) throw redirect;
   await fsp.mkdir(revDir, { recursive: true });
   const timestamp = nextTimestamp(revDir, ext);
   const revPath = path.join(revDir, `${timestamp}${ext}`);
@@ -235,6 +242,10 @@ export async function cleanupRevisionsForLocation(
   const cutoff = Date.now() - maxAgeDays * 24 * 60 * 60 * 1000;
   const revRoot = path.join(locationRoot, META_DIR, REVISIONS_DIR);
   if (!existsSync(revRoot)) return;
+  // `cleanupDir` removes files: behind a linked `.whale` (or `revisions`) those
+  // would be somebody else's. The read/restore/delete side refuses the same
+  // layout (assertRevisionFolderIsReal).
+  if (!metaPathIsReal(locationRoot, revRoot)) return;
   try {
     await cleanupDir(revRoot, cutoff);
   } catch (error) {

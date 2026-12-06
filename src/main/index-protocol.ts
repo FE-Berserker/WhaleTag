@@ -97,7 +97,12 @@ export type IndexWorkerResult =
       op: 'index:readonly-tags';
       result: { tags: string[]; indexUnavailable: boolean };
     }
-  | { op: 'index:status'; result: { count: number; ready: boolean; exists: boolean } }
+  /** `error` is set when `.whale` is a link: the index reads as not built
+   *  (`exists: false`) and the message says what to fix (meta-dir.ts). */
+  | {
+      op: 'index:status';
+      result: { count: number; ready: boolean; exists: boolean; error?: string };
+    }
   | { op: 'index:close'; result: void }
   | { op: 'index:shutdown'; result: void }
   | { op: 'fulltext:build'; result: { count: number } }

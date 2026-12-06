@@ -876,6 +876,52 @@ describe('index-db (SQLite + FTS5 trigram)', () => {
     }
   });
 
+  it('refuses a `.whale` that is a link: nothing is written or read through it', async () => {
+    const root = await tmpRoot();
+    const outside = await tmpRoot();
+    const linkKind = process.platform === 'win32' ? 'junction' : 'dir';
+    try {
+      await fsp.symlink(path.join(outside, '.whale'), path.join(root, '.whale'), linkKind);
+
+      // No index on the far side: the status reads as "never indexed" and says
+      // why, so the watcher stays quiet and the UI can explain it.
+      const status = indexStatus(root);
+      assert.equal(status.exists, false);
+      assert.match(status.error ?? '', /symbolic link or junction/);
+      assert.equal(hasFulltext(root), false);
+
+      // Writes are refused before anything reaches the far side.
+      await assert.rejects(
+        ingestFiles(root, [entry({ path: 'a', name: 'a' })]),
+        /symbolic link or junction/
+      );
+      assert.throws(() => markFulltextInitialized(root), /symbolic link or junction/);
+      assert.deepEqual(await fsp.readdir(outside), []);
+
+      // Somebody else's index behind the link is not this location's.
+      await fsp.rm(path.join(root, '.whale'), { force: true });
+      await setup(outside);
+      await ingestFiles(outside, [entry({ path: 'secret.txt', name: 'secret.txt' })]);
+      closeDb(outside);
+      await fsp.symlink(path.join(outside, '.whale'), path.join(root, '.whale'), linkKind);
+
+      assert.equal(indexStatus(root).exists, false);
+      assert.match(indexStatus(root).error ?? '', /symbolic link or junction/);
+      assert.throws(() => queryFiles(root, 'secret'), /symbolic link or junction/);
+      assert.throws(() => advancedQueryReadOnly(root, emptyQ()), /symbolic link or junction/);
+      assert.throws(() => distinctTagsReadOnly(root), /symbolic link or junction/);
+      // The foreign index was never opened: not even WAL side files appeared.
+      assert.deepEqual((await fsp.readdir(path.join(outside, '.whale'))).sort(), ['index.db']);
+      assert.equal(indexStatus(outside).count, 1);
+    } finally {
+      closeDb(root);
+      closeDb(outside);
+      await fsp.rm(path.join(root, '.whale'), { force: true }).catch(() => undefined);
+      await fsp.rm(root, { recursive: true, force: true });
+      await fsp.rm(outside, { recursive: true, force: true });
+    }
+  });
+
   it('indexStatus count tracks adds + deletes across re-ingests (P2-2 meta counter)', async () => {
     const root = await tmpRoot();
     try {

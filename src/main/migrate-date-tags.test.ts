@@ -392,3 +392,49 @@ describe('triggerStartupMigration — startup trigger once-guard', () => {
     );
   });
 });
+
+describe('runMigration — a `.whale` that is a link', () => {
+  it('rewrites nothing through the link and reports why', async () => {
+    const root = await fsp.mkdtemp(path.join(tmpdir(), 'migrate-link-'));
+    const elsewhere = await fsp.mkdtemp(path.join(tmpdir(), 'migrate-link-target-'));
+    const link = path.join(root, 'docs', META_DIR);
+    try {
+      await fsp.mkdir(path.dirname(link));
+      // Somebody else's sidecar store, reachable as `docs/.whale`.
+      const foreign = path.join(elsewhere, META_DIR);
+      await fsp.mkdir(foreign, { recursive: true });
+      const wsdPath = path.join(foreign, FOLDER_SIDECAR_FILE);
+      const data = {
+        version: 1,
+        files: { 'a.txt': { tags: ['today-20260704', 'idea'] } },
+      };
+      await atomicWriteJson(wsdPath, data);
+      await fsp.symlink(
+        foreign,
+        link,
+        process.platform === 'win32' ? 'junction' : 'dir'
+      );
+
+      const r = await runMigration([root]);
+      assert.equal(r.totalScanned, 1, 'the file behind the link was read');
+      assert.equal(r.totalMigrated, 0, 'but not rewritten');
+      assert.equal(r.totalErrors, 1, JSON.stringify(r.errors));
+      assert.equal(r.errors[0].path, path.join(root, 'docs', META_DIR, FOLDER_SIDECAR_FILE));
+      assert.match(r.errors[0].message, /symbolic link or junction/);
+      assert.deepEqual(JSON.parse(await fsp.readFile(wsdPath, 'utf-8')), data);
+      assert.deepEqual(await fsp.readdir(foreign), [FOLDER_SIDECAR_FILE]);
+      // The location's own `.whale` is real: its migration flag is still written.
+      assert.equal(
+        await fsp.access(path.join(root, META_DIR, MIGRATION_STATE_FILE)).then(
+          () => true,
+          () => false
+        ),
+        true
+      );
+    } finally {
+      await fsp.rm(link, { force: true }); // the link itself, never its target
+      await fsp.rm(root, { recursive: true, force: true });
+      await fsp.rm(elsewhere, { recursive: true, force: true });
+    }
+  });
+});

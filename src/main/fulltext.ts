@@ -14,6 +14,7 @@ import {
   insertFulltext,
   deleteFulltextPaths,
 } from './index-db';
+import { assertRealMetaPath } from './meta-dir';
 import { mapWithConcurrency, Semaphore } from './concurrency';
 import { withPdfjsNodeRuntime } from './pdfjs-runtime';
 
@@ -360,6 +361,9 @@ export async function buildFulltextIndex(
   onProgress?: (processed: number) => void,
   extract: typeof extractTextDetailed = extractTextDetailed
 ): Promise<{ count: number }> {
+  // Before the mkdir, not just at the first db open: a `.whale` that is a
+  // link would have the folder created (and the index written) elsewhere.
+  assertRealMetaPath(rootPath, path.join(rootPath, META_DIR));
   await fsp.mkdir(path.join(rootPath, META_DIR), { recursive: true });
   // prior is path → mtime ONLY (no content). Unchanged files' content stays in
   // the DB and is never loaded into JS memory — that is the win over the old

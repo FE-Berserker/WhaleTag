@@ -133,6 +133,8 @@ Edit 工具在 Windows 偶发写入 `\0` null 字节。修法:用 Write 重写�
 
 `sync` symlink 让 allowedRoots 校验看似通过实际写入旁路:必须用 `fs.realpathSync` 解析目标(不存在则递归解析存在的父目录再拼尾部);`setAllowedRoots` 也对 root 做 `realpathSync`(不可达 fallback `path.resolve`)。
 
+**派生的元数据路径另有自己的闸**([src/main/meta-dir.ts](../src/main/meta-dir.ts),[docs/13](./13-security.md) §2):用户文件的路径过了 `realpath` 校验,不代表 `<dir>/.whale/…` 也过得了——位置里一个 `.whale` junction 就能把索引库、sidecar、缩略图等写到位置之外。现在元数据写入前从所属目录起逐段 `lstat`,遇到链接一律拒绝并提示把链接换成真实文件夹。**已知取舍**:用户自己把 `.whale` 做成链接(想把元数据挪到别处)的布局不再能写入——标签 / 目录元数据 / 标签库仍读得到但改不了;索引算"未建",Build index 与 `whale_build_index` 报同样的错;缩略图不再生成;内置编辑器因写不了修订备份而无法保存。把链接换成真实文件夹即恢复。位置根本身或中间目录是链接不受影响(那是合法布局,仍由用户路径的校验兜底)。
+
 ---
 
 ## 11. Mapique 瓦片加载 / CSP

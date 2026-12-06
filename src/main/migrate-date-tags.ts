@@ -42,6 +42,7 @@ import { atomicWriteJson } from './atomic-write';
 import { logInfo } from './log';
 import { withLock } from './dir-lock';
 import { isReadOnlyPath } from './allowed-roots';
+import { assertRealMetaPath } from './meta-dir';
 import {
   isAnyDateShapeTag,
   isPeriodTag,
@@ -116,6 +117,8 @@ async function writeMigrationState(
   state: MigrationState
 ): Promise<void> {
   const statePath = path.join(root, META_DIR, MIGRATION_STATE_FILE);
+  // The flag lives in the location's `.whale`: never written through a link.
+  assertRealMetaPath(root, statePath);
   await fsp.mkdir(path.dirname(statePath), { recursive: true });
   // atomicWriteJson (tmp + datasync + rename, same contract as the sidecars):
   // a torn flag file would make the migration re-run and re-backup.
@@ -230,6 +233,10 @@ async function migrateSidecarFile(
         }
       }
       if (!changed) return;
+      // The backup and the rewrite land beside wsd.json, in `<dir>/.whale`:
+      // neither through a `.whale` that is a link (meta-dir.ts). Reported like
+      // any other per-file failure, so the summary says why nothing moved.
+      assertRealMetaPath(path.dirname(dir), filePath);
       if (!flag[MIGRATION_FLAG]) {
         await fsp.copyFile(filePath, `${filePath}${BACKUP_SUFFIX}`);
         report.backups += 1;
@@ -285,6 +292,8 @@ async function migrateFolderMetaFile(
       const r = migrateSidecarTags(obj.tags);
       if (!r.changed) return;
       obj.tags = r.tags;
+      // Same rule as migrateSidecarFile: nothing written through a linked `.whale`.
+      assertRealMetaPath(path.dirname(dir), filePath);
       if (!flag[MIGRATION_FLAG]) {
         await fsp.copyFile(filePath, `${filePath}${BACKUP_SUFFIX}`);
         report.backups += 1;

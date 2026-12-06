@@ -14,6 +14,7 @@ import {
 import { atomicWriteBytes } from './atomic-write';
 import { thumbnailSemaphore } from './concurrency';
 import { getSharp } from './lazy-native';
+import { assertRealMetaPath, metaPathIsReal } from './meta-dir';
 import { encodeImageThumb, THUMB_SIZE, THUMB_QUALITY } from './thumb-encode';
 import { thumbRequest } from './thumb-worker-host';
 
@@ -240,6 +241,11 @@ async function doGenerateThumbnail(filePath: string): Promise<void> {
   // pdfjs) across ALL callers — file-thumb IPC AND folder thumbs.
   // The cheap kind/stat/reuse short-circuits above run OUTSIDE the permit so a
   // cache hit never consumes a slot; only the real encoding + write holds one.
+  //
+  // Thumbnails are a cache under `.whale/thumbs`. When `.whale` (or `thumbs`)
+  // is a link there is nothing of ours to reuse and nowhere of ours to write:
+  // stay out, like a file that yields no thumbnail (meta-dir.ts).
+  if (!metaPathIsReal(path.dirname(filePath), target)) return;
   await thumbnailSemaphore.run(async () => {
     let buf: Buffer;
     try {
@@ -339,12 +345,19 @@ export async function getThumbnail(filePath: string): Promise<string | null> {
 /** Removes a file's thumbnail (used when the file is deleted). No-op if absent. */
 export async function removeThumbnail(filePath: string): Promise<void> {
   thumbCache.delete(filePath);
-  await fsp.rm(thumbPathFor(filePath), { force: true }).catch(() => undefined);
+  const thumb = thumbPathFor(filePath);
+  // Only through a real `.whale`: a link there makes this somebody else's
+  // file we would be deleting (meta-dir.ts).
+  if (metaPathIsReal(path.dirname(filePath), thumb)) {
+    await fsp.rm(thumb, { force: true }).catch(() => undefined);
+  }
 }
 
 /**
  * Moves a file's thumbnail to follow a rename/move. No-op if the file had none.
  * Handles cross-volume (EXDEV) via copy-then-delete, matching ipc.ts' move().
+ * No-op as well when `.whale` is a link at either end: nothing of ours to move,
+ * nowhere of ours to put it (meta-dir.ts).
  */
 export async function moveThumbnail(
   oldPath: string,
@@ -353,6 +366,12 @@ export async function moveThumbnail(
   const oldThumb = thumbPathFor(oldPath);
   if (!existsSync(oldThumb)) return;
   const newThumb = thumbPathFor(newPath);
+  if (
+    !metaPathIsReal(path.dirname(oldPath), oldThumb) ||
+    !metaPathIsReal(path.dirname(newPath), newThumb)
+  ) {
+    return;
+  }
   await fsp.mkdir(path.dirname(newThumb), { recursive: true });
   if (existsSync(newThumb)) {
     await fsp.rm(newThumb, { force: true });
@@ -366,7 +385,10 @@ export async function moveThumbnail(
   }
 }
 
-/** Copies a file's thumbnail alongside a file copy. No-op if the source had none. */
+/**
+ * Copies a file's thumbnail alongside a file copy. No-op if the source had
+ * none, or when `.whale` is a link at either end (see moveThumbnail).
+ */
 export async function copyThumbnail(
   sourcePath: string,
   destPath: string
@@ -374,6 +396,12 @@ export async function copyThumbnail(
   const srcThumb = thumbPathFor(sourcePath);
   if (!existsSync(srcThumb)) return;
   const destThumb = thumbPathFor(destPath);
+  if (
+    !metaPathIsReal(path.dirname(sourcePath), srcThumb) ||
+    !metaPathIsReal(path.dirname(destPath), destThumb)
+  ) {
+    return;
+  }
   await fsp.mkdir(path.dirname(destThumb), { recursive: true });
   await fsp.copyFile(srcThumb, destThumb);
 }
@@ -465,6 +493,11 @@ async function firstThumbnailableFiles(
 export async function generateFolderThumbnail(
   dirPath: string
 ): Promise<void> {
+  const targetPath = folderThumbPathFor(dirPath);
+  // `.whale` (or the folder image itself) behind a link: nothing is written or
+  // removed through it, and it is not a failure to memoise — retrying cannot
+  // change it (meta-dir.ts).
+  if (!metaPathIsReal(dirPath, targetPath)) return;
   const failedAt = folderGenerateFailures.get(dirPath);
   if (failedAt !== undefined && Date.now() - failedAt < FOLDER_FAIL_TTL_MS) {
     return;
@@ -473,7 +506,6 @@ export async function generateFolderThumbnail(
     dirPath,
     FOLDER_SOURCE_CANDIDATES
   );
-  const targetPath = folderThumbPathFor(dirPath);
   if (sourcePaths.length === 0) {
     await fsp.rm(targetPath, { force: true }).catch(() => undefined);
     return;
@@ -515,6 +547,9 @@ export async function setFolderThumbnail(
   sourcePath: string
 ): Promise<void> {
   const targetPath = folderThumbPathFor(dirPath);
+  // An explicit user action, like a sidecar write: refuse it outright rather
+  // than silently dropping the choice (meta-dir.ts).
+  assertRealMetaPath(dirPath, targetPath);
   const fileThumb = thumbPathFor(sourcePath);
   if (existsSync(fileThumb)) {
     try {
@@ -542,7 +577,10 @@ export async function clearFolderThumbnail(dirPath: string): Promise<void> {
   // An explicit clear is a fresh start: a memoised failure must not keep the
   // folder blank for the rest of the TTL.
   folderGenerateFailures.delete(dirPath);
-  await fsp.rm(folderThumbPathFor(dirPath), { force: true }).catch(() => undefined);
+  const thumb = folderThumbPathFor(dirPath);
+  if (metaPathIsReal(dirPath, thumb)) {
+    await fsp.rm(thumb, { force: true }).catch(() => undefined);
+  }
 }
 
 /**
@@ -605,6 +643,7 @@ export async function setFolderBackground(
   loadSharp: () => ReturnType<typeof getSharp> = getSharp
 ): Promise<void> {
   const targetPath = folderBackgroundPathFor(dirPath);
+  assertRealMetaPath(dirPath, targetPath); // an explicit user action: refuse, see setFolderThumbnail
   await fsp.mkdir(path.dirname(targetPath), { recursive: true });
   const buf = await thumbnailSemaphore.run(() =>
     loadSharp()(sourcePath)
@@ -623,7 +662,10 @@ export async function setFolderBackground(
 
 /** Removes a directory's background image. No-op if absent. */
 export async function clearFolderBackground(dirPath: string): Promise<void> {
-  await fsp.rm(folderBackgroundPathFor(dirPath), { force: true }).catch(() => undefined);
+  const background = folderBackgroundPathFor(dirPath);
+  if (metaPathIsReal(dirPath, background)) {
+    await fsp.rm(background, { force: true }).catch(() => undefined);
+  }
 }
 
 /**

@@ -31,6 +31,7 @@ if (
   );
 }
 import { META_DIR } from '../shared/whale-meta';
+import { assertRealMetaPath, metaDirRedirect, metaPathIsReal } from './meta-dir';
 import type { IndexEntry, FulltextHit } from '../shared/ipc-types';
 import type { SearchQuery } from '../shared/search-query';
 
@@ -63,6 +64,18 @@ const INGEST_BATCH = 1000;
 
 function dbPath(rootPath: string): string {
   return path.join(rootPath, META_DIR, INDEX_DB_FILE);
+}
+
+/**
+ * Refuses an index that would be reached through a link. `<root>/.whale` is the
+ * app's folder inside the user's, and a junction there would send every index
+ * write — into another disk, or into a read-only location — and every read to
+ * somebody else's file (meta-dir.ts). The worker has no allowed roots of its
+ * own, so this is the only confinement the database gets; it is checked where
+ * the file is opened, and no query or ingest can skip that.
+ */
+function assertIndexIsReal(rootPath: string): void {
+  assertRealMetaPath(rootPath, dbPath(rootPath));
 }
 
 const SCHEMA = `
@@ -135,10 +148,12 @@ interface FulltextRecord {
 
 const openDbs = new Map<string, DB>();
 
-/** Opens (creating if needed) and caches the index db for `rootPath`. */
+/** Opens (creating if needed) and caches the index db for `rootPath`.
+ *  Throws `MetaDirRedirectedError` when `.whale` (or the db file) is a link. */
 function getDb(rootPath: string): DB {
   let db = openDbs.get(rootPath);
   if (!db) {
+    assertIndexIsReal(rootPath);
     db = new Database(dbPath(rootPath));
     db.pragma('journal_mode = WAL');
     // index.db is a rebuildable cache of the indexed files. Under WAL,
@@ -162,6 +177,8 @@ function getDb(rootPath: string): DB {
  */
 function getReadOnlyDb(rootPath: string): DB | null {
   if (!existsSync(dbPath(rootPath))) return null;
+  // An index behind a link is not this location's: refuse to read it either.
+  assertIndexIsReal(rootPath);
   const db = new Database(dbPath(rootPath), {
     readonly: true,
     fileMustExist: true,
@@ -916,6 +933,9 @@ export function queryFulltext(rootPath: string, q: string, pathPrefix = ''): Ful
  *  like "never built", so the watcher stopped rebuilding it and new text files
  *  never became searchable. The row probe stays for dbs built before the flag. */
 export function hasFulltext(rootPath: string): boolean {
+  // A redirected index counts as "no index": the watcher then leaves this root
+  // alone instead of retrying a build that can only fail.
+  if (!metaPathIsReal(rootPath, dbPath(rootPath))) return false;
   if (!existsSync(dbPath(rootPath))) return false;
   const db = getDb(rootPath);
   const flag = prepareCached(
@@ -944,12 +964,21 @@ export function markFulltextInitialized(rootPath: string): void {
  *  `ready` means "has content" (what the UI shows); `exists` means "an index
  *  was built for this root" and is the flag the incremental watcher must gate
  *  on — gating on `ready` made an EMPTY index look unbuilt, so a root whose
- *  files were all deleted never picked up the ones added afterwards. */
+ *  files were all deleted never picked up the ones added afterwards.
+ *
+ *  A `.whale` that is a link reports `exists: false` plus `error`: to the
+ *  watcher that is "never indexed" (no rebuild, no retry loop), to the UI and
+ *  `whale_roots` it explains what to fix. */
 export function indexStatus(rootPath: string): {
   count: number;
   ready: boolean;
   exists: boolean;
+  error?: string;
 } {
+  const redirect = metaDirRedirect(rootPath, dbPath(rootPath));
+  if (redirect) {
+    return { count: 0, ready: false, exists: false, error: redirect.message };
+  }
   if (!existsSync(dbPath(rootPath))) return { count: 0, ready: false, exists: false };
   const db = getDb(rootPath);
   const count = getFileCount(db);
@@ -958,9 +987,12 @@ export function indexStatus(rootPath: string): {
 
 /** Best-effort removal of the legacy wsi.json (now superseded by index.db). */
 export function removeLegacyWsi(rootPath: string): void {
+  const legacy = path.join(rootPath, META_DIR, 'wsi.json');
+  // Not through a link: the file it would remove is somebody else's.
+  if (!metaPathIsReal(rootPath, legacy)) return;
   const { rmSync } = require('fs');
   try {
-    rmSync(path.join(rootPath, META_DIR, 'wsi.json'), { force: true });
+    rmSync(legacy, { force: true });
   } catch {
     // ignore
   }

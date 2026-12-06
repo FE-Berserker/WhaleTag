@@ -1036,6 +1036,31 @@ describe('paths the user picked in a native dialog', () => {
     );
   });
 
+  it('a saved path in a non-location folder is refused when a junction there leads into a read-only location', async () => {
+    // The user picks `outside/picked-link/chart.png`, unaware that the folder
+    // is a junction into `root` — which is read-only. The picked path lies
+    // outside every location, so only the resolved read-only check sees it.
+    const link = path.join(outside, 'picked-link');
+    await fsp.symlink(root, link, process.platform === 'win32' ? 'junction' : 'dir');
+    try {
+      setReadOnlyRoots([root]);
+      const target = path.join(link, 'chart.png');
+      rig.saveDialogPaths.push(target);
+      await rig.ipcHandlers.get('dialog:saveImage')!({}, path.join(root, 'chart.png'));
+      await assert.rejects(
+        async () => rig.ipcHandlers.get('fs:writeBinaryFile')!({}, target, PNG_BASE64),
+        /read-only/
+      );
+      assert.equal(
+        (await fsp.readdir(root)).includes('chart.png'),
+        false,
+        'nothing may land in the read-only location'
+      );
+    } finally {
+      await fsp.rm(link, { force: true });
+    }
+  });
+
   it('dialog:openImageFile registers its answer; thumbnail sources get nothing else', async () => {
     const image = path.join(outside, 'cover.jpg');
     rig.imageDialogPaths.push(image);

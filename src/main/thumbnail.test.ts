@@ -18,7 +18,7 @@ import {
   folderBackgroundPathFor,
   loadFolderBackground,
 } from './thumbnail';
-import { THUMBS_DIR } from '../shared/whale-meta';
+import { META_DIR, THUMBS_DIR } from '../shared/whale-meta';
 
 /** Per-test scratch directory under the OS temp root. */
 async function tmpDir(): Promise<string> {
@@ -1026,6 +1026,65 @@ describe('video thumbnails (.whale/thumbs/<file>.jpg)', () => {
       assert.deepEqual(leftovers, [], 'no leftover .tmp files');
     } finally {
       await fsp.rm(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('thumbnails: a `.whale` that is a link', () => {
+  it('caches nothing through the link and removes nothing behind it', async () => {
+    const dir = await tmpDir();
+    const elsewhere = await tmpDir();
+    const link = path.join(dir, META_DIR);
+    try {
+      const img = path.join(dir, 'a.png');
+      await makePng(img);
+      // Somebody else's thumbnail cache sits where ours would go, and it holds
+      // a thumbnail for a name that exists here too (`stranger` has no file).
+      const foreignThumbs = path.join(elsewhere, THUMBS_DIR);
+      await fsp.mkdir(foreignThumbs, { recursive: true });
+      await makePng(path.join(foreignThumbs, 'stranger.jpg'));
+      await fsp.symlink(
+        elsewhere,
+        link,
+        process.platform === 'win32' ? 'junction' : 'dir'
+      );
+      const {
+        generateFolderThumbnail,
+        setFolderThumbnail,
+        folderThumbPathFor,
+      } = await import('./thumbnail');
+
+      // Automatic work is a silent no-op, like a file that yields no thumbnail.
+      await generateThumbnail(img);
+      assert.ok(!existsSync(thumbPathFor(img)), 'nothing generated through the link');
+      await copyThumbnail(path.join(dir, 'stranger'), path.join(dir, 'copy.png'));
+      assert.ok(!existsSync(thumbPathFor(path.join(dir, 'copy.png'))));
+      await moveThumbnail(path.join(dir, 'stranger'), path.join(dir, 'moved.png'));
+      assert.ok(!existsSync(thumbPathFor(path.join(dir, 'moved.png'))));
+      await removeThumbnail(path.join(dir, 'stranger'));
+      await generateFolderThumbnail(dir);
+      assert.ok(!existsSync(folderThumbPathFor(dir)));
+
+      // An explicit choice is refused, like a sidecar write.
+      await assert.rejects(
+        setFolderThumbnail(dir, img),
+        /symbolic link or junction/
+      );
+      await assert.rejects(
+        setFolderBackground(dir, img),
+        /symbolic link or junction/
+      );
+
+      assert.deepEqual(
+        await fsp.readdir(elsewhere),
+        [THUMBS_DIR],
+        'no folder image or cache folder created behind the link'
+      );
+      assert.deepEqual(await fsp.readdir(foreignThumbs), ['stranger.jpg']);
+    } finally {
+      await fsp.rm(link, { force: true }); // the link itself, never its target
+      await fsp.rm(dir, { recursive: true, force: true });
+      await fsp.rm(elsewhere, { recursive: true, force: true });
     }
   });
 });

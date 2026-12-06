@@ -2,6 +2,7 @@ import path from 'path';
 import { existsSync, promises as fsp } from 'fs';
 import { META_DIR, INDEX_RECURSIVE_DIR } from '../shared/whale-meta';
 import { atomicWriteJson } from './atomic-write';
+import { metaPathIsReal } from './meta-dir';
 import type { DirEntry } from '../shared/ipc-types';
 
 /**
@@ -116,7 +117,11 @@ async function doLoadRecursiveScan(
   // entries still carry the old absolute paths. Mtime check: catches direct-
   // child add/remove/rename. Deeper changes are caught by invalidateRecursiveScan.
   const target = recursiveCachePath(dirPath, depth);
-  if (existsSync(target)) {
+  // The cache is derived data. One reached through a linked `.whale` (or a
+  // linked `index-recursive`) is somebody else's file: it counts as absent —
+  // neither read nor overwritten (meta-dir.ts).
+  const cacheIsOurs = metaPathIsReal(dirPath, target);
+  if (cacheIsOurs && existsSync(target)) {
     try {
       const cached = JSON.parse(
         await fsp.readFile(target, 'utf8')
@@ -130,6 +135,7 @@ async function doLoadRecursiveScan(
   }
 
   const entries = await scan(dirPath, depth);
+  if (!cacheIsOurs) return entries;
   try {
     await fsp.mkdir(path.dirname(target), { recursive: true });
     await atomicWriteJson(target, {
@@ -161,7 +167,11 @@ export async function invalidateRecursiveScan(
   let dir = path.dirname(changedPath);
   for (let i = 0; i < MAX_VIEW_DEPTH; i++) {
     const cacheDir = path.join(dir, META_DIR, INDEX_RECURSIVE_DIR);
-    await fsp.rm(cacheDir, { recursive: true, force: true }).catch(() => undefined);
+    // Only through a real `.whale`: a recursive rm behind a link would delete
+    // the `index-recursive` of whatever the link points at (meta-dir.ts).
+    if (metaPathIsReal(dir, cacheDir)) {
+      await fsp.rm(cacheDir, { recursive: true, force: true }).catch(() => undefined);
+    }
     const parent = path.dirname(dir);
     if (parent === dir) break; // reached filesystem root
     dir = parent;

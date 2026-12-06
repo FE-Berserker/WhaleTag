@@ -267,6 +267,12 @@ export function isReadOnlyPath(target: string): boolean {
   if (readOnlyRoots.size === 0) return false;
   // Outside every root lexically → cannot be inside a read-only one either;
   // refuse without touching the filesystem (see isLexicallyInsideRoots).
+  //
+  // Every caller fences its path with assertWithinAllowedRoot first, so only
+  // one kind of path reaches this return: a path main itself handed to the
+  // renderer after a native dialog (picked-sources.ts). Those callers must use
+  // assertWritableResolved — a link on the way can still lead into a
+  // read-only location.
   if (!isLexicallyInsideRoots(target, readOnlyRoots)) return false;
   let norm: string;
   try {
@@ -274,6 +280,10 @@ export function isReadOnlyPath(target: string): boolean {
   } catch {
     norm = foldPath(path.resolve(target));
   }
+  return landsInReadOnlyRoot(norm);
+}
+
+function landsInReadOnlyRoot(norm: string): boolean {
   for (const root of readOnlyRoots) {
     const rootPrefix = root.endsWith(path.sep) ? root : root + path.sep;
     if (norm === root || norm.startsWith(rootPrefix)) return true;
@@ -290,6 +300,32 @@ export function isReadOnlyPath(target: string): boolean {
  */
 export function assertWritable(target: string): void {
   if (isReadOnlyPath(target)) {
+    throw new Error(
+      `Refused: the location containing this path is read-only (${target})`
+    );
+  }
+}
+
+/**
+ * `assertWritable` for a path that lies OUTSIDE every location on purpose: one
+ * main itself handed to the renderer after a native dialog (picked-sources.ts).
+ *
+ * Such a path never passes the lexical fence, so `isReadOnlyPath` answers
+ * "not read-only" without looking at the disk — the right default for anything
+ * a renderer might name. But a junction in the picked folder can still lead
+ * into a read-only location, and the user's read-only mark must hold there
+ * too. The path is trusted (the user picked it), so resolving it is allowed
+ * here and only here; never call this on a renderer-supplied path.
+ */
+export function assertWritableResolved(target: string): void {
+  if (readOnlyRoots.size === 0) return;
+  let norm: string;
+  try {
+    norm = foldPath(resolveGuardPath(target));
+  } catch {
+    norm = foldPath(path.resolve(target));
+  }
+  if (landsInReadOnlyRoot(norm)) {
     throw new Error(
       `Refused: the location containing this path is read-only (${target})`
     );

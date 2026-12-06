@@ -24,6 +24,7 @@ import {
 } from '../allowed-roots';
 import { readSidecardsForPaths, updateFileTags, mutateSidecar } from '../sidecar';
 import { readTagLibrary } from '../tag-library';
+import { assertRealMetaPath } from '../meta-dir';
 // IMPORTANT: do not import from '../fulltext' here. That module pulls in
 // index-db.ts, whose production guard ("must be required from the index
 // utilityProcess worker") crashes the PACKAGED app at startup when bundled
@@ -501,7 +502,15 @@ export function registerMcpTools(server: McpServer): void {
               // read as an empty location (docs/21 §5).
               const hints: string[] = [];
               const serverReadOnly = loadMcpConfig().readOnly;
-              if (!status.exists) {
+              if (status.error) {
+                // indexStatus refused the index store itself — a `.whale` that
+                // is a link (meta-dir.ts). `exists: false` then means "unusable",
+                // not "never built": pointing at whale_build_index would only
+                // bounce the client into the same refusal.
+                hints.push(
+                  'The file/tag index of this location is unusable (see error). whale_search, whale_advanced_search and whale_list_tags do not work here, and neither does whale_build_index until the cause is fixed.'
+                );
+              } else if (!status.exists) {
                 hints.push(
                   isReadOnlyPath(rootPath)
                     ? 'No file/tag index yet, and the location is read-only, so whale_build_index is refused here: build it from the WhaleTag search bar.'
@@ -555,7 +564,7 @@ export function registerMcpTools(server: McpServer): void {
                 indexSync: indexSyncState(rootPath),
                 fulltextSync: indexSyncState(rootPath, 'fulltext'),
                 error: e instanceof Error ? e.message : String(e),
-                hint: "The index worker is not answering, so the state of this location's search indexes are unknown: whale_search and the other index tools will fail until it is back.",
+                hint: "The index worker could not report this location (see error). whale_search and the other index tools fail the same way until it is back.",
               };
             }
           })
@@ -824,6 +833,9 @@ export function registerMcpTools(server: McpServer): void {
         assertLocationRoot(rootPath);
         assertWritable(rootPath);
         const root = configuredRoot(rootPath);
+        // A `.whale` that is a link would put the index somewhere else than
+        // this location. Refuse before the walk, not after it (meta-dir.ts).
+        assertRealMetaPath(root, path.join(root, '.whale'));
         const targets = paths?.map((p) => rootRelativeTarget(root, p)) ?? [];
         if (paths && targets.length === 0) {
           throw new Error('paths must name at least one file or folder inside rootPath; omit it to rebuild the whole location');
