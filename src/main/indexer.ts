@@ -232,6 +232,41 @@ export async function buildIndex(
 }
 
 /**
+ * True when a folder between the root and `rel` (its last component excluded)
+ * is a symbolic link or junction. A targeted walk lists a directory
+ * recursively and lstats only the final component, so `link/sub` — with `link`
+ * pointing to a tree outside the location — would otherwise index that whole
+ * outside subtree. The full walk never descends into a linked folder, so the
+ * targeted one stops at it too.
+ *
+ * A component that no longer exists ends the check: nothing below it can exist
+ * either, and the caller still needs the "removed" answer for that path.
+ * `checked` memoizes one call's ancestors (a watcher burst shares directories).
+ */
+async function passesThroughLink(
+  root: string,
+  rel: string,
+  checked: Map<string, boolean>
+): Promise<boolean> {
+  const parts = rel.split('/');
+  let current = root;
+  for (const part of parts.slice(0, -1)) {
+    current = path.join(current, part);
+    let isLink = checked.get(current);
+    if (isLink === undefined) {
+      try {
+        isLink = (await fsp.lstat(current)).isSymbolicLink();
+      } catch {
+        return false;
+      }
+      checked.set(current, isLink);
+    }
+    if (isLink) return true;
+  }
+  return false;
+}
+
+/**
  * Re-checks only `relPaths` — root-relative, forward-slash paths, exactly what
  * the directory watcher flushes — instead of walking the whole location again.
  *
@@ -239,10 +274,11 @@ export async function buildIndex(
  * walk does (its whole subtree) and lands in `replaced`; a file yields one
  * entry. Links are treated as in the full walk: a linked file is indexed
  * through its target, a linked directory is never followed (so its stored
- * rows go, exactly as they would after a full walk). Paths under an ignored
- * directory (`.whale`, `node_modules`, `.git`) and outside the root are not
- * touched; the latter are reported as unreadable so nothing is dropped
- * silently.
+ * rows go, exactly as they would after a full walk), and neither is any path
+ * that sits under a linked folder (reported as unreadable). Paths under an
+ * ignored directory (`.whale`, `node_modules`, `.git`) and outside the root
+ * are not touched; the latter are reported as unreadable so nothing is
+ * dropped silently.
  */
 export async function buildTouchReport(
   rootPath: string,
@@ -251,6 +287,7 @@ export async function buildTouchReport(
   const report: TouchReport = { entries: [], replaced: [], removed: [], unreadable: [] };
   const ctx: WalkContext = { rootPath, entries: report.entries, unreadable: report.unreadable };
   const root = path.resolve(rootPath);
+  const linkChecked = new Map<string, boolean>();
 
   for (const spelled of relPaths) {
     const full = path.resolve(root, spelled);
@@ -260,6 +297,11 @@ export async function buildTouchReport(
     }
     const rel = toRel(root, full);
     if (rel.split('/').some((segment) => IGNORE_DIRS.has(segment))) continue;
+    // Never through a linked folder: it may lead out of the location.
+    if (await passesThroughLink(root, rel, linkChecked)) {
+      report.unreadable.push(full);
+      continue;
+    }
 
     let stat: Stats;
     try {

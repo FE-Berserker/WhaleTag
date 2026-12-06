@@ -21,6 +21,10 @@ import {
   _setReconnectBaseDelayForTest,
   _setRetryBaseDelayForTest,
   planReindex,
+  indexSyncState,
+  whenIndexSettled,
+  noteManualRebuild,
+  noteManualFulltextRebuild,
   type DirChangedEvent,
 } from './dir-watcher';
 import * as indexWorkerHost from './index-worker-host';
@@ -636,6 +640,258 @@ describe('dir-watcher self-heal', () => {
     } finally {
       buildGate?.resolve();
       buildGate = null;
+    }
+  });
+});
+
+/**
+ * Settle hook (docs/21 §5): the MCP read tools ask `whenIndexSettled` before
+ * they search, so a query right after an external change is answered from the
+ * rebuilt index instead of the stale one — without the client having to
+ * rebuild anything by hand.
+ */
+describe('dir-watcher index settle hook', () => {
+  let root = '';
+  let otherRoot = '';
+  let origRequest: typeof indexWorkerHost.request;
+  let buildGate: { promise: Promise<void>; resolve: () => void } | null = null;
+  let buildCount = 0;
+  /** While set, every rebuild the watcher asks for fails (worker down). */
+  let failBuilds = false;
+  /** While set, every full-text rebuild fails (used with a full-text root). */
+  let failFulltextBuilds = false;
+  let fulltextGate: { promise: Promise<void>; resolve: () => void } | null = null;
+  let fulltextBuilds = 0;
+
+  before(async () => {
+    root = await fsp.mkdtemp(path.join(os.tmpdir(), 'whale-watch-settle-'));
+    otherRoot = await fsp.mkdtemp(path.join(os.tmpdir(), 'whale-watch-settle-other-'));
+    origRequest = indexWorkerHost.request;
+    (indexWorkerHost as { request: unknown }).request = async (op: string) => {
+      if (op === 'index:status') return { count: 1, ready: true, exists: true };
+      if (isRebuild(op)) {
+        buildCount += 1;
+        if (failBuilds) throw new Error('simulated index worker failure');
+        if (buildGate) await buildGate.promise;
+      }
+      if (op === 'fulltext:has') return true; // only the tests with a full-text root
+      if (op === 'fulltext:build') {
+        fulltextBuilds += 1;
+        if (failFulltextBuilds) throw new Error('simulated full-text worker failure');
+        if (fulltextGate) await fulltextGate.promise;
+        return 0;
+      }
+      return undefined;
+    };
+  });
+
+  after(async () => {
+    buildGate?.resolve();
+    fulltextGate?.resolve();
+    closeAllWatchers();
+    setFulltextRoots([]);
+    (indexWorkerHost as { request: unknown }).request = origRequest;
+    await fsp.rm(root, { recursive: true, force: true }).catch(() => undefined);
+    await fsp.rm(otherRoot, { recursive: true, force: true }).catch(() => undefined);
+  });
+
+  it('answers "unwatched" at once for a root no watcher covers', async () => {
+    assert.equal(indexSyncState(otherRoot), 'unwatched');
+    assert.equal(await whenIndexSettled(otherRoot, 10_000), 'unwatched');
+  });
+
+  it('is idle on a quiet root, pending until a triggered rebuild has landed', async () => {
+    syncWatchedRoots([root]);
+    setFulltextRoots([]);
+    buildCount = 0;
+    buildGate = deferred();
+    try {
+      // Just started and untouched: nothing to wait for.
+      assert.equal(indexSyncState(root), 'idle');
+      assert.equal(await whenIndexSettled(root, 1000), 'idle');
+
+      // A change puts the root to work: debounce → armed rebuild → build
+      // (held open by the gate). Both phases read as pending.
+      await fsp.writeFile(path.join(root, 'settle.txt'), 'x');
+      await waitFor(() => indexSyncState(root) === 'pending', 'the change to be picked up');
+      const settled = whenIndexSettled(root, 10_000);
+      await waitFor(() => buildCount === 1, 'the gated rebuild to start');
+      assert.equal(indexSyncState(root), 'pending');
+      let answered = false;
+      void settled.then(() => {
+        answered = true;
+      });
+      await sleep(150);
+      assert.equal(answered, false, 'the waiter must sit out the rebuild');
+
+      // Rebuild done → quiet → the waiter is released as idle.
+      buildGate.resolve();
+      assert.equal(await settled, 'idle');
+      assert.equal(indexSyncState(root), 'idle');
+    } finally {
+      buildGate?.resolve();
+      buildGate = null;
+    }
+  });
+
+  it('gives up with "timeout" while a rebuild keeps running', async () => {
+    buildCount = 0;
+    buildGate = deferred();
+    try {
+      await fsp.writeFile(path.join(root, 'settle-slow.txt'), 'x');
+      await waitFor(() => buildCount === 1, 'the gated rebuild to start', 8000);
+      assert.equal(await whenIndexSettled(root, 200), 'timeout');
+    } finally {
+      buildGate.resolve();
+      buildGate = null;
+      // Let the released rebuild finish before the next test counts builds.
+      await waitFor(() => indexSyncState(root) === 'idle', 'the root to go quiet', 8000);
+    }
+  });
+
+  it('reports "error" while the automatic rebuild keeps failing, and recovers on a good retry', async () => {
+    // Short back-off: the retry after the failure is due 2 × 25 ms later.
+    _setRetryBaseDelayForTest(25);
+    buildCount = 0;
+    failBuilds = true;
+    const warn = console.warn;
+    console.warn = () => undefined; // the watcher logs every failed attempt
+    try {
+      await fsp.writeFile(path.join(root, 'settle-fail.txt'), 'x');
+      await waitFor(() => buildCount === 1, 'the failing rebuild to be attempted', 8000);
+      await waitFor(() => indexSyncState(root) === 'error', 'the failure to be reported', 8000);
+
+      // Only a back-off retry is armed: a waiter gets the verdict at once
+      // instead of sitting out a wait that cannot succeed.
+      assert.equal(await whenIndexSettled(root, 10_000), 'error');
+
+      // The worker heals → the retry lands → quiet again.
+      failBuilds = false;
+      await waitFor(() => buildCount === 2, 'the back-off retry', 8000);
+      await waitFor(() => indexSyncState(root) === 'idle', 'the retry to land', 8000);
+      assert.equal(await whenIndexSettled(root, 1000), 'idle');
+    } finally {
+      failBuilds = false;
+      console.warn = warn;
+      _setRetryBaseDelayForTest(1_500);
+      await waitFor(() => indexSyncState(root) === 'idle', 'the root to go quiet', 8000);
+    }
+  });
+
+  it('releases waiters as "unwatched" when the root leaves the config mid-rebuild', async () => {
+    buildCount = 0;
+    buildGate = deferred();
+    try {
+      await fsp.writeFile(path.join(root, 'settle-removed.txt'), 'x');
+      await waitFor(() => buildCount === 1, 'the gated rebuild to start', 8000);
+      const settled = whenIndexSettled(root, 10_000);
+      syncWatchedRoots([]);
+      assert.equal(await settled, 'unwatched');
+      assert.equal(indexSyncState(root), 'unwatched');
+    } finally {
+      buildGate.resolve();
+      buildGate = null;
+    }
+  });
+
+  it('matches other spellings of a watched root (separators, case, trailing separator)', async () => {
+    syncWatchedRoots([root]);
+    try {
+      const spellings = [root + path.sep, root.split(path.sep).join('/')];
+      if (process.platform === 'win32') spellings.push(root.toLowerCase(), root.toUpperCase());
+      for (const spelling of spellings) {
+        assert.equal(indexSyncState(spelling), 'idle', spelling);
+        assert.equal(await whenIndexSettled(spelling, 10), 'idle', spelling);
+      }
+    } finally {
+      syncWatchedRoots([]);
+    }
+  });
+
+  it('a manual full rebuild clears the failed state instead of pointing at another rebuild', async () => {
+    // The retry a failure arms is a minute out, so only the manual rebuild
+    // can make the root look healthy again within this test.
+    _setRetryBaseDelayForTest(60_000);
+    syncWatchedRoots([root]);
+    setFulltextRoots([]);
+    buildCount = 0;
+    failBuilds = true;
+    const warn = console.warn;
+    console.warn = () => undefined; // the watcher logs every failed attempt
+    try {
+      // Nothing is owed when the index is rebuilt by hand: quiet at once.
+      await fsp.writeFile(path.join(root, 'settle-manual.txt'), 'x');
+      await waitFor(() => buildCount === 1, 'the failing rebuild to be attempted', 8000);
+      await waitFor(() => indexSyncState(root) === 'error', 'the failure to be reported', 8000);
+      failBuilds = false;
+      noteManualRebuild(root);
+      assert.equal(indexSyncState(root), 'idle');
+      assert.equal(await whenIndexSettled(root, 1000), 'idle');
+
+      // A change that arrived during the back-off is rebuilt at the plain
+      // debounce, not a minute later.
+      failBuilds = true;
+      await fsp.writeFile(path.join(root, 'settle-manual-2.txt'), 'x');
+      await waitFor(() => buildCount === 2, 'the second failing rebuild to be attempted', 8000);
+      await waitFor(() => indexSyncState(root) === 'error', 'the second failure to be reported', 8000);
+      await fsp.writeFile(path.join(root, 'settle-manual-3.txt'), 'x');
+      await sleep(750); // past the flush debounce: queued behind the back-off
+      failBuilds = false;
+      noteManualRebuild(root);
+      await waitFor(() => buildCount === 3, 'the queued change to be rebuilt now', 8000);
+      await waitFor(() => indexSyncState(root) === 'idle', 'the root to go quiet', 8000);
+    } finally {
+      failBuilds = false;
+      console.warn = warn;
+      _setRetryBaseDelayForTest(1_500);
+      syncWatchedRoots([]);
+    }
+  });
+
+  it('keeps the full-text rebuild apart: neither a failing nor a slow one holds up the file/tag index', async () => {
+    _setRetryBaseDelayForTest(60_000);
+    syncWatchedRoots([root]);
+    setFulltextRoots([root]);
+    failFulltextBuilds = true;
+    fulltextBuilds = 0;
+    const warn = console.warn;
+    console.warn = () => undefined;
+    try {
+      // Failing: reported on its own kind, answered at once there.
+      await fsp.writeFile(path.join(root, 'settle-fulltext.txt'), 'x');
+      await waitFor(
+        () => indexSyncState(root, 'fulltext') === 'error',
+        'the full-text failure to be reported',
+        8000
+      );
+      await waitFor(() => indexSyncState(root) === 'idle', 'the file/tag rebuild to land', 8000);
+      assert.equal(await whenIndexSettled(root, 1000), 'idle');
+      assert.equal(await whenIndexSettled(root, 10_000, 'fulltext'), 'error');
+
+      // Rebuilt by hand: the verdict is withdrawn and the back-off is cut.
+      failFulltextBuilds = false;
+      noteManualFulltextRebuild(root);
+      assert.notEqual(indexSyncState(root, 'fulltext'), 'error');
+      await waitFor(() => indexSyncState(root, 'fulltext') === 'idle', 'the full-text root to go quiet', 8000);
+
+      // Slow: a full-text pass in flight is not the file/tag index's business.
+      fulltextGate = deferred();
+      await fsp.writeFile(path.join(root, 'settle-fulltext-2.txt'), 'x');
+      await waitFor(() => fulltextBuilds === 2, 'the gated full-text rebuild to start', 8000);
+      await waitFor(() => indexSyncState(root) === 'idle', 'the file/tag rebuild to land', 8000);
+      assert.equal(indexSyncState(root, 'fulltext'), 'pending');
+      const started = Date.now();
+      assert.equal(await whenIndexSettled(root, 10_000), 'idle');
+      assert.ok(Date.now() - started < 900, 'a file/tag waiter must not sit out a full-text pass');
+      assert.equal(await whenIndexSettled(root, 200, 'fulltext'), 'timeout');
+    } finally {
+      failFulltextBuilds = false;
+      fulltextGate?.resolve();
+      fulltextGate = null;
+      console.warn = warn;
+      _setRetryBaseDelayForTest(1_500);
+      setFulltextRoots([]);
+      syncWatchedRoots([]);
     }
   });
 });

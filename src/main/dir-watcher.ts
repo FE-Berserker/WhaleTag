@@ -2,7 +2,7 @@ import fs, { promises as fsp } from 'fs';
 import path from 'path';
 import { request } from './index-worker-host';
 import { logInfo } from './log';
-import { isSameOrDescendantPath } from './path-fold';
+import { canonicalPathKey, isSameOrDescendantPath } from './path-fold';
 
 /**
  * External-change watcher for configured locations (docs/04 §10): one
@@ -36,6 +36,15 @@ import { isSameOrDescendantPath } from './path-fold';
  *
  * `filename: null` (fs.watch buffer overflow) degrades to "something under
  * the root changed" (`''`) — consumers treat that as a blanket refresh.
+ *
+ * Readers that must not answer from a half-updated index (the MCP search
+ * tools) ask {@link whenIndexSettled} first, for the index kind they read: it
+ * resolves as soon as that index has nothing left to flush or rebuild, or
+ * after a bounded wait, so a long rebuild delays an answer instead of
+ * silently returning stale rows — without holding a file/tag search up behind
+ * a slow full-text pass. A rebuild whose last attempt failed is reported as
+ * such (`'error'`) instead of being waited for; a manual full rebuild
+ * (`noteManualRebuild` / `noteManualFulltextRebuild`) clears that verdict.
  */
 
 /** Payload broadcast on `fs:dirChanged` (mirrored in shared/ipc-types.ts). */
@@ -145,9 +154,204 @@ interface RootWatch {
    * scheduling rebuilds and stops attaching new watchers.
    */
   stopped: boolean;
+  /** Callers of {@link whenIndexSettled} waiting for this root, by index kind. */
+  settleWaiters: Map<(state: IndexSettleState) => void, IndexKind>;
 }
 
 const watches = new Map<string, RootWatch>();
+
+/** Outcome of {@link whenIndexSettled}. */
+export type IndexSettleState =
+  /** Quiet: nothing left to flush or rebuild for this location. */
+  | 'idle'
+  /** Still busy when the wait ran out — the index may lag behind the disk. */
+  | 'timeout'
+  /** The last automatic rebuild failed and only a back-off retry is armed:
+   *  nothing is coming soon, and the index may be stale. */
+  | 'error'
+  /** No watcher covers this root (never started, removed, or died), so there
+   *  is no rebuild to wait for. */
+  | 'unwatched';
+
+/** Which index a settle question is about. */
+export type IndexKind =
+  /** The file/tag index (`<root>/.whale/index.db`). */
+  | 'files'
+  /** The full-text indexes below the root, built incrementally from its
+   *  configured full-text roots. */
+  | 'fulltext';
+
+/** Snapshot of one index kind under a root, for status surfaces. */
+export type IndexSyncState =
+  /** Quiet: nothing left to flush or rebuild. */
+  | 'idle'
+  /** A flush or a rebuild is armed or running. */
+  | 'pending'
+  /** The last automatic rebuild failed and only a back-off retry is armed:
+   *  nothing is coming soon, and the index may be stale. */
+  | 'error'
+  /** No watcher covers this root (never started, removed, or died), so
+   *  nothing is rebuilt automatically. */
+  | 'unwatched';
+
+/** `watches` is keyed by the root spelling the renderer pushed; match other
+ *  spellings of the same location (case, separators, a trailing separator) by
+ *  canonical path. */
+function watchForKey(rootPath: string): RootWatch | undefined {
+  const direct = watches.get(rootPath);
+  if (direct) return direct;
+  const wanted = canonicalPathKey(rootPath);
+  for (const [key, w] of watches) {
+    if (canonicalPathKey(key) === wanted) return w;
+  }
+  return undefined;
+}
+
+/** The file/tag index. A rebuild in flight is `pending` even when the
+ *  attempts before it failed; a failure waiting for its back-off retry is
+ *  `error` — nothing is coming soon. */
+function filesSyncState(w: RootWatch): Exclude<IndexSyncState, 'unwatched'> {
+  if (w.reindexing) return 'pending';
+  if (w.reindexFailures > 0) return 'error';
+  return w.flushTimer === null &&
+    w.pending.size === 0 &&
+    w.reindexTimer === null &&
+    !w.reindexDirty
+    ? 'idle'
+    : 'pending';
+}
+
+/** The full-text roots at or below `rootPath`, worst state first. */
+function fulltextSyncState(rootPath: string): Exclude<IndexSyncState, 'unwatched'> {
+  let state: Exclude<IndexSyncState, 'unwatched'> = 'idle';
+  for (const fp of fulltextRoots) {
+    if (!isSameOrDescendantPath(rootPath, fp)) continue;
+    if (fulltextInflight.has(fp)) return 'pending';
+    if ((fulltextFailures.get(fp) ?? 0) > 0) return 'error';
+    if (fulltextTimers.has(fp) || fulltextDirty.has(fp)) state = 'pending';
+  }
+  return state;
+}
+
+function syncState(rootPath: string, w: RootWatch, kind: IndexKind): Exclude<IndexSyncState, 'unwatched'> {
+  const files = filesSyncState(w);
+  if (kind === 'files') return files;
+  // The incremental full-text build reads the file list, so a file/tag
+  // rebuild still owed counts for the full-text index too.
+  const fulltext = fulltextSyncState(rootPath);
+  if (files === 'error' || fulltext === 'error') return 'error';
+  return files === 'pending' || fulltext === 'pending' ? 'pending' : 'idle';
+}
+
+/** Release the waiters whose index just went quiet (or lost its watcher). */
+function resolveSettled(rootPath: string, w: RootWatch, state: IndexSettleState = 'idle'): void {
+  if (state !== 'idle') {
+    for (const [finish] of [...w.settleWaiters]) {
+      w.settleWaiters.delete(finish);
+      finish(state);
+    }
+    return;
+  }
+  // A file/tag rebuild in flight keeps the waiters until its own `finally`.
+  if (w.reindexing) return;
+  for (const [finish, kind] of [...w.settleWaiters]) {
+    const current = syncState(rootPath, w, kind);
+    // The attempt they sat out failed and the retry may be up to 60 s away:
+    //  hand them that verdict now instead of letting them burn their timeout.
+    if (current === 'pending') continue;
+    w.settleWaiters.delete(finish);
+    finish(current);
+  }
+}
+
+/** A full-text rebuild under `target` finished: the location roots above it
+ *  may have gone quiet. */
+function settleLocationsContaining(target: string): void {
+  for (const [rootPath, w] of watches) {
+    if (isSameOrDescendantPath(rootPath, target)) resolveSettled(rootPath, w);
+  }
+}
+
+/**
+ * Sync snapshot for status surfaces (`whale_roots`): is a change under
+ * `rootPath` still on its way into the `kind` index? `'error'` means the
+ * automatic rebuild is failing (a retry is armed with back-off), so the
+ * index may be stale and waiting for it is pointless.
+ */
+export function indexSyncState(rootPath: string, kind: IndexKind = 'files'): IndexSyncState {
+  const w = watchForKey(rootPath);
+  if (!w) return 'unwatched';
+  return syncState(rootPath, w, kind);
+}
+
+/**
+ * Resolves once every change already observed under `rootPath` has been
+ * flushed and rebuilt into the `kind` index, or with `'timeout'` after
+ * `timeoutMs` when a rebuild is still running (a large checkout, a slow
+ * full-text pass). A root whose last rebuild of that kind failed resolves
+ * `'error'` at once; a root without a watcher resolves `'unwatched'` at once.
+ */
+export function whenIndexSettled(
+  rootPath: string,
+  timeoutMs: number,
+  kind: IndexKind = 'files'
+): Promise<IndexSettleState> {
+  const w = watchForKey(rootPath);
+  if (!w) return Promise.resolve('unwatched');
+  const now = syncState(rootPath, w, kind);
+  if (now !== 'pending') return Promise.resolve(now);
+  return new Promise<IndexSettleState>((resolve) => {
+    let timer: NodeJS.Timeout | null = null;
+    const finish = (state: IndexSettleState): void => {
+      if (timer) clearTimeout(timer);
+      w.settleWaiters.delete(finish);
+      resolve(state);
+    };
+    timer = setTimeout(() => finish('timeout'), timeoutMs);
+    timer.unref?.();
+    w.settleWaiters.set(finish, kind);
+  });
+}
+
+/**
+ * The file/tag index of `rootPath` was just rebuilt in full by hand (MCP
+ * `whale_build_index`, the search bar). A failure the watcher recorded
+ * belongs to the index as it was before, so it is cleared — otherwise every
+ * status keeps answering `error` and pointing at a rebuild that was just
+ * done. The back-off retry still armed is brought forward to the plain
+ * debounce: what it still has to do (paths flushed since the failed attempt,
+ * which the manual walk may predate) is due now, not in a minute.
+ */
+export function noteManualRebuild(rootPath: string): void {
+  const w = watchForKey(rootPath);
+  if (!w) return;
+  const failing = w.reindexFailures > 0;
+  w.reindexFailures = 0;
+  w.reindexFull = false;
+  if (failing && w.reindexTimer !== null && !w.reindexing) {
+    clearTimeout(w.reindexTimer);
+    w.reindexTimer = null;
+    if (w.reindexPaths.size > 0 || w.reindexDirty) scheduleReindex(rootPath, w);
+  }
+  resolveSettled(rootPath, w);
+}
+
+/**
+ * The full-text indexes at or below `rootPath` were rebuilt by hand (MCP
+ * `whale_build_fulltext`, the settings page). Same clearing, and the same
+ * bringing-forward of a back-off retry, as {@link noteManualRebuild}.
+ */
+export function noteManualFulltextRebuild(rootPath: string): void {
+  for (const fp of fulltextRoots) {
+    if (!isSameOrDescendantPath(rootPath, fp)) continue;
+    const failing = (fulltextFailures.get(fp) ?? 0) > 0;
+    fulltextFailures.delete(fp);
+    if (failing && fulltextTimers.has(fp) && !fulltextInflight.has(fp)) {
+      scheduleFulltextRootReindex(fp);
+    }
+  }
+  settleLocationsContaining(rootPath);
+}
 
 /**
  * Re-attach retry state for roots whose watcher died. `fs.watch` can error
@@ -337,6 +541,8 @@ async function reindexIfBuilt(rootPath: string, w: RootWatch): Promise<void> {
       w.reindexDirty = false;
       scheduleReindex(rootPath, w, retryDelay(w.reindexFailures));
     }
+    // Quiet again (or re-armed, in which case the waiters keep waiting).
+    resolveSettled(rootPath, w);
   }
 }
 
@@ -370,6 +576,8 @@ export function setFulltextRoots(paths: string[]): void {
   for (const fp of [...fulltextDirty]) {
     if (!fulltextRoots.has(fp)) fulltextDirty.delete(fp);
   }
+  // Dropping a root cancels the rebuild its waiters were sitting out.
+  for (const [rootPath, w] of watches) resolveSettled(rootPath, w);
 }
 
 function scheduleFulltextRootReindex(
@@ -424,6 +632,7 @@ async function reindexFulltextIfBuilt(fp: string): Promise<void> {
     if (fulltextDirty.delete(fp)) {
       scheduleFulltextRootReindex(fp, retryDelay(fulltextFailures.get(fp) ?? 0));
     }
+    settleLocationsContaining(fp);
   }
 }
 
@@ -601,6 +810,7 @@ function startWatch(rootPath: string, forcePerDir = false): RootWatch | null {
     reindexPaths: new Set(),
     reindexFull: false,
     stopped: false,
+    settleWaiters: new Map(),
   };
   if (!forcePerDir) {
     try {
@@ -644,6 +854,9 @@ function stopWatch(rootPath: string): void {
     }
   }
   w.watchers.clear();
+  // Nobody will ever rebuild for this root again: let waiting readers off
+  // the hook instead of holding them until their own timeout.
+  resolveSettled(rootPath, w, 'unwatched');
   watches.delete(rootPath);
 }
 

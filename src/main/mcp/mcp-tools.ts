@@ -1,15 +1,25 @@
 import path from 'path';
-import { realpathSync } from 'fs';
+import { existsSync, lstatSync, realpathSync } from 'fs';
 import { realpath, stat } from 'fs/promises';
 import { z } from 'zod';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 
 import { request } from '../index-worker-host';
 import {
+  indexSyncState,
+  noteManualFulltextRebuild,
+  noteManualRebuild,
+  whenIndexSettled,
+  type IndexKind,
+  type IndexSettleState,
+} from '../dir-watcher';
+import {
   assertNotLocationRoot,
   assertWithinAllowedRoot,
+  assertWritable,
   getRawAllowedRoots,
   isConfiguredRoot,
+  isReadOnlyPath,
   onAllowedRootsChanged,
 } from '../allowed-roots';
 import { readSidecardsForPaths, updateFileTags, mutateSidecar } from '../sidecar';
@@ -35,7 +45,7 @@ import { requestApproval } from './mcp-approval';
 import { requestLocationAddition } from './mcp-location-requests';
 import { createSmartTagCatalog } from './mcp-smart-tag-catalog';
 import { flushKnownRootsWrites, rememberPickedRoot } from '../known-roots';
-import { foldPath } from '../path-fold';
+import { canonicalPathKey, foldPath, isSameOrDescendantPath } from '../path-fold';
 
 /**
  * Tool surface exposed to external AI clients over the local MCP server
@@ -52,6 +62,12 @@ import { foldPath } from '../path-fold';
  * uses — nothing re-implements FS logic here, so allowed-roots confinement,
  * sidecar co-movement, the recycle bin and the index worker all apply
  * verbatim.
+ *
+ * Index consistency (docs/21 §5): the search tools never invent an index
+ * (an unindexed location is an error that names whale_build_index), they let
+ * a rebuild the dir-watcher already scheduled land before answering, and
+ * every write tool refreshes the paths it changed before it returns — a
+ * client never has to ask the user to rebuild by hand to see its own work.
  */
 
 /** Raw (display-correct) roots as last pushed by the renderer. */
@@ -201,6 +217,258 @@ function shortList(items: string[], max = 20): string[] {
   return rest > 0 ? [...shown, `… and ${rest} more not shown`] : shown;
 }
 
+// ---- search-index consistency (docs/21 §5) --------------------------------
+//
+// The file/tag index of a location is `<root>/.whale/index.db`, owned by the
+// index worker. This module only routes builds and targeted refreshes to it
+// and checks for the file's existence itself — it must never open the DB
+// (see the import note at the top of this file).
+
+/** Same ceiling as the dir-watcher: past it a full walk is cheaper. */
+const MAX_TARGETED_REFRESH_PATHS = 1000;
+/** How long a read tool lets a rebuild the dir-watcher already scheduled land. */
+const INDEX_SETTLE_WAIT_MS = 5000;
+
+const NO_FILE_INDEX =
+  'this location has no file/tag index yet. Call whale_build_index with this ' +
+  'rootPath first (a write: MCP writes must be enabled in WhaleTag settings ' +
+  'and the location must not be read-only)';
+const NO_FULLTEXT_INDEX =
+  'this location has no full-text index yet. Call whale_build_fulltext with ' +
+  'this rootPath first';
+
+function fileIndexExists(rootPath: string): boolean {
+  return existsSync(path.join(rootPath, '.whale', 'index.db'));
+}
+
+/**
+ * The on-disk-cased absolute form of `target`. Index rows are stored under
+ * the exact spelling the indexer saw (`files.path` is a case-sensitive
+ * primary key), so a targeted refresh must repeat that spelling or it adds a
+ * duplicate row instead of updating — or fails to remove — the old one.
+ *
+ * A symlink is NOT resolved: the indexer records the link itself, so only a
+ * genuine case difference between the given and the real path is applied.
+ */
+function casedPath(target: string): string {
+  const abs = path.resolve(target);
+  try {
+    const real = realpathSync.native(abs);
+    return foldPath(real) === foldPath(abs) ? real : abs;
+  } catch {
+    // Gone (deleted / moved away): the parent still carries the true case.
+    try {
+      return path.join(realpathSync.native(path.dirname(abs)), path.basename(abs));
+    } catch {
+      return abs;
+    }
+  }
+}
+
+/**
+ * Refuse a target that reaches its place through a symbolic link or junction
+ * inside the location. The index worker lists a directory target recursively
+ * and lstats only the final component, so `link/sub` — `link` being a junction
+ * to a tree outside every location — would index that outside tree's names,
+ * sizes and tags, none of which the other tools will read through the link.
+ * The full walk never descends into a linked folder; the targeted refresh must
+ * not either. A linked FILE as the final component is still accepted: the
+ * full walk indexes it through its target.
+ *
+ * A component that no longer exists ends the check — nothing below it can
+ * exist either, and the refresh is what removes its stored rows.
+ */
+function assertNoLinkAbove(rootAbs: string, abs: string, target: string): void {
+  const parts = path.relative(rootAbs, abs).split(path.sep);
+  let current = rootAbs;
+  // Every component but the last has to be a real directory.
+  for (const part of parts.slice(0, -1)) {
+    current = path.join(current, part);
+    let isLink: boolean;
+    try {
+      isLink = lstatSync(current).isSymbolicLink();
+    } catch {
+      return;
+    }
+    if (isLink) {
+      throw new Error(
+        `paths must not pass through a symbolic link or junction inside rootPath, got: ${target}`
+      );
+    }
+  }
+}
+
+/**
+ * Validate one `whale_build_index.paths` entry — absolute or relative to
+ * `rootPath` — and return the root-relative, on-disk-cased, forward-slash
+ * form the index worker expects. Strictly inside the location: the root
+ * itself (in any spelling) and anything outside it are refused, and so is a
+ * path that only exists through a linked folder.
+ */
+function rootRelativeTarget(rootPath: string, target: string): string {
+  if (target.includes('\0')) {
+    throw new Error('paths must not contain NUL characters');
+  }
+  const rootAbs = casedPath(path.resolve(rootPath));
+  const lexicalAbs = path.resolve(rootPath, target);
+  if (!isSameOrDescendantPath(rootAbs, lexicalAbs)) {
+    throw new Error(`paths must name files or folders inside rootPath, got: ${target}`);
+  }
+  // Checked on the unresolved spelling: `casedPath` of an existing path
+  // behind the link lands outside the location and would report the less
+  // useful "not inside rootPath" — the link is the reason, so it must be named.
+  assertNoLinkAbove(rootAbs, lexicalAbs, target);
+  const abs = casedPath(lexicalAbs);
+  const rel = path.relative(rootAbs, abs).split(path.sep).join('/');
+  // `C:\DATA` or `C:\Data\` is the root: the worker reads an empty path as
+  // "walk everything", which a caller of the targeted mode did not ask for.
+  if (rel === '') {
+    throw new Error(`paths must name files or folders inside rootPath, got: ${target}`);
+  }
+  return rel;
+}
+
+/**
+ * The configured spelling of a location root. `assertLocationRoot` accepts
+ * every spelling that resolves to a configured root, but the index worker keys
+ * its per-root build chain on the string it is handed: `c:\Data` next to
+ * `C:\Data` would run two full builds on the same `index.db` at once. Run
+ * `assertLocationRoot` first.
+ */
+function configuredRoot(rootPath: string): string {
+  const key = canonicalPathKey(rootPath);
+  return rawRoots.find((root) => canonicalPathKey(root) === key) ?? rootPath;
+}
+
+/**
+ * Guard for the tools that read the file/tag index: the location must be a
+ * configured root that already has an index. Unlike the worker's plain read
+ * paths this never creates an empty `index.db` for a location nobody indexed
+ * — that would turn "not indexed" into a silent, sticky zero-result answer.
+ *
+ * Resolves once a file/tag rebuild the dir-watcher has scheduled is over (or
+ * after {@link INDEX_SETTLE_WAIT_MS}), so a search right after an external
+ * change does not answer from the old index. A slow or failing full-text
+ * pass does not hold it up: that is a different index.
+ */
+async function openFileIndex(rootPath: string): Promise<IndexSettleState> {
+  assertLocationRoot(rootPath);
+  if (!fileIndexExists(rootPath)) {
+    throw new Error(NO_FILE_INDEX);
+  }
+  return whenIndexSettled(rootPath, INDEX_SETTLE_WAIT_MS);
+}
+
+/**
+ * Appended to read results that did not wait for an in-flight rebuild. Names
+ * the build tool for the index kind that was read — except that a failing
+ * file/tag index is what to rebuild first even for the full-text index, whose
+ * incremental build reads its rows.
+ */
+function settleNote(
+  rootPath: string,
+  state: IndexSettleState,
+  kind: IndexKind
+): { indexSyncPending?: true; note?: string } {
+  if (state !== 'timeout' && state !== 'error') return {};
+  const build =
+    kind === 'files' || indexSyncState(rootPath) === 'error' ? 'whale_build_index' : 'whale_build_fulltext';
+  return {
+    indexSyncPending: true,
+    note:
+      state === 'timeout'
+        ? `A rebuild triggered by recent changes under this location was still running after ${INDEX_SETTLE_WAIT_MS / 1000} s, so these results may lag behind the disk. Call again, or ${build} to rebuild now.`
+        : `The automatic rebuild of this index failed and is being retried, so these results may be stale. Call ${build} with this rootPath to rebuild it now and see the error.`,
+  };
+}
+
+/** One location's file/tag index state after a write tool ran. */
+type IndexSync = {
+  rootPath: string;
+  status: 'refreshed' | 'error';
+  /** How many changed paths were re-checked. */
+  paths: number;
+  error?: string;
+};
+
+/**
+ * `root`-relative forward-slash path of `target`, or null when outside.
+ *
+ * The indexer stores a file under the spelling the full walk used: that walk
+ * never descends into a linked FOLDER, so rows behind such a link live under
+ * the real folder, while a linked FILE is recorded under the link's own name.
+ * So the folder part of the target is resolved and the final name is kept as
+ * given. A target that is already gone (delete, move) still has its folder.
+ */
+function relativeUnder(root: string, target: string): string | null {
+  const real = (p: string): string => {
+    try {
+      return realpathSync.native(p);
+    } catch {
+      return p;
+    }
+  };
+  const resolvedTarget = path.join(real(path.dirname(target)), path.basename(target));
+  for (const [r, t] of [
+    [real(root), resolvedTarget],
+    [root, target],
+  ]) {
+    if (!isSameOrDescendantPath(r, t)) continue;
+    const rel = path.relative(r, t);
+    if (rel && !rel.startsWith('..') && !path.isAbsolute(rel)) {
+      return rel.split(path.sep).join('/');
+    }
+  }
+  return null;
+}
+
+/**
+ * Bring the file/tag index back in line with what a write tool just changed,
+ * before the tool answers. The dir-watcher would get there on its own ~2 s
+ * later, and only for paths it actually watches (per-dir mode, folders
+ * created a moment ago); it drops `.whale/**` events on purpose, so a tag
+ * written to a sidecar stays invisible to whale_search until this refresh.
+ *
+ * Only locations that already have an index are refreshed — never create one
+ * unprompted (same rule as the watcher). A failed refresh is reported, not
+ * hidden: the write itself already succeeded, so the tool result stays
+ * successful and carries `indexSync[].status = "error"`.
+ *
+ * `touched` must be on-disk-cased (see {@link casedPath}) and captured
+ * before a move/delete removes the source.
+ */
+async function syncIndexAfterWrite(touched: readonly string[]): Promise<IndexSync[]> {
+  const out: IndexSync[] = [];
+  if (touched.length === 0) return out;
+  for (const rootPath of rawRoots) {
+    if (!fileIndexExists(rootPath)) continue;
+    const rels: string[] = [];
+    for (const p of touched) {
+      const rel = relativeUnder(rootPath, p);
+      if (rel) rels.push(rel);
+    }
+    if (rels.length === 0) continue;
+    try {
+      await request('index:refreshPaths', { rootPath, paths: rels });
+      out.push({ rootPath, status: 'refreshed', paths: rels.length });
+    } catch (e) {
+      console.warn(`[mcp] file/tag index refresh after a write failed for ${rootPath}:`, e);
+      out.push({
+        rootPath,
+        status: 'error',
+        paths: rels.length,
+        error: e instanceof Error ? e.message : String(e),
+      });
+    }
+  }
+  return out;
+}
+
+/** `indexSync` only when there is something to report. */
+function withIndexSync(sync: IndexSync[]): { indexSync?: IndexSync[] } {
+  return sync.length > 0 ? { indexSync: sync } : {};
+}
+
 /** Register every tool on a (per-session) McpServer instance. */
 export function registerMcpTools(server: McpServer): void {
   // ---- discovery ----------------------------------------------------------
@@ -210,7 +478,8 @@ export function registerMcpTools(server: McpServer): void {
     {
       title: 'Configured locations',
       description:
-        'List the location roots WhaleTag has open, with their search-index status. ' +
+        'List the location roots WhaleTag has open, with their search-index status ' +
+        'and the next step to take when a search index is missing or stale (hint). ' +
         'File tools require a rootPath from this list. Call this first, or use ' +
         'whale_add_location to add an existing directory as a new location.',
     },
@@ -226,17 +495,67 @@ export function registerMcpTools(server: McpServer): void {
               } catch {
                 fulltext = false;
               }
-              return { rootPath, ...status, fulltextIndexed: fulltext };
+              const sync = indexSyncState(rootPath);
+              const fulltextSync = indexSyncState(rootPath, 'fulltext');
+              // Say what the next step is instead of leaving "0 files" to be
+              // read as an empty location (docs/21 §5).
+              const hints: string[] = [];
+              const serverReadOnly = loadMcpConfig().readOnly;
+              if (!status.exists) {
+                hints.push(
+                  isReadOnlyPath(rootPath)
+                    ? 'No file/tag index yet, and the location is read-only, so whale_build_index is refused here: build it from the WhaleTag search bar.'
+                    : serverReadOnly
+                      ? 'No file/tag index yet. MCP is in read-only mode, so whale_build_index is refused: enable MCP writes in WhaleTag settings, or build it once from the WhaleTag search bar. From then on the index keeps itself up to date.'
+                      : 'No file/tag index yet: call whale_build_index with this rootPath, then whale_build_fulltext if you need content search.'
+                );
+              } else if (!status.ready) {
+                hints.push(
+                  'The file/tag index lists no files. If the location is not empty, call whale_build_index to rebuild it (an interrupted build leaves an empty index).'
+                );
+              }
+              // Each index kind gets its own verdict and its own build tool.
+              if (sync === 'error') {
+                hints.push(
+                  'Automatic indexing of this location is failing (the watcher keeps retrying), so search results may be stale: call whale_build_index with this rootPath to rebuild it and surface the error.'
+                );
+              }
+              if (sync !== 'error' && fulltextSync === 'error') {
+                hints.push(
+                  'The automatic full-text rebuild of this location is failing (the watcher keeps retrying), so whale_fulltext_search results may be stale: call whale_build_fulltext with this rootPath to rebuild it and surface the error.'
+                );
+              }
+              if (sync === 'pending' || fulltextSync === 'pending') {
+                hints.push(
+                  `Indexing is in progress: search tools wait up to ${INDEX_SETTLE_WAIT_MS / 1000} s for it, then answer.`
+                );
+              } else if (sync === 'unwatched') {
+                hints.push('Not watched for external changes: files changed by other programs only enter the index on the next whale_build_index.');
+              }
+              return {
+                rootPath,
+                ...status,
+                fulltextIndexed: fulltext,
+                locationReadOnly: isReadOnlyPath(rootPath),
+                indexSync: sync,
+                fulltextSync,
+                ...(hints.length > 0 ? { hint: hints.join(' ') } : {}),
+              };
             } catch (e) {
               // Surface the failure: an index worker that is down must not look
-              // like a location that happens to contain zero files.
+              // like a location that happens to contain zero files. The sync
+              // fields come from the watcher and are still meaningful.
               return {
                 rootPath,
                 count: 0,
                 ready: false,
                 exists: false,
                 fulltextIndexed: false,
+                locationReadOnly: isReadOnlyPath(rootPath),
+                indexSync: indexSyncState(rootPath),
+                fulltextSync: indexSyncState(rootPath, 'fulltext'),
                 error: e instanceof Error ? e.message : String(e),
+                hint: "The index worker is not answering, so the state of this location's search indexes are unknown: whale_search and the other index tools will fail until it is back.",
               };
             }
           })
@@ -256,7 +575,8 @@ export function registerMcpTools(server: McpServer): void {
         'Add an existing directory to WhaleTag as a location, without restarting the app. ' +
         'Expands the files MCP can read and requires explicit user approval in the app window. ' +
         'After the acknowledgement, file/tag tools can use it and its configuration is persisted. ' +
-        'Search indexes are separate: check whale_roots before searching.',
+        'Search indexes are separate: call whale_build_index on the new rootPath ' +
+        '(whale_build_fulltext for content search), then whale_roots.',
       inputSchema: {
         path: z
           .string()
@@ -340,10 +660,10 @@ export function registerMcpTools(server: McpServer): void {
             indexing: {
               triggered: false,
               hint:
-                'This tool does not build search indexes. Check whale_roots. For ' +
-                'file/tag search, open the location in WhaleTag and click Build index ' +
-                'in the search bar (activation alone does not build it); call ' +
-                'whale_build_fulltext before content search.',
+                'The location is not indexed yet. Call whale_build_index with its ' +
+                'rootPath to build the file/tag index (whale_search, ' +
+                'whale_advanced_search and whale_list_tags read it), then ' +
+                'whale_build_fulltext if you need content search.',
             },
           });
         } catch (e) {
@@ -358,10 +678,10 @@ export function registerMcpTools(server: McpServer): void {
       title: 'Search files',
       description:
         'FTS trigram search over file names, paths and tags within a location. ' +
-        'Requires the file/tag index: check ready in whale_roots, open the location ' +
-        'in WhaleTag and click Build index in the search bar (activation alone does ' +
-        'not build it). Best for "find files like X". ' +
-        'Use whale_advanced_search for tag/size/date filters.',
+        'Reads the location\'s file/tag index: whale_roots shows whether one exists; ' +
+        'if whale_roots reports exists=false (or this tool answers "no file/tag index ' +
+        'yet"), call whale_build_index with the same rootPath — no WhaleTag UI needed. ' +
+        'Best for "find files like X". Use whale_advanced_search for tag/size/date filters.',
       inputSchema: {
         rootPath: z.string().describe('Location root from whale_roots'),
         q: z.string().min(1).describe('Search text (matches name/path/tags)'),
@@ -371,9 +691,9 @@ export function registerMcpTools(server: McpServer): void {
     },
     async ({ rootPath, q, pathPrefix, limit }) => {
       try {
-        assertLocationRoot(rootPath);
+        const state = await openFileIndex(rootPath);
         const hits = await request('index:query', { rootPath, q, pathPrefix });
-        return ok({ count: hits.length, results: hits.slice(0, limit) });
+        return ok({ count: hits.length, results: hits.slice(0, limit), ...settleNote(rootPath, state, 'files') });
       } catch (e) {
         return fail('whale_search', e);
       }
@@ -385,9 +705,10 @@ export function registerMcpTools(server: McpServer): void {
     {
       title: 'Advanced search',
       description:
-        'Structured file search: all filters AND together. Requires the file/tag ' +
-        'index (check ready in whale_roots). Tag names match the location vocabulary ' +
-        '(see whale_list_tags). Sizes in bytes, times in epoch ms.',
+        'Structured file search: all filters AND together. Reads the location\'s ' +
+        'file/tag index (see whale_roots; build it with whale_build_index when ' +
+        'exists=false). Tag names match the location vocabulary (see whale_list_tags). ' +
+        'Sizes in bytes, times in epoch ms.',
       inputSchema: {
         rootPath: z.string(),
         pathPrefix: z.string().default('').describe(PATH_PREFIX_DESCRIPTION),
@@ -406,7 +727,7 @@ export function registerMcpTools(server: McpServer): void {
     },
     async ({ rootPath, pathPrefix, limit, ...query }) => {
       try {
-        assertLocationRoot(rootPath);
+        const state = await openFileIndex(rootPath);
         const hits = await request('index:advanced', {
           rootPath,
           pathPrefix,
@@ -423,7 +744,7 @@ export function registerMcpTools(server: McpServer): void {
             modifiedBefore: query.modifiedBefore ?? null,
           },
         });
-        return ok({ count: hits.length, results: hits.slice(0, limit) });
+        return ok({ count: hits.length, results: hits.slice(0, limit), ...settleNote(rootPath, state, 'files') });
       } catch (e) {
         return fail('whale_advanced_search', e);
       }
@@ -436,8 +757,9 @@ export function registerMcpTools(server: McpServer): void {
       title: 'Search file contents',
       description:
         'Full-text search over document CONTENTS (text, code, md, PDF…) with a match ' +
-        'snippet per hit. Requires the location to be fulltext-indexed; if it is not, ' +
-        'call whale_build_fulltext first.',
+        'snippet per hit. Requires the location\'s full-text index (fulltextIndexed in ' +
+        'whale_roots); if this tool answers "no full-text index yet", call ' +
+        'whale_build_fulltext with the same rootPath.',
       inputSchema: {
         rootPath: z.string(),
         q: z.string().min(1),
@@ -448,10 +770,74 @@ export function registerMcpTools(server: McpServer): void {
     async ({ rootPath, q, pathPrefix, limit }) => {
       try {
         assertLocationRoot(rootPath);
+        // Same "never fake an answer from a missing index" rule as the
+        // file/tag tools above (docs/21 §5).
+        if (!(await request('fulltext:has', { rootPath }))) {
+          throw new Error(NO_FULLTEXT_INDEX);
+        }
+        // Only the full-text pass is waited for here: a file/tag rebuild of
+        // its own does not delay this index (docs/21 §5).
+        const state = await whenIndexSettled(rootPath, INDEX_SETTLE_WAIT_MS, 'fulltext');
         const hits = await request('fulltext:search', { rootPath, q, pathPrefix });
-        return ok({ count: hits.length, results: hits.slice(0, limit) });
+        return ok({ count: hits.length, results: hits.slice(0, limit), ...settleNote(rootPath, state, 'fulltext') });
       } catch (e) {
         return fail('whale_fulltext_search', e);
+      }
+    }
+  );
+
+  server.registerTool(
+    'whale_build_index',
+    {
+      title: 'Build file/tag index',
+      description:
+        '(Re)build the file/tag index of a location — the index whale_search, ' +
+        'whale_advanced_search and whale_list_tags read. Call it when whale_roots ' +
+        'reports exists=false, when a search answers "no file/tag index yet", or ' +
+        'when results lag behind the disk (indexSyncPending / indexSync=unwatched). ' +
+        'Writes only the app-owned .whale/index.db, never user files — but it is a ' +
+        'write: refused in read-only mode and in read-only locations. The other ' +
+        'write tools refresh what they change in this index themselves, so it ' +
+        'does not need rebuilding after them (the full-text index is separate: ' +
+        'whale_build_fulltext).',
+      inputSchema: {
+        rootPath: z.string().describe('Location root from whale_roots'),
+        paths: z
+          .array(z.string())
+          .max(MAX_TARGETED_REFRESH_PATHS)
+          .optional()
+          .describe(
+            'Optional: re-check only these files/folders (absolute or relative to ' +
+              'rootPath) instead of walking the whole location; leave it out ' +
+              'entirely for a full build. Ignored while the location has no index ' +
+              'yet (the first call is always a full build). Entries must lie ' +
+              'strictly inside rootPath and may not pass through a symbolic link ' +
+              'or junction inside it.'
+          ),
+      },
+    },
+    async ({ rootPath, paths }) => {
+      try {
+        // Writes <root>/.whale/index.db — a mutating tool, so read-only mode
+        // AND the location's own read-only mark apply (docs/21 §4.5).
+        ensureWritable();
+        assertLocationRoot(rootPath);
+        assertWritable(rootPath);
+        const root = configuredRoot(rootPath);
+        const targets = paths?.map((p) => rootRelativeTarget(root, p)) ?? [];
+        if (paths && targets.length === 0) {
+          throw new Error('paths must name at least one file or folder inside rootPath; omit it to rebuild the whole location');
+        }
+        if (targets.length > 0 && fileIndexExists(root)) {
+          const res = await request('index:refreshPaths', { rootPath: root, paths: targets });
+          return ok({ rootPath: root, mode: 'targeted', paths: targets.length, indexed: res.count });
+        }
+        const res = await request('index:build', { rootPath: root });
+        // A full rebuild supersedes whatever the watcher was still retrying.
+        noteManualRebuild(root);
+        return ok({ rootPath: root, mode: 'full', indexed: res.count, ready: res.count > 0 });
+      } catch (e) {
+        return fail('whale_build_index', e);
       }
     }
   );
@@ -469,10 +855,15 @@ export function registerMcpTools(server: McpServer): void {
     async ({ rootPath }) => {
       try {
         // Writes the fulltext DB — a mutating tool, so read-only mode applies
-        // (docs/21 §4: read-only refuses every mutating tool).
+        // (docs/21 §4: read-only refuses every mutating tool), and so does the
+        // location's own read-only mark.
         ensureWritable();
         assertLocationRoot(rootPath);
-        const res = await request('fulltext:build', { rootPath });
+        assertWritable(rootPath);
+        const root = configuredRoot(rootPath);
+        const res = await request('fulltext:build', { rootPath: root });
+        // Supersedes whatever the watcher was still retrying for this root.
+        noteManualFulltextRebuild(root);
         return ok({ indexed: res.count });
       } catch (e) {
         return fail('whale_build_fulltext', e);
@@ -493,11 +884,29 @@ export function registerMcpTools(server: McpServer): void {
     async ({ rootPath }) => {
       try {
         assertLocationRoot(rootPath);
+        // The tag library lives in .whale/ and is readable without an index;
+        // the tag list is not. Say so instead of returning a bare empty list
+        // (docs/21 §5) — the client can then call whale_build_index.
+        if (!fileIndexExists(rootPath)) {
+          const library = await readTagLibrary(rootPath);
+          return ok({
+            tags: [],
+            descriptions: library,
+            indexReady: false,
+            note: `${NO_FILE_INDEX} Tag counts are unavailable until then.`,
+          });
+        }
+        const state = await whenIndexSettled(rootPath, INDEX_SETTLE_WAIT_MS);
         const [tags, library] = await Promise.all([
           request('index:tags', { rootPath }),
           readTagLibrary(rootPath),
         ]);
-        return ok({ tags, descriptions: library });
+        return ok({
+          tags,
+          descriptions: library,
+          indexReady: true,
+          ...settleNote(rootPath, state, 'files'),
+        });
       } catch (e) {
         return fail('whale_list_tags', e);
       }
@@ -705,7 +1114,9 @@ export function registerMcpTools(server: McpServer): void {
         'remove every previous stage explicitly in the same call. Use exact canonical ' +
         'stored values from whale_smart_tag_catalog (for example 5star, not star5); ' +
         'UI aliases are not resolved by this tool. Use whale_list_tags to discover ' +
-        'custom values already present in the location.',
+        'custom values already present in the location. Where the location has a ' +
+        'file/tag index, it is refreshed before this tool answers (see indexSync in ' +
+        'the result), so whale_search finds the new tags right away.',
       inputSchema: {
         paths: z.array(z.string()).min(1).max(500),
         // 200 characters per tag matches what the tag editor accepts: an
@@ -720,6 +1131,7 @@ export function registerMcpTools(server: McpServer): void {
         const removeSet = new Set(remove ?? []);
         const results: unknown[] = [];
         const errors: { path: string; error: string }[] = [];
+        const tagged: string[] = [];
         for (const p of paths) {
           try {
             assertNotLocationRoot(p);
@@ -732,11 +1144,18 @@ export function registerMcpTools(server: McpServer): void {
               return normalizeSmartTags([...kept, ...(add ?? [])]);
             });
             results.push({ path: p, before: res.before, after: res.after });
+            tagged.push(casedPath(p));
           } catch (e) {
             errors.push({ path: p, error: e instanceof Error ? e.message : String(e) });
           }
         }
-        return batchResult({ updated: results.length, results, errors }, paths.length);
+        // Tags are index columns: refresh now so the very next whale_search
+        // sees them (the dir-watcher drops .whale/** events on purpose).
+        const indexSync = await syncIndexAfterWrite(tagged);
+        return batchResult(
+          { updated: results.length, results, errors, ...withIndexSync(indexSync) },
+          paths.length
+        );
       } catch (e) {
         return fail('whale_apply_tags', e);
       }
@@ -804,15 +1223,22 @@ export function registerMcpTools(server: McpServer): void {
         );
         const errors: { path: string; error: string }[] = [];
         let moved = 0;
+        const touched: string[] = [];
         for (const p of paths) {
+          // Capture the source spelling before it disappears: index rows are
+          // keyed by exact path, so the old row can only be purged by it.
+          const source = casedPath(p);
+          const target = path.join(destDir, path.basename(p));
           try {
-            await moveEntry(p, path.join(destDir, path.basename(p)));
+            await moveEntry(p, target);
             moved += 1;
+            touched.push(source, casedPath(target));
           } catch (e) {
             errors.push({ path: p, error: e instanceof Error ? e.message : String(e) });
           }
         }
-        return batchResult({ moved, errors }, paths.length);
+        const indexSync = await syncIndexAfterWrite(touched);
+        return batchResult({ moved, errors, ...withIndexSync(indexSync) }, paths.length);
       } catch (e) {
         return fail('whale_move_files', e);
       }
@@ -844,15 +1270,19 @@ export function registerMcpTools(server: McpServer): void {
         );
         const errors: { path: string; error: string }[] = [];
         let copied = 0;
+        const touched: string[] = [];
         for (const p of paths) {
+          const target = path.join(destDir, path.basename(p));
           try {
-            await copyEntry(p, path.join(destDir, path.basename(p)));
+            await copyEntry(p, target);
             copied += 1;
+            touched.push(casedPath(target));
           } catch (e) {
             errors.push({ path: p, error: e instanceof Error ? e.message : String(e) });
           }
         }
-        return batchResult({ copied, errors }, paths.length);
+        const indexSync = await syncIndexAfterWrite(touched);
+        return batchResult({ copied, errors, ...withIndexSync(indexSync) }, paths.length);
       } catch (e) {
         return fail('whale_copy_files', e);
       }
@@ -871,7 +1301,8 @@ export function registerMcpTools(server: McpServer): void {
         assertWithinAllowedRoot(dirPath);
         await approve('whale_create_folder', `Create folder ${dirPath}`, [dirPath]);
         await createDirectory(dirPath);
-        return ok({ created: dirPath });
+        const indexSync = await syncIndexAfterWrite([casedPath(dirPath)]);
+        return ok({ created: dirPath, ...withIndexSync(indexSync) });
       } catch (e) {
         return fail('whale_create_folder', e);
       }
@@ -900,15 +1331,20 @@ export function registerMcpTools(server: McpServer): void {
         );
         const errors: { path: string; error: string }[] = [];
         let deleted = 0;
+        const touched: string[] = [];
         for (const p of paths) {
+          // Spelling captured before the entry is gone (see whale_move_files).
+          const source = casedPath(p);
           try {
             await deletePath(p, true);
             deleted += 1;
+            touched.push(source);
           } catch (e) {
             errors.push({ path: p, error: e instanceof Error ? e.message : String(e) });
           }
         }
-        return batchResult({ deleted, errors }, paths.length);
+        const indexSync = await syncIndexAfterWrite(touched);
+        return batchResult({ deleted, errors, ...withIndexSync(indexSync) }, paths.length);
       } catch (e) {
         return fail('whale_delete_files', e);
       }
@@ -937,7 +1373,8 @@ export function registerMcpTools(server: McpServer): void {
           shortList(paths)
         );
         const archive = await zipEntries(paths, zipPath);
-        return ok({ archive });
+        const indexSync = await syncIndexAfterWrite([casedPath(zipPath)]);
+        return ok({ archive, ...withIndexSync(indexSync) });
       } catch (e) {
         return fail('whale_zip_files', e);
       }
@@ -971,7 +1408,12 @@ export function registerMcpTools(server: McpServer): void {
             : [filePath, 'The file is empty']
         );
         await createTextFile(filePath, content);
-        return ok({ created: filePath, bytes: Buffer.byteLength(content, 'utf8') });
+        const indexSync = await syncIndexAfterWrite([casedPath(filePath)]);
+        return ok({
+          created: filePath,
+          bytes: Buffer.byteLength(content, 'utf8'),
+          ...withIndexSync(indexSync),
+        });
       } catch (e) {
         return fail('whale_create_text_file', e);
       }

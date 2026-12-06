@@ -26,7 +26,7 @@
 ```ts
 // IPC 入口(src/main/ipc/search-index.ts → index utilityProcess)与对应的 preload API
 index:build        → buildLocationIndex(rootPath)    // 全量重建:目录遍历(目录并发 8 / 条目并发 16)
-index:refreshPaths → (仅 dir-watcher 内部调用)       // 定向重建:只重扫一批变更触碰到的路径(见 §10)
+index:refreshPaths → (无渲染层 IPC)                   // 定向重建:只重扫一批路径——dir-watcher 的小批量变更(§10)与 MCP 的 whale_build_index { paths } / 写后刷新(见 docs/21 §5)
 fulltext:build → buildFulltextIndex(rootPath)    // 全文增量重建(遍历 + 抽取,每批 100 条)
 
 // 以下是 index-db.ts 的内部函数,不是 IPC(渲染层不可见)
@@ -41,6 +41,8 @@ loadExifProcessed(rootPath)                 // 查询(IPC `exif:load-processed`)
 `TaskReminder` 启动时总是重 build 索引,确保子目录新打的 pending workflow tag 能被检索到。
 
 **渲染层只认领自己的构建结果**:[LocationIndexContextProvider.tsx](../src/renderer/hooks/LocationIndexContextProvider.tsx) 在 `buildLocationIndex` 的 await 前领取单调递增的请求序号,并在位置切换、新构建、卸载时让序号前进;await 后只有「序号仍是自己的 + 组件仍挂载」才写 `status/count`。过期成功与过期失败都被丢弃,快速切换位置不会把上一个根目录的构建结果写进当前 UI。
+
+**后台建好的索引自动生效**:同一个 Provider 只在位置变化时探测一次 `indexStatus`,所以别处建好的索引原本要切换一次位置才被搜索栏认可。现在它监听 `index:build` 的进度事件,收到**当前位置**的 `done` 事件、且不是自己发起的构建时,重新探测一次 `indexStatus`(同一位置重探不闪 loading)——MCP 的 `whale_build_index` 或 TaskReminder 这类后台重建完成后立即可用。别的位置的事件、以及 `fulltext:build` 的完成事件不触发重探。
 
 **侧车读失败不擦标签**:遍历时若某个目录的 `wsd.json` 读不出(损坏 / 权限),`buildIndex` 仍会返回该目录的文件,但每条带 `tagsUnreadable: true`——此时 `tags` 只有文件名里解析出的标签。`ingestFiles` 对带该标记的行**保留数据库里已有的 tags**(`ON CONFLICT ... tags=CASE WHEN @keep_tags THEN files.tags ELSE excluded.tags END`),并且不做"签名未变就跳过"的优化(partial 视图永远算不上未变)。这样一次瞬时读失败不会把位置里的标签从搜索/标签过滤里抹掉;下次读取成功时仍以侧车为准(清空标签会真正清空)。
 
@@ -117,7 +119,7 @@ loadExifProcessed(rootPath)                 // 查询(IPC `exif:load-processed`)
 > 本节只留"当前形态下仍会踩的坑";实现细节见 §1 / §2 / §3,逐轮证据见 [docs/19](./19-code-audit.md)。
 
 - **DB 连接生命周期**：`index:close` 关连接、`index:shutdown` 干净 close（WAL checkpoint）;`before-quit` 两段式先 `shutdownIndexWorker()`（1s 超时兜底）。
-- **变更 → 重建**：仅当 `index:status.exists` 为真才重建（1.5s 去抖、per-root in-flight、dirty 补跑、失败按 1.5s 起翻倍到 60s 退避）;fulltext 仅当 `fulltext:has` 为真;`.whale/**` 回声过滤;Linux 无 recursive 时 per-dir 监听（上限 4096）。退避期间持续到来的变更不会把定时器重置回 1.5s 去抖 —— 已排队的重试按原退避继续,反复抖动的目录不会把退避永久压平。
-- **小批量变更走定向重建**：watcher 把自上次成功重建以来 flush 出的相对路径攒进 `reindexPaths`,`planReindex` 判定这批 ≤ 1000 条、不含溢出标记 `''`、且上一次重建没有失败时,发 `index:refreshPaths { rootPath, paths }` 而不是 `index:build`。worker 端 `indexer.buildTouchReport` 只列这些路径:文件 → 单条行;目录 → 以它为根走一遍(`replaced`,连同目录自身一行);已不存在 → `removed`;`node_modules` / `.git` / `.whale` 下的路径跳过;打不开的路径进 `unreadable`。`index-db.ingestTouchedPaths` 在一个事务里删掉 `removed` / `replaced` 前缀下的旧行（`unreadable` 之下的行原样保留,与不完整 walk 同一规则）,再按签名跳过后批量 upsert,最后重数 `files_count`。任一条件不满足——溢出、超过上限、上一次重建失败——退回 `index:build` 全量,失败后的重试一定是全量。
+- **变更 → 重建**：仅当 `index:status.exists` 为真才重建（1.5s 去抖、per-root in-flight、dirty 补跑、失败按 1.5s 起翻倍到 60s 退避）;fulltext 仅当 `fulltext:has` 为真;`.whale/**` 回声过滤;Linux 无 recursive 时 per-dir 监听（上限 4096）。退避期间持续到来的变更不会把定时器重置回 1.5s 去抖 —— 已排队的重试按原退避继续,反复抖动的目录不会把退避永久压平。`whenIndexSettled(rootPath, timeoutMs, kind)` 让调用方等这段去抖与进行中的重建结束(返回 `idle` / `timeout` / `error` / `unwatched`:上一次重建失败、只剩退避重试时为 `error`,不让人白等),`indexSyncState(rootPath, kind)` 只查不等;`kind` 为 `'files'`(默认,文件/标签索引)或 `'fulltext'`(位置内的正文索引根),两种索引各等各的——正文重建再慢也不拖住文件/标签搜索,反之亦然;增量正文构建要读文件清单,所以文件/标签索引欠着重建时 `'fulltext'` 也算未就绪,两者任一在失败即为 `error`。MCP 的文件/标签搜索在查询前用它,查询不再抢在去抖窗口内已排队的重建之前读到旧结果(见 [docs/21](./21-mcp.md) §5)。**手动全量重建撤销失败态**:不带 `paths` 的 `index:build`(界面 Build index、MCP `whale_build_index`)成功后调 `noteManualRebuild(rootPath)`,`fulltext:build` 成功后调 `noteManualFulltextRebuild(rootPath)`——清掉失败计数,并把还挂着的退避重试提前到普通去抖(失败之后攒下的变更照常落地)。不清的话,重建已经成功的位置还会在最长一分钟里继续报 `error`、继续劝客户端重建。
+- **小批量变更走定向重建**：watcher 把自上次成功重建以来 flush 出的相对路径攒进 `reindexPaths`,`planReindex` 判定这批 ≤ 1000 条、不含溢出标记 `''`、且上一次重建没有失败时,发 `index:refreshPaths { rootPath, paths }` 而不是 `index:build`。MCP 的 `whale_build_index { paths }` 与写工具返回前的刷新走同一条 op(最多 1000 条、路径按磁盘真实大小写),与 watcher 的重建在同一条 per-root 串行链上排队。worker 端 `indexer.buildTouchReport` 只列这些路径:文件 → 单条行;目录 → 以它为根走一遍(`replaced`,连同目录自身一行);已不存在 → `removed`;`node_modules` / `.git` / `.whale` 下的路径跳过;经过位置内符号链接 / junction 目录的路径不跟随,进 `unreadable`(与全量 walk 不下降进链接目录同一规则);打不开的路径进 `unreadable`。`index-db.ingestTouchedPaths` 在一个事务里删掉 `removed` / `replaced` 前缀下的旧行（`unreadable` 之下的行原样保留,与不完整 walk 同一规则）,再按签名跳过后批量 upsert,最后重数 `files_count`。任一条件不满足——溢出、超过上限、上一次重建失败——退回 `index:build` 全量,失败后的重试一定是全量。
 - **静默失效防线**：worker 请求看门狗（`WorkerRequestTimeout`，60s / 30s / 5s）、watcher 自愈退避、走查不完整只冻结不可读子树。
 - **并发与遍历边界**：`index:build` / `fulltext:build` 按 root 串行;符号链接文件跟随、目录不下降;500 条/批突发改「下一 tick 续 drain」+ 5s 强制 flush。

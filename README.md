@@ -68,7 +68,7 @@ whole library stays movable.
 | Thumbnails | image / svg / video / pdf / font (5 kinds) + folder thumbnails; 39 fallback icons |
 | Themes | **11 themes** (3 classic + 8 curated); `'system'` is always resolved before reaching MUI |
 | Extensions | **8 built-in** viewers/editors (drawio, excalidraw, font, heic, html, image, json, text); revision history; Open With |
-| AI / MCP | Optional loopback MCP server (**20 tools**) for search, tagging, smart-tag discovery, location setup, organization and packaging |
+| AI / MCP | Optional loopback MCP server (**21 tools**) for search, tagging, smart-tag discovery, location setup, organization and packaging |
 
 ### Tech stack
 
@@ -110,8 +110,9 @@ goes through `assertWithinAllowedRoot`. See [docs/13-security.md](docs/13-securi
 ### MCP for AI clients
 
 WhaleTag can expose your opened locations to external AI clients through a local
-**Streamable HTTP MCP server**. Its 20 tools cover search and text extraction, tags and
-descriptions, smart-tag discovery, location setup, file organization and ZIP packaging.
+**Streamable HTTP MCP server**. Its 21 tools cover search, index building and text
+extraction, tags and descriptions, smart-tag discovery, location setup, file organization
+and ZIP packaging.
 The server is **disabled and read-only by default**, listens only on `127.0.0.1`, and
 requires a Bearer token. File-level changes and adding a location require explicit
 approval in WhaleTag; keep read-only enabled unless you need write operations.
@@ -140,8 +141,11 @@ the endpoint in Settings is authoritative. WhaleTag must be running while the cl
 uses MCP. Reconnect the client after an app restart, and update the configuration if
 the endpoint or token changes.
 
-Agents should call `whale_roots` first to discover locations and index readiness, and
-`whale_smart_tag_catalog` before semantic tagging. `whale_add_location` can add an
+Agents should call `whale_roots` first to discover locations and index readiness; each
+location's `hint` names the next step. When a file/tag index is missing, `whale_build_index`
+builds it without a trip to the WhaleTag UI (it is a write, so it needs MCP writes enabled),
+and the search tools wait for a rebuild that is already in progress.
+`whale_smart_tag_catalog` should precede semantic tagging. `whale_add_location` can add an
 approved directory without restarting WhaleTag. See [docs/21-mcp.md](docs/21-mcp.md)
 for the complete tool reference, approval rules and lifecycle details.
 
@@ -245,7 +249,7 @@ MIT. Third-party notices (e.g. bundled FFmpeg under GPL-3.0) live in [LICENSES/]
 | 缩略图 | image / svg / video / pdf / font(5 种)+ 文件夹缩略图;39 类回退图标 |
 | 主题 | **11 种**(3 经典 + 8 策划);`'system'` 必须先解析再流入 MUI |
 | 扩展 | **8 个内置**(drawio / excalidraw / font / heic / html / image / json / text 查看器与编辑器);修订历史;右键 Open With |
-| AI / MCP | 可选的本机 MCP 服务器(**20 个工具**),支持搜索、打标、智能标签目录、添加位置、整理与打包 |
+| AI / MCP | 可选的本机 MCP 服务器(**21 个工具**),支持搜索、建索引、打标、智能标签目录、添加位置、整理与打包 |
 
 ### 技术栈
 
@@ -271,7 +275,7 @@ MIT. Third-party notices (e.g. bundled FFmpeg under GPL-3.0) live in [LICENSES/]
 ### 通过 MCP 接入 AI 客户端
 
 WhaleTag 可以通过本机 **Streamable HTTP MCP 服务器**,把已打开的位置提供给外部 AI
-客户端。20 个工具覆盖搜索与正文抽取、标签与描述、智能标签目录、添加位置、文件整理和
+客户端。21 个工具覆盖搜索、建索引与正文抽取、标签与描述、智能标签目录、添加位置、文件整理和
 ZIP 打包;所有路径仍受 allowed roots 约束。服务器**默认关闭且只读**,只监听
 `127.0.0.1`,并要求 Bearer token。文件级变更和添加位置需要在 WhaleTag 中明确批准;
 只需要搜索和读取时请保持只读,确需修改元数据或文件时再关闭。
@@ -299,7 +303,9 @@ ZIP 打包;所有路径仍受 allowed roots 约束。服务器**默认关闭且�
 endpoint 为准。客户端使用 MCP 期间 WhaleTag 必须保持运行;应用重启后需要重连,endpoint
 或 token 变化后也要同步更新客户端配置。
 
-Agent 应先调用 `whale_roots` 获取位置与索引状态,语义打标前调用
+Agent 应先调用 `whale_roots` 获取位置与索引状态,每个位置的 `hint` 会写明下一步。文件/标签索引
+缺失时,`whale_build_index` 可以直接建索引,不必让用户去 WhaleTag 界面点按钮(它是写操作,需要
+开启 MCP 写入);已有重建在进行时,搜索工具会先等它完成。语义打标前调用
 `whale_smart_tag_catalog`;经用户批准后,`whale_add_location` 无需重启 WhaleTag 即可
 添加目录。完整工具说明、审批规则和生命周期见 [docs/21-mcp.md](docs/21-mcp.md)。
 

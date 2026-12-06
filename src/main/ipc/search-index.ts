@@ -1,7 +1,7 @@
 import { ipcMain } from 'electron';
 import { extractGps } from '../exif';
 import { request } from '../index-worker-host';
-import { setFulltextRoots } from '../dir-watcher';
+import { noteManualFulltextRebuild, noteManualRebuild, setFulltextRoots } from '../dir-watcher';
 import { assertWithinAllowedRoot } from '../allowed-roots';
 import type { SearchQuery } from '../../shared/search-query';
 
@@ -53,7 +53,11 @@ export function registerSearchIndexHandlers(): void {
   // ---- Index (SQLite, plan §6.6 P2) ----
   ipcMain.handle('index:build', async (_event, rootPath: string) => {
     assertWithinAllowedRoot(rootPath); // writes <root>/.whale/index.db
-    return request('index:build', { rootPath });
+    const count = await request('index:build', { rootPath });
+    // A full rebuild by hand clears a failing-rebuild state the dir-watcher
+    // may hold for this root (docs/04 §10).
+    noteManualRebuild(rootPath);
+    return count;
   });
 
   // Filename/path/tags fuzzy search (FTS5 trigram) — replaces the old in-memory
@@ -83,9 +87,11 @@ export function registerSearchIndexHandlers(): void {
   // buildFulltextIndex applies an incremental delta (insert changed/new, delete
   // removed, leave unchanged rows untouched), so there's no stale-incremental
   // state to clear first.
-  ipcMain.handle('fulltext:build', (_event, rootPath: string) => {
+  ipcMain.handle('fulltext:build', async (_event, rootPath: string) => {
     assertWithinAllowedRoot(rootPath);
-    return request('fulltext:build', { rootPath });
+    const count = await request('fulltext:build', { rootPath });
+    noteManualFulltextRebuild(rootPath);
+    return count;
   });
 
   ipcMain.handle('fulltext:search', (_event, rootPath: string, query: string) => {

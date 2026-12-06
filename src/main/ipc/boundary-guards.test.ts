@@ -103,7 +103,11 @@ function buildRig(): TestRig {
       return Promise.resolve([]);
     },
   });
-  injectMock('../dir-watcher', { setFulltextRoots: () => undefined });
+  injectMock('../dir-watcher', {
+    setFulltextRoots: () => undefined,
+    noteManualRebuild: () => undefined,
+    noteManualFulltextRebuild: () => undefined,
+  });
 
   const revisionCalls: TestRig['revisionCalls'] = {
     listRevisions: [],

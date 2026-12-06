@@ -70,6 +70,13 @@ export function LocationIndexContextProvider({
   const [error, setError] = useState<string | null>(null);
   const [count, setCount] = useState(0);
   const [progress, setProgress] = useState<IndexProgress | null>(null);
+  // Bumped whenever a full index build of the ACTIVE location finishes in the
+  // background — the MCP server's whale_build_index, the dir-watcher, the
+  // startup reminder (this provider's own `build` sets the status itself). The
+  // probe effect below re-reads the status on every bump, so a location indexed
+  // in the background turns from "idle" to "ready" without the user switching
+  // away and back.
+  const [rebuiltTick, setRebuiltTick] = useState(0);
 
   // P1-3 (gui-audit 2026-11): async-result ownership. The index IPC calls can
   // outlive the state they were started for — the user switches location (or
@@ -83,6 +90,11 @@ export function LocationIndexContextProvider({
   // `mountedRef` additionally keeps unmount cleanup from touching state.
   const requestSeqRef = useRef(0);
   const mountedRef = useRef(true);
+  // True while this provider's own `build()` owns the status line.
+  const buildingRef = useRef(false);
+  // The location id the probe effect last ran for: tells a background
+  // re-probe (same location) from a location switch.
+  const probedIdRef = useRef<string | number | null | undefined>(undefined);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -99,6 +111,10 @@ export function LocationIndexContextProvider({
   // for every id change without re-running the probe below.
   useEffect(() => {
     requestSeqRef.current += 1;
+    // No build of ours is in flight for the new location, so its background
+    // completions must count again (the superseded build no longer hands the
+    // flag back: its `finally` sees a newer generation and stays out).
+    buildingRef.current = false;
   }, [currentLocation?.id]);
 
   // docs/04 §10: live build progress for the active location. Events for
@@ -114,6 +130,12 @@ export function LocationIndexContextProvider({
       if (ev.rootPath !== rootPath) return;
       if (ev.done) {
         setProgress(null);
+        // Only `index:build` changes what this provider reports (a fulltext
+        // build is Settings' business), and while our own build is still
+        // settling it will set the status itself.
+        if (ev.op === 'index:build' && !buildingRef.current) {
+          setRebuiltTick((t) => t + 1);
+        }
       } else {
         setProgress({ phase: ev.phase, processed: ev.processed, total: ev.total });
       }
@@ -124,17 +146,25 @@ export function LocationIndexContextProvider({
     };
   }, [currentLocation?.path]);
 
-  // Probe the index status when the active location changes.
+  // Probe the index status when the active location changes, and again
+  // whenever a full build for it finished in the background (rebuiltTick).
   useEffect(() => {
     let cancelled = false;
     if (!currentLocation) {
       setStatus('idle');
       setError(null);
       setCount(0);
+      probedIdRef.current = undefined;
       return;
     }
-    setStatus('loading');
-    setError(null);
+    const sameLocation = probedIdRef.current === currentLocation.id;
+    probedIdRef.current = currentLocation.id;
+    // A location switch shows "loading"; a background re-probe keeps the
+    // current status on screen until the answer arrives (no flicker).
+    if (!sameLocation) {
+      setStatus('loading');
+      setError(null);
+    }
     ipcApi
       .indexStatus(currentLocation.path)
       .then((s) => {
@@ -151,9 +181,9 @@ export function LocationIndexContextProvider({
     return () => {
       cancelled = true;
     };
-    // Intentionally depend only on the location id.
+    // Intentionally depend only on the location id (+ the rebuilt tick).
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [currentLocation?.id]);
+  }, [currentLocation?.id, rebuiltTick]);
 
   const build = useCallback(async () => {
     if (!currentLocation) return;
@@ -162,6 +192,7 @@ export function LocationIndexContextProvider({
     // we still own it.
     requestSeqRef.current += 1;
     const requestSeq = requestSeqRef.current;
+    buildingRef.current = true;
     setStatus('building');
     setError(null);
     try {
@@ -173,6 +204,10 @@ export function LocationIndexContextProvider({
       if (!mountedRef.current || requestSeqRef.current !== requestSeq) return;
       setError(errMsg(e));
       setStatus('error');
+    } finally {
+      // Only the run that still owns the generation may hand the status line
+      // back; a superseding build has already set the flag for itself.
+      if (requestSeqRef.current === requestSeq) buildingRef.current = false;
     }
   }, [currentLocation]);
 

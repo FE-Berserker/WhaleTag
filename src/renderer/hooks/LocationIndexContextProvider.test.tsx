@@ -18,7 +18,7 @@ import { after, afterEach, before, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'module';
 import { act, cleanup, render, waitFor } from '@testing-library/react';
-import type { WhaleLocation } from '../../shared/ipc-types';
+import type { IndexProgressEvent, WhaleLocation } from '../../shared/ipc-types';
 
 type LocationIndexContextValue = ReturnType<
   typeof import('./LocationIndexContextProvider').useLocationIndexContext
@@ -40,6 +40,14 @@ let buildImpl: (rootPath: string) => Promise<{ count: number }> = async () => ({
   count: 0,
 });
 let buildCalls: string[] = [];
+/** Roots the provider asked the status of, in order. */
+let statusCalls: string[] = [];
+/** Progress listeners the mounted provider subscribed (driven by a test). */
+const progressListeners = new Set<(ev: IndexProgressEvent) => void>();
+
+function emitProgress(ev: IndexProgressEvent): void {
+  for (const listener of progressListeners) listener(ev);
+}
 
 function injectMock(moduleName: string, exports: unknown): void {
   const modulePath = require_.resolve(moduleName);
@@ -91,14 +99,21 @@ before(() => {
   cleanupDom = globalJsdom();
   injectMock('-/services/ipc-api', {
     ipcApi: {
-      indexStatus: async (rootPath: string) =>
-        statusByRoot.get(rootPath) ?? { count: 0, ready: true, exists: true },
+      indexStatus: async (rootPath: string) => {
+        statusCalls.push(rootPath);
+        return statusByRoot.get(rootPath) ?? { count: 0, ready: true, exists: true };
+      },
       buildLocationIndex: (rootPath: string) => {
         buildCalls.push(rootPath);
         return buildImpl(rootPath);
       },
       queryIndex: async () => [],
-      onIndexProgress: () => () => undefined,
+      onIndexProgress: (listener: (ev: IndexProgressEvent) => void) => {
+        progressListeners.add(listener);
+        return () => {
+          progressListeners.delete(listener);
+        };
+      },
     },
   });
   injectMock('./CurrentLocationContextProvider', {
@@ -117,6 +132,7 @@ afterEach(() => {
   statusByRoot = new Map();
   buildImpl = async () => ({ count: 0 });
   buildCalls = [];
+  statusCalls = [];
 });
 
 after(() => {
@@ -287,5 +303,70 @@ describe('LocationIndexContextProvider build ownership', () => {
       [],
       'an unmounted provider must not attempt a state update'
     );
+  });
+});
+
+/**
+ * A full index build can finish without this provider starting it — the MCP
+ * server's whale_build_index, the dir-watcher, the startup reminder. The
+ * status shown in the search bar must follow, or the user is told to build an
+ * index that already exists.
+ */
+describe('LocationIndexContextProvider background rebuild', () => {
+  it('turns "idle" into "ready" when a build finishes outside the provider', async () => {
+    location = makeLocation('a', '/root/a');
+    statusByRoot.set('/root/a', { count: 0, ready: false, exists: false });
+    renderProvider();
+    await waitFor(() => assert.equal(observed?.status, 'idle'));
+    assert.equal(observed?.count, 0);
+    assert.deepEqual(statusCalls, ['/root/a']);
+
+    // The index appears behind the UI's back and the worker reports the end
+    // of the full build for this very location.
+    statusByRoot.set('/root/a', { count: 12, ready: true, exists: true });
+    await act(async () => {
+      emitProgress({
+        op: 'index:build',
+        rootPath: '/root/a',
+        phase: 'ingest',
+        processed: 12,
+        total: 12,
+        done: true,
+      });
+      await flush();
+    });
+    await waitFor(() => assert.equal(observed?.status, 'ready'));
+    assert.equal(observed?.count, 12);
+    assert.equal(observed?.progress, null);
+    assert.deepEqual(buildCalls, [], 'the status is re-read, the index is not rebuilt');
+  });
+
+  it('ignores finished builds of another location and of the full-text index', async () => {
+    location = makeLocation('a', '/root/a');
+    statusByRoot.set('/root/a', { count: 0, ready: false, exists: false });
+    renderProvider();
+    await waitFor(() => assert.equal(observed?.status, 'idle'));
+
+    await act(async () => {
+      emitProgress({
+        op: 'index:build',
+        rootPath: '/root/other',
+        phase: 'ingest',
+        processed: 5,
+        total: 5,
+        done: true,
+      });
+      emitProgress({
+        op: 'fulltext:build',
+        rootPath: '/root/a',
+        phase: 'extract',
+        processed: 5,
+        total: 5,
+        done: true,
+      });
+      await flush();
+    });
+    assert.equal(observed?.status, 'idle');
+    assert.deepEqual(statusCalls, ['/root/a'], 'no status re-read for unrelated builds');
   });
 });

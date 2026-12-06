@@ -138,6 +138,36 @@ describe('buildTouchReport (the watcher’s targeted walk)', () => {
       await rm(root);
     }
   });
+
+  it('never walks through a linked folder, just as the full walk does not descend into one', async (t) => {
+    const root = await makeRoot();
+    const outside = await fsp.mkdtemp(path.join(os.tmpdir(), 'whale-touch-outside-'));
+    const link = path.join(root, 'link');
+    try {
+      await fsp.writeFile(path.join(outside, 'secret.txt'), 'outside');
+      // A junction needs no symlink privilege on Windows.
+      try {
+        await fsp.symlink(outside, link, process.platform === 'win32' ? 'junction' : 'dir');
+      } catch (error) {
+        t.skip(`directory links cannot be created here: ${(error as Error).message}`);
+        return;
+      }
+      assert.equal(await fsp.readFile(path.join(link, 'secret.txt'), 'utf8'), 'outside');
+
+      const report = await buildTouchReport(root, ['link', 'link/secret.txt']);
+      assert.deepEqual(report.entries, [], 'nothing from the tree behind the link is indexed');
+      assert.deepEqual(report.replaced, []);
+      assert.deepEqual(report.removed, ['link'], 'the linked folder itself goes, as after a full walk');
+      assert.equal(report.unreadable.length, 1, 'the path behind the link is reported, never silently dropped');
+      assert.equal(path.basename(report.unreadable[0]), 'secret.txt');
+    } finally {
+      // The link goes first, so removing the location cannot be led into the
+      // other tree.
+      await fsp.rm(link, { force: true }).catch(() => undefined);
+      await rm(root);
+      await rm(outside);
+    }
+  });
 });
 
 describe('buildIndex sidecar degradation', () => {

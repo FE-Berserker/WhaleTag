@@ -2,7 +2,7 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import fs from 'node:fs';
-import { describe, it, before, after } from 'node:test';
+import { describe, it, before, after, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 
 import Module from 'node:module';
@@ -32,6 +32,13 @@ const TMP_USER_DATA = path.join(os.tmpdir(), 'whaletag-mcp-test');
 const STARTUP_ROOT = path.join(TMP_USER_DATA, 'startup-root');
 fs.mkdirSync(STARTUP_ROOT, { recursive: true });
 const workerRequests: { op: string; arg: unknown }[] = [];
+/**
+ * Per-op scripted answers for the fake index worker. A function receives the
+ * request arg and may throw to simulate a worker failure (answered as an
+ * `ok: false` message); any other value is returned as the result. Unset ops
+ * fall through to the defaults below.
+ */
+const workerReplies = new Map<string, unknown>();
 
 const electronStub: any = {
   app: {
@@ -62,7 +69,10 @@ const electronStub: any = {
         workerRequests.push({ op: req.op ?? '', arg: req.arg });
         void (async () => {
           let result: unknown = undefined;
-          if (req.op === 'fulltext:extract') {
+          if (workerReplies.has(req.op ?? '')) {
+            const reply = workerReplies.get(req.op ?? '');
+            result = typeof reply === 'function' ? await reply(req.arg) : reply;
+          } else if (req.op === 'fulltext:extract') {
             // Real extraction, run in-process. Importing fulltext.ts here is
             // safe in tests: index-db's "must run in the worker" guard only
             // throws when NODE_ENV === 'production'.
@@ -76,12 +86,27 @@ const electronStub: any = {
           } else if (req.op === 'fulltext:has') {
             result = false;
           } else if (req.op === 'index:status') {
-            result = { count: 0, ready: false };
-          } else if (['index:query', 'index:advanced', 'fulltext:search'].includes(req.op ?? '')) {
+            // Shape of indexStatus() (index-db.ts): an index nobody built yet.
+            result = { count: 0, ready: false, exists: false };
+          } else if (req.op === 'index:build') {
+            result = { count: 0 };
+          } else if (req.op === 'index:refreshPaths') {
+            const { paths } = req.arg as { paths: string[] };
+            result = { count: paths.length };
+          } else if (['index:query', 'index:advanced', 'fulltext:search', 'index:tags'].includes(req.op ?? '')) {
             result = [];
           }
           worker.emit('message', { reqId: req.reqId, ok: true, result });
-        })();
+        })().catch((error: unknown) => {
+          worker.emit('message', {
+            reqId: req.reqId,
+            ok: false,
+            error: {
+              name: error instanceof Error ? error.name : 'Error',
+              message: error instanceof Error ? error.message : String(error),
+            },
+          });
+        });
       };
       (worker as any).kill = () => undefined;
       // Boot signals, deferred so the host attaches its listeners first.
@@ -149,6 +174,38 @@ async function connectClient(): Promise<{
   return { client, transport };
 }
 
+/** The text parts of a tool result, joined (tools answer `ok(...)` JSON). */
+function textOf(res: unknown): string {
+  const content = (res as { content?: unknown }).content;
+  return ((content as { type: string; text?: string }[] | undefined) ?? [])
+    .filter((c) => c.type === 'text')
+    .map((c) => c.text ?? '')
+    .join('');
+}
+
+function jsonOf<T>(res: unknown): T {
+  return JSON.parse(textOf(res)) as T;
+}
+
+/** Everything the fake index worker was asked since `from`. */
+function requestsSince(from: number): { op: string; arg: unknown }[] {
+  return workerRequests.slice(from);
+}
+
+const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+async function waitFor(
+  what: () => boolean,
+  message: string,
+  timeoutMs = 8000
+): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (!what()) {
+    if (Date.now() > deadline) throw new Error(`timed out waiting for ${message}`);
+    await sleep(25);
+  }
+}
+
 describe('mcp http core (official client SDK)', () => {
   it('rejects requests without a valid bearer token (401)', async () => {
     const res = await fetch(`http://127.0.0.1:${port}/mcp`, {
@@ -203,6 +260,7 @@ describe('mcp http core (official client SDK)', () => {
     assert.ok(names.includes('whale_roots'), 'whale_roots missing');
     assert.ok(names.includes('whale_add_location'), 'whale_add_location missing');
     assert.ok(names.includes('whale_search'), 'whale_search missing');
+    assert.ok(names.includes('whale_build_index'), 'whale_build_index missing');
     assert.ok(names.includes('whale_apply_tags'), 'whale_apply_tags missing');
     assert.ok(
       names.includes('whale_smart_tag_catalog'),
@@ -218,46 +276,57 @@ describe('mcp http core (official client SDK)', () => {
   });
 
   it('forwards pathPrefix to all search indexes and rejects non-root search paths', async () => {
-    const { client } = await connectClient();
-    const firstRequest = workerRequests.length;
-    const searches = ['whale_search', 'whale_advanced_search', 'whale_fulltext_search'];
-    for (const name of searches) {
-      const res = await client.callTool({
-        name,
-        arguments: { rootPath: STARTUP_ROOT, q: 'needle', pathPrefix: 'project/nested' },
-      });
-      assert.notEqual(res.isError, true, `${name} should accept pathPrefix`);
-    }
-    const forwarded = workerRequests.slice(firstRequest);
-    assert.deepEqual(
-      forwarded.map((req) => req.op),
-      ['index:query', 'index:advanced', 'fulltext:search']
-    );
-    for (const req of forwarded) {
-      assert.equal((req.arg as { pathPrefix?: string }).pathPrefix, 'project/nested');
-    }
+    // The search tools only open an index that exists (docs/21 §5): stand in
+    // the two index files a configured location has once it was indexed.
+    const indexPath = path.join(STARTUP_ROOT, '.whale', 'index.db');
+    fs.mkdirSync(path.dirname(indexPath), { recursive: true });
+    fs.writeFileSync(indexPath, '');
+    workerReplies.set('fulltext:has', true);
+    try {
+      const { client } = await connectClient();
+      const firstRequest = workerRequests.length;
+      const searches = ['whale_search', 'whale_advanced_search', 'whale_fulltext_search'];
+      for (const name of searches) {
+        const res = await client.callTool({
+          name,
+          arguments: { rootPath: STARTUP_ROOT, q: 'needle', pathPrefix: 'project/nested' },
+        });
+        assert.notEqual(res.isError, true, `${name} should accept pathPrefix`);
+      }
+      const forwarded = workerRequests
+        .slice(firstRequest)
+        // `fulltext:has` is the existence check in front of every content
+        // search; it is root-scoped and carries no pathPrefix.
+        .filter((req) => req.op !== 'fulltext:has');
+      assert.deepEqual(
+        forwarded.map((req) => req.op),
+        ['index:query', 'index:advanced', 'fulltext:search']
+      );
+      for (const req of forwarded) {
+        assert.equal((req.arg as { pathPrefix?: string }).pathPrefix, 'project/nested');
+      }
 
-    const nestedRoot = path.join(STARTUP_ROOT, 'not-a-location-root');
-    fs.mkdirSync(nestedRoot, { recursive: true });
-    const rejectedFrom = workerRequests.length;
-    for (const name of searches) {
-      const res = await client.callTool({
-        name,
-        arguments: { rootPath: nestedRoot, q: 'needle' },
-      });
-      assert.equal(res.isError, true);
-      const text = ((res.content as any[]) ?? [])
-        .filter((item) => item.type === 'text')
-        .map((item) => item.text)
-        .join('');
-      assert.match(text, /configured location root/);
+      const nestedRoot = path.join(STARTUP_ROOT, 'not-a-location-root');
+      fs.mkdirSync(nestedRoot, { recursive: true });
+      const rejectedFrom = workerRequests.length;
+      for (const name of searches) {
+        const res = await client.callTool({
+          name,
+          arguments: { rootPath: nestedRoot, q: 'needle' },
+        });
+        assert.equal(res.isError, true);
+        assert.match(textOf(res), /configured location root/);
+      }
+      assert.equal(
+        workerRequests.length,
+        rejectedFrom,
+        'a subdirectory must not open a separate index database'
+      );
+      await client.close();
+    } finally {
+      workerReplies.delete('fulltext:has');
+      fs.rmSync(indexPath, { force: true });
     }
-    assert.equal(
-      workerRequests.length,
-      rejectedFrom,
-      'a subdirectory must not open a separate index database'
-    );
-    await client.close();
   });
   it('calls a read-only tool end-to-end (whale_roots)', async () => {
     const { client } = await connectClient();
@@ -528,14 +597,6 @@ describe('mcp tool guards (location roots, read-only, read caps)', () => {
   let DIR = '';
   let config: typeof import('./mcp-config');
 
-  function textOf(res: unknown): string {
-    const content = (res as { content?: unknown }).content;
-    return ((content as { type: string; text?: string }[]) ?? [])
-      .filter((c) => c.type === 'text')
-      .map((c) => c.text ?? '')
-      .join('');
-  }
-
   before(async () => {
     ROOT = await fs.promises.realpath(
       await fs.promises.mkdtemp(path.join(os.tmpdir(), 'whale-mcp-guards-'))
@@ -587,6 +648,23 @@ describe('mcp tool guards (location roots, read-only, read caps)', () => {
     });
     assert.equal(res.isError, true);
     assert.match(textOf(res), /read-only/);
+    await client.close();
+  });
+
+  it('refuses whale_build_index in read-only mode', async () => {
+    await config.setMcpReadOnly(true);
+    const { client } = await connectClient();
+    const res = await client.callTool({
+      name: 'whale_build_index',
+      arguments: { rootPath: ROOT },
+    });
+    assert.equal(res.isError, true);
+    assert.match(textOf(res), /read-only/);
+    assert.equal(
+      fs.existsSync(path.join(ROOT, '.whale')),
+      false,
+      'a refused build must not create the index'
+    );
     await client.close();
   });
 
@@ -651,18 +729,6 @@ describe('mcp tool surface (approval allow path)', () => {
   let holdLocationDeliveries = false;
   /** Every request as the approval dialog receives it (summary/details). */
   const shownApprovals: Array<{ tool: string; summary: string; details: string[] }> = [];
-
-  function textOf(res: unknown): string {
-    const content = (res as { content?: unknown }).content;
-    return ((content as { type: string; text?: string }[]) ?? [])
-      .filter((c) => c.type === 'text')
-      .map((c) => c.text ?? '')
-      .join('');
-  }
-
-  function jsonOf<T>(res: unknown): T {
-    return JSON.parse(textOf(res)) as T;
-  }
 
   function finishLocationDelivery(req: McpAddLocationRequest): void {
     setAllowedRoots([ROOT, req.path]);
@@ -766,10 +832,10 @@ describe('mcp tool surface (approval allow path)', () => {
       indexing: {
         triggered: false,
         hint:
-          'This tool does not build search indexes. Check whale_roots. For ' +
-          'file/tag search, open the location in WhaleTag and click Build index ' +
-          'in the search bar (activation alone does not build it); call ' +
-          'whale_build_fulltext before content search.',
+          'The location is not indexed yet. Call whale_build_index with its ' +
+          'rootPath to build the file/tag index (whale_search, ' +
+          'whale_advanced_search and whale_list_tags read it), then ' +
+          'whale_build_fulltext if you need content search.',
       },
     });
     assert.equal(locationApprovalCount, 1);
@@ -1171,5 +1237,606 @@ describe('mcp tool surface (approval allow path)', () => {
     assert.equal(fs.existsSync(archive), true);
     assert.ok(fs.statSync(archive).size > 0, 'the archive has content');
     await client.close();
+  });
+});
+
+/**
+ * Index consistency (docs/21 §5): an MCP client brings a location's search
+ * index up to date itself, and the read tools never answer from an index that
+ * is missing or still being rebuilt. Before this the only way to get a
+ * file/tag index was the WhaleTag search bar, so clients kept asking the user
+ * to click "Build index" by hand.
+ */
+describe('mcp tool index consistency (docs/21 §5)', () => {
+  let ROOT = '';
+  let config: typeof import('./mcp-config');
+  let approval: typeof import('./mcp-approval');
+  /** Tools the approval dialog was asked about during a test. */
+  const shownApprovals: string[] = [];
+
+  const indexPath = (): string => path.join(ROOT, '.whale', 'index.db');
+
+  /** Stand in for "this location was indexed before" (the fake worker never opens it). */
+  function ensureIndexFile(): void {
+    fs.mkdirSync(path.dirname(indexPath()), { recursive: true });
+    fs.writeFileSync(indexPath(), '');
+  }
+
+  function removeIndexFile(): void {
+    fs.rmSync(path.join(ROOT, '.whale'), { recursive: true, force: true });
+  }
+
+  before(async () => {
+    ROOT = await fs.promises.realpath(
+      await fs.promises.mkdtemp(path.join(os.tmpdir(), 'whale-mcp-index-'))
+    );
+    setAllowedRoots([ROOT]);
+    setReadOnlyRoots([]);
+    config = await import('./mcp-config');
+    await config.setMcpReadOnly(false);
+    approval = await import('./mcp-approval');
+    approval.bindApprovalTransport({
+      broadcast: (req) => {
+        shownApprovals.push(req.tool);
+        queueMicrotask(() => approval.resolveApproval(req.reqId, true));
+      },
+      hasWindows: () => true,
+    });
+  });
+
+  after(async () => {
+    approval.bindApprovalTransport({
+      broadcast: () => undefined,
+      hasWindows: () => false,
+    });
+    approval.denyAllPending();
+    await config.setMcpReadOnly(true);
+    setAllowedRoots([]);
+    setReadOnlyRoots([]);
+    workerReplies.clear();
+    await fs.promises.rm(ROOT, { recursive: true, force: true });
+  });
+
+  afterEach(() => {
+    workerReplies.clear();
+    shownApprovals.length = 0;
+    setReadOnlyRoots([]);
+  });
+
+  it('refuses to search a location that has no index, and names the tool that builds it', async () => {
+    removeIndexFile();
+    const { client } = await connectClient();
+    const before = workerRequests.length;
+    for (const name of ['whale_search', 'whale_advanced_search']) {
+      const res = await client.callTool({ name, arguments: { rootPath: ROOT, q: 'needle' } });
+      assert.equal(res.isError, true, `${name} must not answer from a missing index`);
+      assert.match(textOf(res), /no file\/tag index yet/);
+      assert.match(textOf(res), /whale_build_index/);
+    }
+    assert.deepEqual(
+      requestsSince(before),
+      [],
+      'no query reaches the worker, and no empty index.db is created on the way'
+    );
+    assert.equal(fs.existsSync(indexPath()), false);
+
+    const fulltext = await client.callTool({
+      name: 'whale_fulltext_search',
+      arguments: { rootPath: ROOT, q: 'needle' },
+    });
+    assert.equal(fulltext.isError, true);
+    assert.match(textOf(fulltext), /whale_build_fulltext/);
+
+    const tags = await client.callTool({ name: 'whale_list_tags', arguments: { rootPath: ROOT } });
+    assert.notEqual(tags.isError, true, 'the tag library is readable without an index');
+    const tagPayload = jsonOf<{ tags: unknown[]; indexReady: boolean; note: string }>(tags);
+    assert.deepEqual(tagPayload.tags, []);
+    assert.equal(tagPayload.indexReady, false);
+    assert.match(tagPayload.note, /whale_build_index/);
+    assert.deepEqual(
+      requestsSince(before).map((req) => req.op),
+      ['fulltext:has'],
+      'index:tags is not asked of a location without an index'
+    );
+
+    const roots = await client.callTool({ name: 'whale_roots', arguments: {} });
+    const payload = jsonOf<{
+      roots: Array<{
+        rootPath: string;
+        exists: boolean;
+        hint?: string;
+        indexSync: string;
+        locationReadOnly: boolean;
+      }>;
+    }>(roots);
+    const root = payload.roots.find((entry) => entry.rootPath === ROOT);
+    assert.ok(root, 'the location is listed');
+    assert.equal(root.exists, false);
+    assert.equal(root.indexSync, 'unwatched');
+    assert.equal(root.locationReadOnly, false);
+    assert.match(root.hint ?? '', /whale_build_index/);
+    await client.close();
+  });
+
+  it('builds the file/tag index on request, without an approval dialog', async () => {
+    removeIndexFile();
+    workerReplies.set('index:build', (arg: unknown) => {
+      assert.deepEqual(arg, { rootPath: ROOT });
+      ensureIndexFile();
+      return { count: 3 };
+    });
+    const { client } = await connectClient();
+    const before = workerRequests.length;
+    const res = await client.callTool({ name: 'whale_build_index', arguments: { rootPath: ROOT } });
+    assert.notEqual(res.isError, true, textOf(res));
+    assert.deepEqual(jsonOf(res), { rootPath: ROOT, mode: 'full', indexed: 3, ready: true });
+    assert.deepEqual(
+      requestsSince(before).map((req) => req.op),
+      ['index:build']
+    );
+    assert.deepEqual(shownApprovals, [], 'the app-owned index is not a user-file write');
+    assert.equal(fs.existsSync(indexPath()), true);
+
+    // From here on the same search answers instead of refusing.
+    const search = await client.callTool({ name: 'whale_search', arguments: { rootPath: ROOT, q: 'needle' } });
+    assert.notEqual(search.isError, true, textOf(search));
+    assert.deepEqual(jsonOf(search), { count: 0, results: [] });
+    await client.close();
+  });
+
+  it('re-checks only the given paths once an index exists, spelled as on disk', async () => {
+    ensureIndexFile();
+    fs.mkdirSync(path.join(ROOT, 'docs'), { recursive: true });
+    fs.writeFileSync(path.join(ROOT, 'docs', 'Note.TXT'), 'note');
+    const refreshes: { rootPath: string; paths: string[] }[] = [];
+    workerReplies.set('index:refreshPaths', (arg: unknown) => {
+      const { rootPath, paths } = arg as { rootPath: string; paths: string[] };
+      refreshes.push({ rootPath, paths });
+      return { count: paths.length };
+    });
+    const { client } = await connectClient();
+    const targeted = await client.callTool({
+      name: 'whale_build_index',
+      arguments: { rootPath: ROOT, paths: ['docs/Note.TXT', path.join(ROOT, 'docs')] },
+    });
+    assert.notEqual(targeted.isError, true, textOf(targeted));
+    assert.deepEqual(jsonOf(targeted), { rootPath: ROOT, mode: 'targeted', paths: 2, indexed: 2 });
+    assert.deepEqual(refreshes, [{ rootPath: ROOT, paths: ['docs/Note.TXT', 'docs'] }]);
+    const before = workerRequests.length;
+
+    // The location itself and anything outside it are not "inside rootPath".
+    for (const bad of ['.', '..', ROOT, path.resolve(ROOT, '..', 'outside.txt')]) {
+      const refused = await client.callTool({
+        name: 'whale_build_index',
+        arguments: { rootPath: ROOT, paths: [bad] },
+      });
+      assert.equal(refused.isError, true, `${bad} must be refused`);
+      assert.match(textOf(refused), /inside rootPath/);
+    }
+    // An empty list is not "re-check nothing" (which would come back as a
+    // "targeted" no-op) and must not fall through to a full walk either.
+    const empty = await client.callTool({
+      name: 'whale_build_index',
+      arguments: { rootPath: ROOT, paths: [] },
+    });
+    assert.equal(empty.isError, true);
+    assert.match(textOf(empty), /at least one/);
+    assert.equal(refreshes.length, 1, 'a refused call sends no refresh');
+    assert.deepEqual(requestsSince(before), [], 'a refused call reaches no worker op at all');
+
+    // With no index yet, paths cannot be re-checked: the first call is a full build.
+    removeIndexFile();
+    const first = await client.callTool({
+      name: 'whale_build_index',
+      arguments: { rootPath: ROOT, paths: ['docs'] },
+    });
+    assert.notEqual(first.isError, true, textOf(first));
+    assert.equal(jsonOf<{ mode: string }>(first).mode, 'full');
+    assert.equal(refreshes.length, 1);
+    await client.close();
+  });
+
+  it('refuses whale_build_index for a read-only location and says so in whale_roots', async () => {
+    removeIndexFile();
+    setReadOnlyRoots([ROOT]);
+    const { client } = await connectClient();
+    const before = workerRequests.length;
+    const res = await client.callTool({ name: 'whale_build_index', arguments: { rootPath: ROOT } });
+    assert.equal(res.isError, true);
+    assert.match(textOf(res), /read-only/);
+    assert.deepEqual(requestsSince(before), [], 'a refused build reaches no worker');
+    assert.equal(fs.existsSync(indexPath()), false);
+
+    const roots = await client.callTool({ name: 'whale_roots', arguments: {} });
+    const payload = jsonOf<{
+      roots: Array<{ rootPath: string; locationReadOnly: boolean; hint?: string }>;
+    }>(roots);
+    const root = payload.roots.find((entry) => entry.rootPath === ROOT);
+    assert.ok(root);
+    assert.equal(root.locationReadOnly, true);
+    assert.match(root.hint ?? '', /read-only/);
+
+    // The server-wide read-only mode gets the same upfront explanation, so
+    // the client does not have to try (and fail) first.
+    setReadOnlyRoots([]);
+    await config.setMcpReadOnly(true);
+    try {
+      const readOnlyRoots = await client.callTool({ name: 'whale_roots', arguments: {} });
+      const readOnlyPayload = jsonOf<{ readOnly: boolean; roots: Array<{ rootPath: string; hint?: string }> }>(
+        readOnlyRoots
+      );
+      assert.equal(readOnlyPayload.readOnly, true);
+      const readOnlyRoot = readOnlyPayload.roots.find((entry) => entry.rootPath === ROOT);
+      assert.match(readOnlyRoot?.hint ?? '', /read-only mode/);
+      assert.match(readOnlyRoot?.hint ?? '', /whale_build_index is refused/);
+    } finally {
+      await config.setMcpReadOnly(false);
+    }
+    await client.close();
+  });
+
+  it('refreshes the index after a write tool, so the next search sees the change', async () => {
+    ensureIndexFile();
+    const report = path.join(ROOT, 'report.md');
+    fs.writeFileSync(report, '# report');
+    const refreshes: { rootPath: string; paths: string[] }[] = [];
+    workerReplies.set('index:refreshPaths', async (arg: unknown) => {
+      const { rootPath, paths } = arg as { rootPath: string; paths: string[] };
+      refreshes.push({ rootPath, paths });
+      await sleep(30);
+      return { count: paths.length };
+    });
+    const { client } = await connectClient();
+
+    const tagged = await client.callTool({
+      name: 'whale_apply_tags',
+      arguments: { paths: [report], add: ['quarterly'] },
+    });
+    assert.notEqual(tagged.isError, true, textOf(tagged));
+    const payload = jsonOf<{ updated: number; indexSync: unknown }>(tagged);
+    assert.equal(payload.updated, 1);
+    assert.deepEqual(payload.indexSync, [{ rootPath: ROOT, status: 'refreshed', paths: 1 }]);
+    assert.deepEqual(refreshes, [{ rootPath: ROOT, paths: ['report.md'] }]);
+
+    const folder = await client.callTool({
+      name: 'whale_create_folder',
+      arguments: { path: path.join(ROOT, 'notes') },
+    });
+    assert.notEqual(folder.isError, true, textOf(folder));
+    assert.deepEqual(
+      jsonOf<{ indexSync: { paths: number }[] }>(folder).indexSync.map((sync) => sync.paths),
+      [1]
+    );
+    assert.equal(refreshes[1].paths[0], 'notes');
+
+    // Without an index a write tool does not create one — the rule the
+    // dir-watcher follows too.
+    removeIndexFile();
+    const refreshCount = refreshes.length;
+    const plain = await client.callTool({
+      name: 'whale_apply_tags',
+      arguments: { paths: [report], add: ['draft'] },
+    });
+    assert.notEqual(plain.isError, true, textOf(plain));
+    assert.equal(
+      'indexSync' in jsonOf<Record<string, unknown>>(plain),
+      false,
+      'nothing was refreshed'
+    );
+    assert.equal(refreshes.length, refreshCount);
+    assert.equal(fs.existsSync(indexPath()), false, 'a write tool must not create an index');
+
+    // A refresh that fails is reported on the (successful) write, not hidden.
+    ensureIndexFile();
+    const warnings: unknown[][] = [];
+    const originalWarn = console.warn;
+    console.warn = (...args: unknown[]) => {
+      warnings.push(args);
+    };
+    try {
+      workerReplies.set('index:refreshPaths', () => {
+        throw new Error('worker exploded');
+      });
+      const degraded = await client.callTool({
+        name: 'whale_apply_tags',
+        arguments: { paths: [report], add: ['final'] },
+      });
+      console.warn = originalWarn;
+      assert.notEqual(degraded.isError, true, 'the tagging itself succeeded');
+      const sync = jsonOf<{ indexSync: Array<{ status: string; error?: string }> }>(degraded)
+        .indexSync;
+      assert.equal(sync.length, 1);
+      assert.equal(sync[0].status, 'error');
+      assert.match(sync[0].error ?? '', /worker exploded/);
+      assert.equal(warnings.length, 1, 'the failure is logged');
+    } finally {
+      console.warn = originalWarn;
+    }
+    await client.close();
+  });
+
+  it('answers a search from the rebuilt index while the watcher is rebuilding', async () => {
+    ensureIndexFile();
+    const watcher = await import('../dir-watcher');
+    const gate = { open: false };
+    const rebuildOps: string[] = [];
+    const gated = async (op: string): Promise<{ count: number }> => {
+      rebuildOps.push(op);
+      // Hold the rebuild open until the test lets it finish.
+      while (!gate.open) await sleep(10);
+      return { count: 1 };
+    };
+    workerReplies.set('index:status', { count: 1, ready: true, exists: true });
+    workerReplies.set('index:refreshPaths', () => gated('index:refreshPaths'));
+    workerReplies.set('index:build', () => gated('index:build'));
+    watcher.syncWatchedRoots([ROOT]);
+    try {
+      const { client } = await connectClient();
+      const warm = await client.callTool({ name: 'whale_search', arguments: { rootPath: ROOT, q: 'warm' } });
+      assert.notEqual(warm.isError, true, textOf(warm));
+
+      // Another program changes the location: the watcher schedules a rebuild…
+      const before = workerRequests.length;
+      fs.writeFileSync(path.join(ROOT, 'external.txt'), 'changed on disk');
+      await waitFor(() => rebuildOps.length === 1, 'the watcher to start its rebuild');
+
+      // …and a search issued right now must not answer from the old index.
+      let answered = false;
+      const search = client
+        .callTool({ name: 'whale_search', arguments: { rootPath: ROOT, q: 'external' } })
+        .then((res) => {
+          answered = true;
+          return res;
+        });
+      await sleep(300);
+      assert.equal(answered, false, 'the search sits out the rebuild');
+
+      gate.open = true;
+      const res = await search;
+      assert.notEqual(res.isError, true, textOf(res));
+      assert.equal(
+        'indexSyncPending' in jsonOf<Record<string, unknown>>(res),
+        false,
+        'the rebuild landed in time'
+      );
+      const ops = requestsSince(before).map((req) => req.op);
+      const rebuildAt = ops.findIndex(
+        (op) => op === 'index:refreshPaths' || op === 'index:build'
+      );
+      const queryAt = ops.indexOf('index:query');
+      assert.ok(rebuildAt !== -1, `the rebuild was requested: ${ops.join(', ')}`);
+      assert.ok(queryAt !== -1, `the query was sent: ${ops.join(', ')}`);
+      assert.ok(rebuildAt < queryAt, `rebuild before query, got: ${ops.join(', ')}`);
+      await client.close();
+    } finally {
+      gate.open = true;
+      watcher.syncWatchedRoots([]);
+    }
+  });
+
+  it('flags a failing automatic rebuild instead of waiting for it', async () => {
+    ensureIndexFile();
+    const watcher = await import('../dir-watcher');
+    const warn = console.warn;
+    console.warn = () => undefined; // the watcher logs every failed attempt
+    try {
+      // Every rebuild the watcher asks for fails, as with a crashed index
+      // worker, and the back-off retry is a minute away.
+      workerReplies.set('index:status', { count: 1, ready: true, exists: true });
+      const fail = (): never => {
+        throw new Error('index worker unavailable');
+      };
+      workerReplies.set('index:refreshPaths', fail);
+      workerReplies.set('index:build', fail);
+      watcher._setRetryBaseDelayForTest(60_000);
+      watcher.syncWatchedRoots([ROOT]);
+      const { client } = await connectClient();
+      try {
+        fs.writeFileSync(path.join(ROOT, 'broken.txt'), 'x');
+        await waitFor(() => watcher.indexSyncState(ROOT) === 'pending', 'the change to be picked up');
+        await waitFor(() => watcher.indexSyncState(ROOT) === 'error', 'the failed rebuild to be reported');
+
+        // Waiting cannot help: the search answers at once and says why.
+        const started = Date.now();
+        const res = await client.callTool({ name: 'whale_search', arguments: { rootPath: ROOT, q: 'broken' } });
+        assert.ok(Date.now() - started < 2500, 'a failing rebuild is not worth waiting for');
+        assert.notEqual(res.isError, true, textOf(res));
+        const payload = jsonOf<Record<string, unknown>>(res);
+        assert.equal(payload.indexSyncPending, true);
+        assert.match(String(payload.note), /failed/);
+        assert.match(String(payload.note), /whale_build_index/);
+
+        const roots = await client.callTool({ name: 'whale_roots', arguments: {} });
+        const listed = jsonOf<{ roots: Array<{ rootPath: string; indexSync: string; hint?: string }> }>(
+          roots
+        );
+        const entry = listed.roots.find((item) => item.rootPath === ROOT);
+        assert.equal(entry?.indexSync, 'error');
+        assert.match(entry?.hint ?? '', /failing/);
+
+        // Rebuilt by hand and it worked: the tool's success withdraws the
+        // verdict, so the client is not sent round the same loop again.
+        workerReplies.set('index:build', { count: 3 });
+        const rebuilt = await client.callTool({ name: 'whale_build_index', arguments: { rootPath: ROOT } });
+        assert.notEqual(rebuilt.isError, true, textOf(rebuilt));
+        await waitFor(() => watcher.indexSyncState(ROOT) === 'idle', 'the manual rebuild to clear the failed state');
+        const after = await client.callTool({ name: 'whale_roots', arguments: {} });
+        const clean = jsonOf<{ roots: Array<{ rootPath: string; indexSync: string; hint?: string }> }>(after);
+        const cleanEntry = clean.roots.find((item) => item.rootPath === ROOT);
+        assert.equal(cleanEntry?.indexSync, 'idle');
+        assert.doesNotMatch(cleanEntry?.hint ?? '', /failing/);
+        const search = await client.callTool({ name: 'whale_search', arguments: { rootPath: ROOT, q: 'broken' } });
+        assert.notEqual(search.isError, true, textOf(search));
+        assert.equal(jsonOf<{ indexSyncPending?: boolean }>(search).indexSyncPending, undefined);
+      } finally {
+        await client.close();
+      }
+    } finally {
+      watcher.syncWatchedRoots([]);
+      watcher._setRetryBaseDelayForTest(1_500);
+      console.warn = warn;
+    }
+  });
+
+  it('refuses a targeted refresh that would leave the location through a linked folder', async (t) => {
+    ensureIndexFile();
+    const outside = await fs.promises.realpath(
+      await fs.promises.mkdtemp(path.join(os.tmpdir(), 'whale-mcp-outside-'))
+    );
+    const link = path.join(ROOT, 'link');
+    try {
+      await fs.promises.writeFile(path.join(outside, 'secret.txt'), 'outside');
+      // A junction needs no symlink privilege on Windows.
+      try {
+        await fs.promises.symlink(outside, link, process.platform === 'win32' ? 'junction' : 'dir');
+      } catch (error) {
+        t.skip(`directory links cannot be created here: ${(error as Error).message}`);
+        return;
+      }
+
+      const { client } = await connectClient();
+      try {
+        const before = workerRequests.length;
+        // Relative, absolute, and a folder that does not even exist behind
+        // the link: the worker would list the whole outside tree for each.
+        for (const entry of ['link/secret.txt', path.join(ROOT, 'link', 'sub')]) {
+          const res = await client.callTool({
+            name: 'whale_build_index',
+            arguments: { rootPath: ROOT, paths: [entry] },
+          });
+          assert.equal(res.isError, true, `${entry} must be refused`);
+          assert.match(textOf(res), /symbolic link or junction/);
+        }
+        assert.deepEqual(requestsSince(before), [], 'no refresh reaches the worker');
+      } finally {
+        await client.close();
+      }
+    } finally {
+      // The link goes first, so removing the location cannot be led into the
+      // other tree.
+      await fs.promises.rm(link, { force: true }).catch(() => undefined);
+      await fs.promises.rm(outside, { recursive: true, force: true });
+    }
+  });
+
+  it('refuses spellings of the root itself instead of rebuilding everything as "targeted"', async () => {
+    ensureIndexFile();
+    const { client } = await connectClient();
+    try {
+      const before = workerRequests.length;
+      // Case and trailing-separator variants resolve to the root; the worker
+      // would read the resulting empty relative path as "walk everything".
+      const variants = [ROOT + path.sep];
+      if (process.platform === 'win32') variants.push(ROOT.toLowerCase());
+      for (const entry of variants) {
+        const res = await client.callTool({
+          name: 'whale_build_index',
+          arguments: { rootPath: ROOT, paths: [entry] },
+        });
+        assert.equal(res.isError, true, `${entry} must be refused`);
+        assert.match(textOf(res), /inside rootPath/);
+      }
+      assert.deepEqual(requestsSince(before), [], 'no request reaches the worker');
+    } finally {
+      await client.close();
+    }
+  });
+
+  it('hands the worker the configured spelling of the root', async () => {
+    ensureIndexFile();
+    const before = workerRequests.length;
+    workerReplies.set('fulltext:build', { count: 0 });
+    const { client } = await connectClient();
+    // rootPath may arrive in another spelling (trailing separator; on Windows
+    // another case). The index worker keys its per-root build chain on the
+    // string it is handed, so it must always get the configured one — two
+    // spellings would run two builds on the same index.db at once.
+    const spellings = [ROOT + path.sep];
+    if (process.platform === 'win32') spellings.push(ROOT.toLowerCase());
+    try {
+      for (const spelling of spellings) {
+        const res = await client.callTool({
+          name: 'whale_build_index',
+          arguments: { rootPath: spelling, paths: ['docs'] },
+        });
+        assert.notEqual(res.isError, true, textOf(res));
+        assert.equal(jsonOf<{ rootPath: string; mode: string }>(res).rootPath, ROOT);
+      }
+      const fulltext = await client.callTool({
+        name: 'whale_build_fulltext',
+        arguments: { rootPath: spellings[spellings.length - 1] },
+      });
+      assert.notEqual(fulltext.isError, true, textOf(fulltext));
+    } finally {
+      await client.close();
+    }
+    const sent = (op: string): string[] =>
+      requestsSince(before)
+        .filter((req) => req.op === op)
+        .map((req) => (req.arg as { rootPath: string }).rootPath);
+    assert.deepEqual(sent('index:build'), [], 'an index exists and paths were given: nothing is walked in full');
+    assert.deepEqual(sent('index:refreshPaths'), spellings.map(() => ROOT));
+    assert.deepEqual(sent('fulltext:build'), [ROOT]);
+  });
+
+  it('keeps a failing full-text rebuild out of the file/tag search path', async () => {
+    ensureIndexFile();
+    const watcher = await import('../dir-watcher');
+    const warn = console.warn;
+    console.warn = () => undefined; // the watcher logs every failed attempt
+    try {
+      // The file/tag index is fine; only the full-text pass keeps failing,
+      // and its back-off retry is a minute away.
+      workerReplies.set('index:status', { count: 1, ready: true, exists: true });
+      workerReplies.set('fulltext:has', true);
+      workerReplies.set('fulltext:build', (): never => {
+        throw new Error('fulltext worker unavailable');
+      });
+      watcher._setRetryBaseDelayForTest(60_000);
+      watcher.syncWatchedRoots([ROOT]);
+      watcher.setFulltextRoots([ROOT]);
+      fs.writeFileSync(path.join(ROOT, 'note-fulltext.txt'), 'note');
+      await waitFor(
+        () =>
+          watcher.indexSyncState(ROOT) === 'idle' && watcher.indexSyncState(ROOT, 'fulltext') === 'error',
+        'the full-text rebuild to fail'
+      );
+
+      const { client } = await connectClient();
+      try {
+        // The file/tag search neither waits for that pass nor warns about it.
+        const started = Date.now();
+        const search = await client.callTool({ name: 'whale_search', arguments: { rootPath: ROOT, q: 'note' } });
+        assert.ok(Date.now() - started < 2500, 'a full-text pass must not hold up the file/tag search');
+        assert.notEqual(search.isError, true, textOf(search));
+        assert.equal(jsonOf<{ indexSyncPending?: boolean }>(search).indexSyncPending, undefined);
+
+        // The full-text search gets the verdict and names its own build tool.
+        const fulltext = await client.callTool({
+          name: 'whale_fulltext_search',
+          arguments: { rootPath: ROOT, q: 'note' },
+        });
+        assert.notEqual(fulltext.isError, true, textOf(fulltext));
+        assert.match(textOf(fulltext), /whale_build_fulltext/);
+
+        // Status reports the two indexes separately.
+        const roots = await client.callTool({ name: 'whale_roots', arguments: {} });
+        const listed = jsonOf<{
+          roots: Array<{ rootPath: string; indexSync: string; fulltextSync: string; hint?: string }>;
+        }>(roots);
+        const entry = listed.roots.find((item) => item.rootPath === ROOT);
+        assert.equal(entry?.indexSync, 'idle');
+        assert.equal(entry?.fulltextSync, 'error');
+        assert.match(entry?.hint ?? '', /whale_build_fulltext/);
+        assert.doesNotMatch(entry?.hint ?? '', /whale_build_index/);
+      } finally {
+        await client.close();
+      }
+    } finally {
+      watcher.syncWatchedRoots([]);
+      watcher.setFulltextRoots([]);
+      watcher._setRetryBaseDelayForTest(1_500);
+      console.warn = warn;
+    }
   });
 });
