@@ -1,5 +1,3 @@
-import { TAG_SEPARATOR } from './whale-meta';
-
 /**
  * Filename-embedded tag utilities (Whale's default tagging mode, mirroring
  * TagSpaces): tags live in the basename as `name[tag1 tag2].ext`.
@@ -15,19 +13,19 @@ export function splitNameExt(name: string): { base: string; ext: string } {
   return { base: name.slice(0, dot), ext: name.slice(dot) };
 }
 
-/** Base (no extension) with all `[...]` tag groups removed and trimmed. */
-export function stripTagBrackets(name: string): string {
-  const { base } = splitNameExt(name);
-  return base.replace(/\s*\[[^\]]*\]\s*/g, ' ').trim();
-}
-
 /** Full filename with `[...]` tag groups removed, extension kept: `a[t1 t2].pdf` → `a.pdf`. */
 export function stripTagsFromName(name: string): string {
   const { base, ext } = splitNameExt(name);
   return `${base.replace(/\s*\[[^\]]*\]\s*/g, ' ').trim()}${ext}`;
 }
 
-/** Extracts tags embedded as `name[tag1 tag2].ext`. Unique, order-preserving. */
+/**
+ * Extracts tags embedded as `name[tag1 tag2].ext`. Unique, order-preserving.
+ *
+ * Splits on whitespace ONLY — not on commas — because some tags carry an
+ * internal comma (`geo:lat,lng`); splitting on commas would fracture a geo
+ * tag into two junk tags.
+ */
 export function extractTags(name: string): string[] {
   const { base } = splitNameExt(name);
   const tags: string[] = [];
@@ -44,36 +42,6 @@ export function extractTags(name: string): string[] {
     }
   }
   return tags;
-}
-
-/** Builds `base[tag1 tag2].ext` from an original name + tag list. */
-export function generateFileName(name: string, tags: string[]): string {
-  const { ext } = splitNameExt(name);
-  const stripped = stripTagBrackets(name) || 'untitled';
-  const clean = [...new Set(tags.map((t) => t.trim()).filter(Boolean))];
-  if (clean.length === 0) return `${stripped}${ext}`;
-  return `${stripped}[${clean.join(TAG_SEPARATOR)}]${ext}`;
-}
-
-/**
- * Parses free-form user input (whitespace separated) into a tag list.
- *
- * Splits on whitespace ONLY — not on commas — because some tags carry an
- * internal comma (e.g. `geo:lat,lng`). Splitting on commas would fracture a
- * geo tag into two junk tags on every edit/save round-trip. The canonical
- * separator is `TAG_SEPARATOR` (a space); see whale-meta.
- */
-export function parseTagsInput(text: string): string[] {
-  const seen = new Set<string>();
-  const out: string[] = [];
-  for (const raw of text.split(/\s+/)) {
-    const tag = raw.trim();
-    if (tag && !seen.has(tag)) {
-      seen.add(tag);
-      out.push(tag);
-    }
-  }
-  return out;
 }
 
 /** A file's effective tags = filename-embedded ∪ sidecar tags (unique). */

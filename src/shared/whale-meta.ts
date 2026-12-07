@@ -211,9 +211,6 @@ export function isListedEntryName(name: string, showHiddenFiles: boolean): boole
 /** `wsd.json` schema version — bump if the on-disk shape changes. */
 export const SIDECAR_VERSION = 1;
 
-/** Tag delimiters for embedding tags in filenames: name[tag1 tag2].ext */
-export const TAG_SEPARATOR = ' ';
-
 /** Storage backend for a location. More types (s3, webdav) added in Phase 5. */
 export type LocationType = 'local';
 

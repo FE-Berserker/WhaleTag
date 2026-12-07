@@ -21,12 +21,3 @@ export function logInfo(
 ): void {
   console.info(`[${scope}] ${message}`, ...rest);
 }
-
-/** Diagnostic detail that only matters while debugging a specific failure. */
-export function logDebug(
-  scope: string,
-  message: string,
-  ...rest: unknown[]
-): void {
-  console.debug(`[${scope}] ${message}`, ...rest);
-}
