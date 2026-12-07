@@ -301,6 +301,16 @@ export default function EntryContextMenu(props: EntryContextMenuProps) {
   // component — cancel it with the component.
   useEffect(() => () => cancelCmdClose(), []);
 
+  // A closed menu renders nothing at all. `FileList` mounts this component
+  // unconditionally, so without the guard every FileList render re-runs both
+  // selectors, `applicableCommands` and the flyout effects for a menu nobody
+  // can see. The guard sits *after* every hook on purpose: returning above
+  // them would change the hook order between the closed and open renders
+  // (docs/09 §26). Nothing visual is lost — the Menu uses the no-op transition
+  // slot (`noTransitionMenuSlotProps` below), so there is no exit animation to
+  // cut short.
+  if (ctx === null) return null;
+
   return (
     <>
     <Menu
@@ -880,6 +890,12 @@ export function TagChipContextMenu(props: TagChipContextMenuProps) {
     showError,
   } = props;
   const bulk = ctx ? !!isInBulkContext?.(ctx.entry) : false;
+  // Same closed-state guard as `EntryContextMenu` above — `FileList` mounts
+  // this one unconditionally too, and both context subscriptions
+  // (`useTagMetaContext`, `useDirectoryContent`) would re-run on every render
+  // for a menu that is not open. After all hooks, for the same reason.
+  if (ctx === null) return null;
+
   return (
     <Menu
       open={ctx !== null}
