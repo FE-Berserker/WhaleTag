@@ -177,7 +177,7 @@
   "noEntriesForDay": "无文件",
   "viewDepth": "深度",
   "viewDepthHint": "1 = 仅当前目录;2-5 包含最多 N 层子目录",
-  "recursiveEntriesTruncated": "仅显示前 10000 个文件,部分更深的子目录已被省略。",
+  "recursiveEntriesTruncated": "仅显示前 {{limit}} 个文件,部分更深的子目录已被省略。",
   "sidecarIssuesWarning_other": "{{count}} 个目录的 sidecar 元数据无法读取。",
   "sidecarRecoverTitle": "备份并恢复损坏的元数据？",
   "sidecarRecoverAction": "备份并恢复",

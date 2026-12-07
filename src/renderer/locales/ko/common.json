@@ -177,7 +177,7 @@
   "noEntriesForDay": "항목 없음",
   "viewDepth": "깊이",
   "viewDepthHint": "1 = 현재 폴더만; 2-5 = N단계 하위 폴더까지 포함",
-  "recursiveEntriesTruncated": "처음 10,000개 파일만 표시됩니다 — 일부 깊은 하위 폴더는 생략되었습니다.",
+  "recursiveEntriesTruncated": "처음 {{limit}}개 파일만 표시됩니다 — 일부 깊은 하위 폴더는 생략되었습니다.",
   "sidecarIssuesWarning_other": "{{count}}개 디렉터리의 sidecar 메타데이터를 읽을 수 없습니다.",
   "sidecarRecoverTitle": "손상된 메타데이터를 백업하고 복구하시겠습니까?",
   "sidecarRecoverAction": "백업하고 복구",

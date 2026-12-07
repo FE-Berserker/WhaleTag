@@ -16,18 +16,12 @@ import { geoPointFromTags } from './geo-tag';
  */
 
 /**
- * Maximum number of entries returned by a single recursive scan. Defensive
- * cap: a 100k+ file engineering root (e.g. `node_modules`) would otherwise
- * produce IPC payloads and renderer allocations that freeze the UI. When the
- * scan overflows this cap the data layer truncates and surfaces an
- * `<ErrorBanner>` (i18n `recursiveEntriesTruncated`) so the user knows the
- * view is a sample, not the whole tree.
- *
- * The number is a starting point and may be tuned; tag-chip / file-cell
- * virtual scrolling (react-window v2) keeps the rendered DOM count bounded
- * regardless, so 10k is a safe upper bound for one scan.
+ * Re-exported for the renderer call sites that already import it from here
+ * (`DirectoryContentContextProvider`, `FileList`, this module's own test).
+ * The definition lives in `src/shared/recursive-limits.ts` because the main
+ * process enforces the same cap and must not import renderer code.
  */
-export const MAX_RECURSIVE_ENTRIES = 10000;
+export { MAX_RECURSIVE_ENTRIES } from '../../shared/recursive-limits';
 
 /** Apply hidden-file semantics to the complete relative path, not just the
  * basename. Otherwise a hidden directory is removed while its descendants

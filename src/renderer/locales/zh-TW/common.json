@@ -177,7 +177,7 @@
   "noEntriesForDay": "無檔案",
   "viewDepth": "深度",
   "viewDepthHint": "1 = 僅目前資料夾;2-5 包含最多 N 層子資料夾",
-  "recursiveEntriesTruncated": "僅顯示前 10000 個檔案,部分更深的子資料夾已被省略。",
+  "recursiveEntriesTruncated": "僅顯示前 {{limit}} 個檔案,部分更深的子資料夾已被省略。",
   "sidecarIssuesWarning_other": "{{count}} 個目錄的 sidecar 中繼資料無法讀取。",
   "sidecarRecoverTitle": "備份並恢復損毀的中繼資料？",
   "sidecarRecoverAction": "備份並恢復",

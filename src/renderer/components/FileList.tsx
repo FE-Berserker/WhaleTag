@@ -64,6 +64,7 @@ import FileListHeader, {
 } from '-/components/FileListHeader';
 import { TagChipContextMenu } from '-/components/EntryContextMenu';
 import { isImageFile } from '../../shared/whale-meta';
+import { MAX_RECURSIVE_ENTRIES } from '../../shared/recursive-limits';
 import { mediaPlaylist } from '../domain/gallery';
 import { filterEntriesByTag } from '../domain/file-list-filter';
 import { DEFAULT_KEYBINDINGS } from '../domain/keybindings';
@@ -118,7 +119,7 @@ const ENTRY_SIZE_STEP = 32;
  * - Single-row tag editor writes sidecar (`.whale/<file>.json`).
  */
 function FileList() {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const dispatch = useDispatch();
   const { navigateTo, goBack, canGoBack, currentLocation, currentDirectoryPath } =
     useCurrentLocationContext();
@@ -955,7 +956,9 @@ function FileList() {
       />
       {recursiveTruncated ? (
         <Alert severity="warning" sx={{ borderRadius: 0 }}>
-          {t('recursiveEntriesTruncated')}
+          {t('recursiveEntriesTruncated', {
+            limit: new Intl.NumberFormat(i18n.language).format(MAX_RECURSIVE_ENTRIES),
+          })}
         </Alert>
       ) : null}
       <FileListHeader

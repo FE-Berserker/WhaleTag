@@ -177,7 +177,7 @@
   "noEntriesForDay": "項目がありません",
   "viewDepth": "深さ",
   "viewDepthHint": "1 = 現在のフォルダーのみ。2-5 = サブフォルダーを N 階層まで含む",
-  "recursiveEntriesTruncated": "最初の 10,000 ファイルのみ表示しています。より深いサブフォルダーの一部は省略されました。",
+  "recursiveEntriesTruncated": "最初の {{limit}} ファイルのみ表示しています。より深いサブフォルダーの一部は省略されました。",
   "sidecarIssuesWarning_other": "{{count}} 個のディレクトリーで sidecar メタデータを読み取れません。",
   "sidecarRecoverTitle": "破損したメタデータをバックアップして復旧しますか？",
   "sidecarRecoverAction": "バックアップして復旧",
