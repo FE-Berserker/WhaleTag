@@ -11,12 +11,20 @@ import { MAIN_DIST, SRC_PATH } from './webpack.paths';
  * merges on top of it), so everything that is not "production vs development"
  * lives here exactly once: entries, output, `node` and `externals`.
  */
-export default merge(createBase(), {
+export default merge(createBase({ cacheName: 'main-prod' }), {
   mode: 'production',
   // Minification is implied by `mode: 'production'`; it is deliberately not
   // spelled out as `optimization.minimize` because the dev build inherits
   // this object through webpack-merge and would then be minified as well.
-  devtool: false,
+  //
+  // `hidden-source-map` keeps main.js exactly as small as before but emits
+  // main.js.map beside it, so a production stack trace from a user can be
+  // symbolicated against the real sources instead of "at t (main.js:1:482913)".
+  // "hidden" means the bundle does NOT carry a `//# sourceMappingURL` comment,
+  // and resources/builder.json excludes every `*.map` from the packaged app,
+  // so nothing extra ships to users. The dev build overrides this with
+  // `inline-source-map`.
+  devtool: 'hidden-source-map',
   target: 'electron-main',
   entry: {
     main: path.resolve(SRC_PATH, 'main', 'main.ts'),

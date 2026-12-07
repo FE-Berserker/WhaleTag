@@ -12,4 +12,10 @@ export default merge(production, {
   devtool: 'inline-source-map',
   // A watch rebuild must never wipe the directory the running app loads from.
   output: { clean: false },
+  // Own persistent-cache namespace: sharing 'main-prod' would let a dev build
+  // (inline source maps, no minify) reuse — and be poisoned by — the prod
+  // cache entries. webpack-merge deep-merges, so buildDependencies still comes
+  // from the base; `type` has to be repeated because TS narrows the cache
+  // union on that discriminant.
+  cache: { type: 'filesystem', name: 'main-dev' },
 });

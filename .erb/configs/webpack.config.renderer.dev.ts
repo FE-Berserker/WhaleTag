@@ -15,7 +15,7 @@ import { buildShellCsp } from '../../src/shared/shell-csp';
  * Served by webpack-dev-server on http://localhost:<DEV_SERVER_PORT>;
  * main.ts loads that URL when NODE_ENV === 'development'.
  */
-export default merge(createBase({ esnext: true }), {
+export default merge(createBase({ esnext: true, cacheName: 'renderer-dev' }), {
   mode: 'development',
   devtool: 'inline-source-map',
   target: 'web',

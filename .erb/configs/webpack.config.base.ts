@@ -1,4 +1,5 @@
 import path from 'path';
+import fs from 'fs';
 import type { Configuration } from 'webpack';
 import TsconfigPathsPlugin from 'tsconfig-paths-webpack-plugin';
 import { ROOT_PATH } from './webpack.paths';
@@ -15,6 +16,35 @@ export interface BaseOptions {
    *  `Cannot read properties of undefined (reading 'resolve')`. Under CommonJS
    *  the import is a plain `require('module')` and createRequire is left alone. */
   esnext?: boolean;
+  /**
+   * Namespace of the persistent (filesystem) build cache. Required on purpose:
+   * every compilation that shares `node_modules/.cache/webpack` must get its
+   * own name, otherwise two different configs overwrite each other's pack
+   * entries ("Caching failed for pack" / modules built under the other
+   * config's rules). The dev configs therefore override the name they inherit
+   * from the prod config they merge on top of.
+   */
+  cacheName: string;
+}
+
+/**
+ * Files whose contents change how a bundle is built. webpack hashes them and
+ * throws the persistent cache away when any of them changes, so editing a
+ * config (or a tsconfig that feeds ts-loader / tsconfig-paths) can never leave
+ * modules built by the previous config in the cache. Listing the whole
+ * `.erb/configs` directory instead of `__filename` alone is what makes this
+ * safe for the configs that merge on top of another one.
+ */
+function cacheBuildDependencies(): string[] {
+  const files = fs
+    .readdirSync(__dirname)
+    .filter((f) => f.endsWith('.ts'))
+    .map((f) => path.join(__dirname, f));
+  for (const name of ['tsconfig.json', 'tsconfig.node.json', 'tsconfig.web.json']) {
+    const p = path.resolve(ROOT_PATH, name);
+    if (fs.existsSync(p)) files.push(p);
+  }
+  return files;
 }
 
 /**
@@ -27,8 +57,20 @@ export interface BaseOptions {
  * from this literal's exact shape and rejects every standard option the base
  * happens not to set (`mode`, `resolve.fallback`, `devServer`, …).
  */
-export function createBase(opts: BaseOptions = {}): Configuration {
+export function createBase(opts: BaseOptions): Configuration {
   return {
+    // Persistent cache: a cold `npm run build` / first `watch` compile still
+    // does all the work, but every later build reuses module resolution +
+    // ts-loader transpilation instead of redoing them (the extensions' eight
+    // compilers and the renderer's node_modules graph are where this pays
+    // off). The default directory is `node_modules/.cache/webpack`, already
+    // covered by `.gitignore`, and `npm ci` wipes it, so CI is always cold.
+    // `npm run clean:cache` is the escape hatch if a build ever looks stale.
+    cache: {
+      type: 'filesystem',
+      name: opts.cacheName,
+      buildDependencies: { config: cacheBuildDependencies() },
+    },
     resolve: {
       extensions: ['.js', '.jsx', '.json', '.ts', '.tsx'],
       plugins: [

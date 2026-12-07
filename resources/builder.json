@@ -10,6 +10,7 @@
   "icon": "resources/icon.ico",
   "files": [
     "dist/**/*",
+    "!**/*.map",
     "package.json",
     "!**/node_modules/**/*",
     "**/node_modules/better-sqlite3/{package.json,LICENSE,lib/**,build/Release/*.node}",

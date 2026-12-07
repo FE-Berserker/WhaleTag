@@ -58,7 +58,7 @@ export { manifests };
 // plus a relative chunkFilename keeps both the emitted files and their runtime
 // URLs under <extId>/chunks. splitChunks therefore cannot share across extensions.
 export default extensions.map(({ id, entryHtml, entryTs }) =>
-  merge(createBase(), {
+  merge(createBase({ cacheName: `ext-${id}` }), {
     name: id,
     mode: 'production',
     devtool: false,

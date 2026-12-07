@@ -7,4 +7,6 @@ export default merge(production, {
   devtool: 'source-map',
   optimization: { minimize: false },
   output: { clean: false },
+  // Own persistent-cache namespace, see webpack.config.main.dev.ts.
+  cache: { type: 'filesystem', name: 'mobile-dev' },
 });

@@ -10,7 +10,7 @@ import { buildShellCsp } from '../../src/shared/shell-csp';
  * Production build for the RENDERER process.
  * Output is loaded via file:// in the packaged app, so publicPath is relative ('./').
  */
-export default merge(createBase({ esnext: true }), {
+export default merge(createBase({ esnext: true, cacheName: 'renderer-prod' }), {
   mode: 'production',
   devtool: false,
   target: 'web',

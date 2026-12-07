@@ -6,7 +6,7 @@ import { createBase } from './webpack.config.base';
 import { MOBILE_DIST, MOBILE_SRC } from './webpack.paths';
 
 /** Standalone browser build for the opt-in read-only LAN interface. */
-export default merge(createBase({ esnext: true }), {
+export default merge(createBase({ esnext: true, cacheName: 'mobile-prod' }), {
   mode: 'production',
   devtool: false,
   target: 'web',

@@ -44,6 +44,7 @@
     "test:gui:current": "cross-env WHALETAG_GUI_USE_CURRENT_BUILD=1 node scripts/packaged-gui-regression.js",
     "test:lan": "node scripts/packaged-lan-smoke.js",
     "clean": "rimraf release/app/dist release/build",
+    "clean:cache": "rimraf node_modules/.cache/webpack",
     "pretest": "npm run type-check"
   },
   "electronmon": {
