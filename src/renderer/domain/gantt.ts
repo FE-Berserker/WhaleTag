@@ -33,6 +33,7 @@
 import type { DirEntry } from '../../shared/ipc-types';
 import type { WorkflowStage } from './workflow';
 import { dateTagRangeKey, isPeriodTag } from './calendar';
+import { ymdLocal } from '../../shared/date-utils';
 
 // ─── Types ──────────────────────────────────────────────────────────────
 
@@ -73,10 +74,7 @@ export const PX_PER_DAY: Record<GanttZoom, number> = {
 
 /** Compact YYYY-MM-DD key for "today" (local). */
 export function todayKey(now: Date = new Date()): string {
-  const y = now.getFullYear();
-  const m = String(now.getMonth() + 1).padStart(2, '0');
-  const d = String(now.getDate()).padStart(2, '0');
-  return `${y}-${m}-${d}`;
+  return ymdLocal(now);
 }
 
 /** Convert a YYYY-MM-DD key to a Date at local midnight. Inverse of
@@ -89,10 +87,7 @@ export function keyToDate(key: string): Date {
 
 /** Convert a Date to its YYYY-MM-DD local key. Inverse of `keyToDate`. */
 export function dateToKey(d: Date): string {
-  const y = d.getFullYear();
-  const m = String(d.getMonth() + 1).padStart(2, '0');
-  const day = String(d.getDate()).padStart(2, '0');
-  return `${y}-${m}-${day}`;
+  return ymdLocal(d);
 }
 
 /** Inclusive day count between two YYYY-MM-DD keys (a - b can be negative). */

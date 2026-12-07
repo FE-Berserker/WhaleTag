@@ -26,6 +26,7 @@ import FolderIcon from '@mui/icons-material/Folder';
 
 import FileTypeIcon from './FileTypeIcon';
 import type { IndexEntry } from '../../shared/ipc-types';
+import { ymdLocal } from '../../shared/date-utils';
 import { RootState } from '-/reducers';
 import { EMPTY_ARR, EMPTY_OBJ } from '-/constants';
 import { addSavedSearch, removeSavedSearch } from '-/reducers/savedsearches';
@@ -64,12 +65,7 @@ function numOrNull(raw: string): number | null {
 
 /** Formats epoch-ms as a local `YYYY-MM-DD` for a date input (blank if null). */
 function msToDateInput(ms: number | null): string {
-  if (ms === null) return '';
-  const d = new Date(ms);
-  const y = d.getFullYear();
-  const m = String(d.getMonth() + 1).padStart(2, '0');
-  const day = String(d.getDate()).padStart(2, '0');
-  return `${y}-${m}-${day}`;
+  return ms === null ? '' : ymdLocal(new Date(ms));
 }
 
 /**

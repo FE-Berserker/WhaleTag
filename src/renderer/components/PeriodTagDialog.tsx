@@ -39,6 +39,7 @@ import {
   TextField,
 } from '@mui/material';
 import type { TFunction } from 'i18next';
+import { ymdLocal } from '../../shared/date-utils';
 
 /**
  * No-op transition for the period-tag dialog. The default MUI Fade calls
@@ -110,8 +111,7 @@ function compactFromIso(iso: IsoDate): string {
 }
 
 function todayIso(): IsoDate {
-  const d = new Date();
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  return ymdLocal(new Date());
 }
 
 /**
