@@ -2,6 +2,7 @@ import path from 'path';
 import { promises as fsp } from 'fs';
 import { DirEntry } from '../../shared/ipc-types';
 import { compareNames } from '../../shared/name-collator';
+import { MAX_RECURSIVE_ENTRIES } from '../../shared/recursive-limits';
 import { mapWithConcurrency } from '../concurrency';
 import { decodeTextBuffer } from '../text-decode';
 
@@ -84,16 +85,57 @@ export async function listDirectory(dirPath: string): Promise<DirEntry[]> {
 }
 
 /**
- * Hard cap on the number of entries a single recursive scan returns. Mirrors
- * `MAX_RECURSIVE_ENTRIES` in `src/shared/recursive-entries.ts` — kept local
- * here because importing the shared module would pull renderer-only deps
- * (`extractTags` via `-/services/tags`) into the main bundle. When a scan
- * overflows, the renderer surfaces `<ErrorBanner>` (i18n
- * `recursiveEntriesTruncated`). Plan §H.24 R7: the cap is enforced on the
- * main side so a pathological tree (e.g. a 5-deep `node_modules`) can never
- * push a 100k-entry IPC payload that freezes the renderer.
+ * `listDirectory` for callers that only show the first `limit` entries: it
+ * stats those and nothing else, so a directory holding 100k files costs one
+ * `readdir` plus `limit` stats instead of 100k stats.
+ *
+ * `total` is the directory's real entry count (hidden noise excluded), so a
+ * caller can report "the directory may hold more" without having listed it.
+ *
+ * The two sorts are not redundant: names are pre-ordered by the cheap Dirent
+ * type to choose *which* entries survive the limit, then re-sorted by the
+ * authoritative `stat` result (a symlink to a directory reports
+ * `isDirectory() === false` from `readdir`). Same shape as the LAN listing
+ * (src/main/lan/server.ts).
  */
-const MAX_RECURSIVE_ENTRIES = 10000;
+export async function listDirectoryLimited(
+  dirPath: string,
+  limit: number
+): Promise<{ entries: DirEntry[]; total: number }> {
+  const dirents = (await fsp.readdir(dirPath, { withFileTypes: true })).filter(
+    (d) => !HIDDEN.has(d.name)
+  );
+  const total = dirents.length;
+  dirents.sort((a, b) => {
+    const aDir = a.isDirectory();
+    const bDir = b.isDirectory();
+    if (aDir !== bDir) return aDir ? -1 : 1;
+    return compareNames(a.name, b.name);
+  });
+
+  const selected = dirents.slice(0, limit).map((d) => d.name);
+  const built = await mapWithConcurrency(selected, 16, (name) =>
+    buildEntry(dirPath, name)
+  );
+  const entries = built.filter((e): e is DirEntry => e !== null);
+  entries.sort((a, b) => {
+    if (a.isDirectory !== b.isDirectory) {
+      return a.isDirectory ? -1 : 1;
+    }
+    return compareNames(a.name, b.name);
+  });
+
+  return { entries, total };
+}
+
+/**
+ * `MAX_RECURSIVE_ENTRIES` (src/shared/recursive-limits.ts) is the default
+ * `cap` of `listDirectoryRecursive`. It lives in `shared` so the renderer can
+ * read the same number when it decides whether to show the
+ * `recursiveEntriesTruncated` banner. Plan §H.24 R7: the cap is enforced on
+ * the main side so a pathological tree (e.g. a 5-deep `node_modules`) can
+ * never push a 100k-entry IPC payload that freezes the renderer.
+ */
 
 /**
  * Recursively lists entries under `dirPath` up to `remainingDepth` levels deep.

@@ -17,6 +17,7 @@ import type {
 import type { SearchQuery } from '../../shared/search-query';
 import type { IndexEntry } from '../../shared/ipc-types';
 import { mergeTags } from '../../shared/tags';
+import { compareNames } from '../../shared/name-collator';
 import { getAllowedRoots, isProtectedDir } from '../allowed-roots';
 import { mapWithConcurrency } from '../concurrency';
 import { readSidecarsReadOnly } from '../sidecar';
@@ -353,7 +354,7 @@ async function listDirectory(
     .sort(
       (a, b) =>
         Number(b.isDirectory()) - Number(a.isDirectory()) ||
-        a.name.localeCompare(b.name)
+        compareNames(a.name, b.name)
     );
   const truncated = visible.length > limit;
   const selected = visible.slice(0, limit);
@@ -401,9 +402,12 @@ async function listDirectory(
         sidecars[entry.name]?.tags ?? []
       )
     )
+    // Not redundant with the pre-stat sort above: `readdir` reports a symlink
+    // as `isDirectory() === false`, while this one orders by the `stat` result
+    // that follows the link.
     .sort(
       (a, b) =>
-        Number(b.isDirectory) - Number(a.isDirectory) || a.name.localeCompare(b.name)
+        Number(b.isDirectory) - Number(a.isDirectory) || compareNames(a.name, b.name)
     );
   const parentRelative = relative ? path.posix.dirname(relative) : '';
   return {

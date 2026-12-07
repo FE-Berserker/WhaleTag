@@ -31,7 +31,7 @@ import { assertRealMetaPath } from '../meta-dir';
 // into the main process. Extraction goes through request() below; only the
 // size cap comes from this dependency-free module.
 import { MAX_PDF_BYTES } from '../fulltext-limits';
-import { readTextFile, listDirectory } from '../services/fs-read';
+import { readTextFile, listDirectoryLimited } from '../services/fs-read';
 import {
   moveEntry,
   copyEntry,
@@ -944,16 +944,17 @@ export function registerMcpTools(server: McpServer): void {
     async ({ path: dirPath, limit }) => {
       try {
         assertWithinAllowedRoot(dirPath);
-        const entries = await listDirectory(dirPath);
         // A flat directory with tens of thousands of files used to serialize
         // the whole listing into one JSON-RPC response (tens of MB) with no
         // cap, unlike whale_read_text's 16 MiB guard. Truncate and let the
-        // client page by narrowing the path.
-        const shown = entries.slice(0, limit);
+        // client page by narrowing the path. The limit is pushed down into the
+        // listing itself, so only the entries that are actually returned get
+        // stat'ed — a 100k-file directory no longer costs 100k stats.
+        const { entries, total } = await listDirectoryLimited(dirPath, limit);
         return ok({
-          count: entries.length,
-          truncated: shown.length < entries.length,
-          entries: shown.map((e) => ({
+          count: total,
+          truncated: total > limit,
+          entries: entries.map((e) => ({
             name: e.name,
             path: e.path,
             isDirectory: e.isDirectory,
