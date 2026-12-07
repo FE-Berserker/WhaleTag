@@ -196,7 +196,7 @@ FileList 的 visible 标签过滤抽为 `file-list-filter.ts` 纯函数（6 条�
 
 ### P3-6. 代码清理轮（死导出 / 重复实现）✅
 清理已完成：删 20 个「声明即唯一出现」的死导出（`KNOWN_LANG_EXTENSIONS`、`WhaleExtApi`、`WORKFLOW_TAGS`、`TAG_OPEN/TAG_CLOSE`、`GanttDragState`、`CuratedThemeMode`、`ThumbWorkerResult`、`RunCommandResult`、`WhaleGlobal`、5 个 `*_STEP` 常量、3 个测试钩子等，`+27/−198`）；`todayIsoLocal` 7 份组件本地拷贝收敛到 `domain/calendar.ts` 的单一实现（`ymd(new Date())`）、`formatBytes` 4 份扩展拷贝收敛到 `extensions/shared/format-bytes.ts`（`RevisionHistoryDialog` 舍入语义不同，保留）；3 处指向已删 `docs/UI.md` 的注释指针改指 `docs/10-ui.md` §14；U+FFFD 破损注释 16 文件 91 处按上下文重建（`fs-read.ts` 3 处检测字面量改 `\uFFFD` 转义，语义不变）；5 语言各删 49–50 个无引用 locale 键（en 770→720、其余 752→703，共 −246 行；`nFilesSelected_*` 为 `nSelected` 重命名遗留，`smartTag*` 经 `smartTagI18nKey()` 动态生成故保留）。新增反向守卫 `scripts/check-unused-locale-keys.test.ts`：每个 en 键必须在非测试 `src/**` 源码中有字面量引用，`shape_*`／`tagShape*`／`smartTag*` 这类动态建键走显式 allowlist（evidence 缺失即失败，防 allowlist 腐化），复数基名按 `t('base', { count })` 调用点判定；守卫还借此暴露并清掉 4 个此前被同名标识符与测试夹具掩盖的漏网死键（`appearance`、`themePreset`、`home`、`confirmTagLocation_*`，5 语言共 −21 行；en 720→715、其余 703→699）：`PENDING_CLEANUP` 现为空数组，守卫在零债务下运行，新增条目必须「键仍存在且仍未被引用」，防债务清单腐化。
-- 后续进展（2026-11-24，见 P3-7）：`MapiqueContextMenu` 自带的 `NoTransition/NoBackdrop` 已删、改用 `MenuNoTransition`；`pad2/ymd/addDays` 早已收敛到 `shared/date-utils.ts`（`domain/calendar.ts` 只留 `ymd` 薄包装），此条为误记；死 preload API 最终净删 6 个（目录背景读取随后为文件列表接线而恢复）；`CalendarView` 已拆到 491 行，`MapiqueView`（1191 行）与 `FileList`（1181 行）的拆分仍不在本篇范围。
+- 后续进展（2026-11-24，见 P3-7）：`MapiqueContextMenu` 自带的 `NoTransition/NoBackdrop` 已删、改用 `MenuNoTransition`；`pad2/ymd/addDays` 早已收敛到 `shared/date-utils.ts`（`domain/calendar.ts:12` 导入、`:37-39` 只留 `ymd` 薄包装），此条为误记——**但 2026-12-07 复核发现只对了一半**：`domain/gantt.ts:75 todayKey()` / `:91 dateToKey()` 是第二套活实现，被 `FileList` / `GanttView` / `GanttTimeline` / `useGanttRange` / `useExternalFileDrop` 使用，`calendar.ts:41-45` 那句「kept here so the format only exists once」在仓库范围内并不成立——**2026-12-07 已收口**：`gantt.ts` / `PeriodTagDialog.tsx` / `AdvancedSearchDialog.tsx` 全部改用 `ymdLocal`，见本篇 P3-14；死 preload API 最终净删 6 个（目录背景读取随后为文件列表接线而恢复）；`CalendarView` 已拆到 491 行，`MapiqueView`（1191 行）与 `FileList`（1181 行）的拆分仍不在本篇范围。
 
 ### P3-7. 审计债清理第二轮（2026-11-24）✅
 
@@ -245,6 +245,55 @@ FileList 的 visible 标签过滤抽为 `file-list-filter.ts` 纯函数（6 条�
 - 架构：读写核心下沉到 `src/main/services/`（桌面 IPC 与 MCP 共用）、`app:*` 收拢进 `ipc/app.ts`、带类型的 IPC 通道契约试点（`IpcChannels` / `typedHandle` / `invokeChannel`）——见 [docs/01](./01-architecture.md) §7 / §12。评估后**不做**的：三传输强推同一实现（LAN 的只读 / opaque id / root 快照语义是有意为之）、状态全搬 Redux、一次性生成整个 preload 桥、按行数机械拆 `sidecar.ts` / `index-db.ts`、合并扩展的独立 compiler。
 - 工程化：ESLint 9 flat config（`eslint.config.js` 取代 `.eslintrc.js`）+ `@typescript-eslint` 8 + 非测试源码的 type-aware 规则（`no-floating-promises` / `no-misused-promises` / `unbound-method`）；`npm run type-check` 拆成 `tsconfig.node.json` / `tsconfig.web.json`（node 侧只加载 ECMAScript 库、`.erb/configs` 纳入检查）；`main.dev` = `merge(prod, …)`、main 输出 `clean`、`npm run dev` 去掉 `build:mobile:dev`；CI 加 `concurrency` 与只报告的 `runtime-audit`；新增 `npm run check` / `audit` / `test:serial`；`.gitattributes`（`* text=auto eol=lf`）与 `.editorconfig`。范围内依赖升级后审计 37 → 34（运行时 9 → 7，0 critical，[docs/13 §13](./13-security.md)）。
 - 关于 `moduleResolution`：只切了 web 侧（`bundler`）。node 侧保持 `module: CommonJS` + `moduleResolution: node`——`.erb/configs/*.ts` 是 CJS 文件却依赖 ESM-only 的 `webpack-merge` 6（运行时靠 Node ≥ 22.12 的 `require(esm)`），`node16` 解析下报 TS1479；主进程 bundle 必须是 CJS（[docs/01](./01-architecture.md) §5），换成 `Node16` 只多出一层 `.cjs` / `.mjs` 后缀约定而没有运行时收益。
+
+### P3-14. 2026-12-07 全仓审阅：死代码 / 日期收口 / 文档漂移 / CI / 依赖（2026-12-07）✅
+
+- 死代码：[log.ts](../src/main/log.ts) 的 `logDebug` 删除（ripgrep 全 `src/` 唯一命中就是定义处），文件头「唯一 sanctioned console 入口」对剩下的 `logInfo` 仍成立。[tags.ts](../src/shared/tags.ts) 的 `generateFileName` / `parseTagsInput` 连同 [tags.test.ts](../src/shared/tags.test.ts) 对应 4 个用例一并删除——前者把标签写进文件名 `base[tag1 tag2].ext`，与红线 5「元数据只写 `.whale/` sidecar，**不改动用户文件名与文件夹结构**」直接冲突；随之移除 [whale-meta.ts](../src/shared/whale-meta.ts) 里只被它消费的 `TAG_SEPARATOR`。`extractTags` / `mergeTags` / `stripTagsFromName` / `splitNameExt` 有真实生产调用方（indexer、LAN server、DirectoryContentContextProvider、PropertiesTray、Row、GridCell、EntryCard、FileListDialogs），保留。
+- 日期格式：[gantt.ts](../src/renderer/domain/gantt.ts) 的 `todayKey` / `dateToKey`、[PeriodTagDialog.tsx](../src/renderer/components/PeriodTagDialog.tsx) 的 `todayIso`、[AdvancedSearchDialog.tsx](../src/renderer/components/AdvancedSearchDialog.tsx) 的 `msToDateInput` 全部改用 [date-utils.ts](../src/shared/date-utils.ts) 的 `ymdLocal`（本地 `YYYY-MM-DD`；原实现都是手写 `getFullYear` + `padStart(2)`，行为等价）。**保留** `gantt/useGanttRange.ts:124-130`、`gantt/useBarDrag.ts:376-381`、`gantt/GanttTimeline.tsx:892-899` 三处 **UTC** 变体——语义是 UTC 日期，合并不是去重而是改行为。
+- 文档漂移：[docs/01](./01-architecture.md) `:37` 的 shared 模块数 14 → 17，补 `shell-csp` / `name-collator` / `ipc-contract.typecheck`；[fs-read.ts](../src/main/services/fs-read.ts) `:88` 注释里 `MAX_RECURSIVE_ENTRIES` 的来源路径从 `src/shared/recursive-entries.ts` 订正为实际的 `src/renderer/domain/recursive-entries.ts`。
+- CI：[ci.yml](../.github/workflows/ci.yml) 给 `npm test` 加 `WHALE_TEST_CONCURRENCY: 4`（公开 `windows-latest` 4 vCPU；私有 2 核 runner 改 2），避免 `run-tests.cjs` 按宿主 CPU 推导出 1–2 并发跑成准串行；`runtime-audit` 作业删掉「只为读 lockfile 的 `npm ci --ignore-scripts`」，不再为一次 `npm audit` 下载约 250 MB Electron 二进制。
+- 依赖：`package.json` 删掉未使用的 `@cfworker/json-schema`（388.7 KB；ripgrep 在 `src/` 与 `scripts/` **0 命中**）。它是 `@modelcontextprotocol/sdk` 的 optional peerDependency，只在 SDK 的 `dist/esm/validation/cfworker-provider.js` 被引用，而本项目只用 `server/mcp.js` / `server/streamableHttp.js` / `types.js` / `client/index.js` / `client/streamableHttp.js`（[mcp-http.ts](../src/main/mcp/mcp-http.ts) `:4-6`）。
+- 验证：`npm run check`（lint + 全量 test）exit 0 —— `tests 2773 / suites 649 / pass 2770 / fail 0 / skipped 3`（85.3 s；2777 → 2773 的 −4 用例 / −1 suite 正是删掉的 `tags.test.ts`）。性能类 3 条（LAN 比较器、MCP limit 下推、右键菜单早退）见 [docs/15](./15-perf-audit.md)「2026-12 代码审阅收口」。
+
+### P3-15. 2026-12-07 第二轮：审批闸门测试 / overrides 死配置 / 递归上限单一来源（2026-12-07）✅
+
+- 安全闸门：新增 [shell.test.ts](../src/main/ipc/shell.test.ts)（8 个用例，约 0.3 s）覆盖 `shell:runCommand` 的审批闸门——未批准抛 `COMMAND_NOT_APPROVED` 且 `runUserCommand` 零调用、dialog 的 `detail` 必须是完整命令行（不是摘要）、批准后才执行、同模板会话内不再问、不同模板重新问、**拒绝不被记住**（下一次仍问）、`win` 为 `null` 时 `dialog.showMessageBox` 走单参数降级、批准持久化到 `approved-command-templates.json` 且新进程读回后不再问、空模板不弹窗直接拒。每个用例都先 `rmSync` 掉批准文件再 `delete require_.cache[...]` 重新 require `./shell`，否则模块级 `approvedTemplates` 会跨用例泄漏（首版就是这么红的）。`../atomic-write` 不 mock，持久化走真文件。
+- 依赖：`package.json` overrides 删掉 `@excalidraw/mermaid-to-excalidraw` → `nanoid 4.0.2`——上游自己声明精确 `4.0.2`（`node_modules/@excalidraw/mermaid-to-excalidraw/package.json`），实测已装 4.0.2，override 零效果；`npm install --package-lock-only` 后 `package-lock.json` **零变化**（嵌套 `node_modules/@excalidraw/mermaid-to-excalidraw/node_modules/nanoid` 仍是 4.0.2）。**遗留**：`npm audit --omit=dev` 仍报 nanoid high（range 4.0.0–5.1.15）——修复要把传递依赖跨大版本推到 5.x（ESM-only），属运行时行为变更，需在打包冒烟里验证 Excalidraw / Mermaid 链路，不在本轮范围。
+- 递归上限：新建 [recursive-limits.ts](../src/shared/recursive-limits.ts) 作为 `MAX_RECURSIVE_ENTRIES` 的单一来源；渲染层 [recursive-entries.ts](../src/renderer/domain/recursive-entries.ts) 改为 re-export（`DirectoryContentContextProvider.tsx` `:28` / `:596` 与 `recursive-entries.test.ts` `:7` 的导入路径不变），主进程 [fs-read.ts](../src/main/services/fs-read.ts) 改为 import——原先「不 import 是因为会把渲染层依赖（`extractTags` via `-/services/tags`）拖进主进程 bundle」的理由不再成立，shared 模块零依赖，两层从此不可能各写一个数。5 个 locale 的 `recursiveEntriesTruncated` 改成 `{{limit}}` 插值，[FileList.tsx](../src/renderer/components/FileList.tsx) `:958` 传 `new Intl.NumberFormat(i18n.language).format(MAX_RECURSIVE_ENTRIES)`（顺带让 zh / zh-TW 也带上千分位，与 en / ja / ko 一致）。
+- 文档：[docs/01](./01-architecture.md) `:37` shared 模块数 17 → 18，补 `recursive-limits`。
+- 验证：`npm run check`（lint + `pretest` type-check + 全量 test）exit 0 —— `tests 2781 / suites 650 / pass 2778 / fail 0 / skipped 3`（85.6 s；2773 → 2781 的 +8 用例 / +1 suite 正是新增的 `shell.test.ts`）。
+
+---
+
+## ⬜ 待办 — 2026-12-07 全仓审阅（部分已实施）
+
+> 本轮审阅基线：`npm run lint` 0 warning、`npm run type-check` 干净、`npm test` 2777 个测试 2774 通过 / 0 失败 / 3 跳过（103 s）。**2026-12-07 已实施 10 条**（第一轮 7 条压成 P3-14：死代码 2、日期收口、docs/01 漂移、CI 并发、runtime-audit、@cfworker/json-schema；第二轮 3 条压成 P3-15：审批闸门测试、overrides 死配置、递归上限单一来源），并从本节移走；下面每条**尚未实施**，做完一项就按本篇惯例压成 1–2 行 ✅ 并从本节移走。性能类另见 [docs/15](./15-perf-audit.md)「2026-12-07 审阅待办」。
+>
+> **复核状态**：标〔已复核〕的条目已由主控逐行读源码确认；标〔待复核〕的来自子智能体给的文件:行号证据，动手前先抽查。
+
+### 测试覆盖缺口
+
+- ⬜ **`dir-watcher.test.ts` 约 24 秒纯 sleep**〔已复核〕：[dir-watcher.test.ts](../src/main/dir-watcher.test.ts)（1045 行）里 `await sleep(N)` 字面量合计 **23995 ms**，占整套 103 s 的 23%；node:test 一文件一进程，这是整套的地板时间。文件里已有轮询范式（`:251`、`:284`）与 `_setRetryBaseDelayForTest`（`:279`）可复用。建议把固定 sleep 改成「轮询直到条件成立 + deadline」，并保留一个真实计时用例防回归。
+
+### CI / 依赖 / 构建
+
+- ⬜ **webpack 7 个配置全部无 filesystem cache**〔待复核〕：`.erb/configs/webpack.config.{base,main.dev,main.prod,renderer.dev,renderer.prod,mobile.dev,mobile.prod,extensions}.ts` 都没有 `cache` 键；[webpack.config.extensions.ts](../.erb/configs/webpack.config.extensions.ts) `:60` 每个扩展一个 compiler（8 个）。建议在 `createBase()` 加 `cache: { type: 'filesystem' }` 并把缓存目录加进 `.gitignore`。
+
+- ⬜ **`npm run dev` 把 main 编译两遍，扩展走完整 production 构建**〔待复核〕：`package.json:19`（`build:main:dev && build:extensions && concurrently watch:main dev:renderer watch:mobile`）、`:20` `build:main:dev`、`:21` `watch:main`（watch 自带首次全量构建）、`:25` `build:extensions` → [build-extensions.js](../scripts/build-extensions.js) `:586-590` `execSync` 走 `NODE_ENV=production` webpack（extensions 配置 `mode: 'production'` + `:121-122` `minimize: true` + 无 cache）、`:26` `watch:extensions` 存在但没接进 dev。建议接 `watch:extensions`、删冗余的 `build:main:dev`（注意 electronmon 无 delay 的启动竞态）。
+
+- ⬜ **生产 main bundle 被 Terser 压缩且 `devtool: false`**〔待复核〕：[webpack.config.main.prod.ts](../.erb/configs/webpack.config.main.prod.ts) `:19` `devtool: false`、`:17-18` 注释；产物 `release/app/dist/main/main.js` = 1293.6 KB 只有 8 行、无 `.map`。建议 main.prod 保留可读性（`minimize: false` 或 `hidden-source-map` 且 map 不进 `resources/builder.json` 的 `files`），renderer / 扩展维持现状。
+
+- ⬜ **`UI_Design/` 约 3.5 MB 设计稿入库无引用**〔已复核〕：`git ls-files UI_Design` 19 个文件合计 3,598,148 B（≈ 3513.8 KB）——`Whale_UI.pen` 811.3 KB、`Whale_Page.pen` 139.7 KB、`exports/` 13 张 PNG + 2 个 HTML ≈ 1819.0 KB、`images/` 2 张 PNG ≈ 744.0 KB。仓库内只有 `eslint.config.js:43,47` 提到 `UI_Design/` 与 `samples/`（作为 lint 忽略目录）；`git check-ignore UI_Design/Whale_UI.pen` 无输出，即 `.gitignore` **并未**忽略它。建议 `exports/` 与 `images/` 移出 + gitignore，或走 LFS。
+
+### 超大组件（可维护性）
+
+- ⬜ **六个超大文件待拆**〔待复核〕：[MapiqueView.tsx](../src/renderer/components/MapiqueView.tsx) 1122 行（选择模型 `:220-423`、地理标记批处理 `:476-870`、导出 `:587-635`）、[GanttView.tsx](../src/renderer/components/GanttView.tsx) 994（派生数据 `:170-235`、导出 / 截图 `:235-296`、右键菜单 `:296-410`）、[EntryContextMenu.tsx](../src/renderer/components/EntryContextMenu.tsx) 994（一个文件两个组件：`:185` `EntryContextMenu` 的 props 接口 `:73-175` 约 40 个平铺 prop、`:187-230` 解构 43 个；`:864` `TagChipContextMenu`；约 45 个 MenuItem）、[ExtensionHost.tsx](../src/renderer/components/ExtensionHost.tsx) 973（12 个 useEffect）、[PropertiesTray.tsx](../src/renderer/components/PropertiesTray.tsx) 964（单选 `:666-759` 与多选 `:864-954` 的快加行逐字重复）、[useListCommands.ts](../src/renderer/hooks/useListCommands.ts) 845（`:157-427` 10 个纯函数混在 hooks 文件，hook 从 `:428` 起）。本篇 P3-3 已做过一轮低风险拆分，P3-6 line 199 记的「`MapiqueView` 与 `FileList` 的拆分仍不在本篇范围」仍然成立。
+
+---
+
+### 本轮核查过、结论为干净的方向（勿重复排查）
+
+依赖面除 `@cfworker/json-schema` 外全部有真实 import（逐个 grep 验证）；`WhaleApi` ↔ preload 96 key vs 96 key 零差异（6 个疑似缺失均为 `webContents.send` 广播：`dir-watcher.ts:12,56` 的 `fs:dirChanged`、`index-worker-host.ts:18` 的 `index:progress`）；renderer 无 node / electron 直用（唯一命中是 `perf-render-discipline.test.ts:20` 读源码文本）；shared 无反向依赖、main 不 import renderer；原子写无旁路（唯一 `renameSync` 旁路是 `crash-guard.ts:118` 的崩溃日志轮转）；路径折叠无旁路（`main/path-fold.ts:7` 与 `renderer/services/path-util.ts:12` 都 import shared）；并发限流共用 [concurrency.ts](../src/main/concurrency.ts)（`:10` `mapWithConcurrency` / `:40` `Semaphore`），renderer 的 `thumb-load-queue.ts:31 MAX_CONCURRENT = 4` 是语义不同的合理平行实现；i18n key 五语言齐平（mobile 侧 `src/mobile/i18n.ts:49-50,156` 类型强制 + `i18n.test.ts:6-11`，renderer 侧 `scripts/check-locales.test.ts` + `scripts/check-unused-locale-keys.test.ts`）；docs/22 的只读边界与 [lan/server.ts](../src/main/lan/server.ts) 逐项一致；docs/04 的索引参数与代码一致；docs/13 的安全红线全在位（`contextIsolation: true` `main.ts:127`、`nodeIntegration: false` `:128`、`sandbox: true` `:131`）。
 
 ---
 

@@ -34,7 +34,7 @@
 └────────────────────────────────────────────────────┘
 ```
 
-**Shared 层** (`src/shared/`):纯逻辑 + 类型,与进程无关,可以直跑 node:test。共 14 个模块:ipc-types、whale-meta、smart-tags、tags、extension-types、extension-requests、lan-types、mcp-types、shell-types、path-fold、search-query、date-utils、dedupe-name、whale-file-url;视角 / 领域纯逻辑(kanban、calendar、mapique、tag-colors、recursive-entries、knowledge-graph、tagcloud、gantt、lunar、gcj02 等)在 `src/renderer/domain/`(见 §13)。
+**Shared 层** (`src/shared/`):纯逻辑 + 类型,与进程无关,可以直跑 node:test。共 18 个模块:ipc-types、whale-meta、smart-tags、tags、extension-types、extension-requests、lan-types、mcp-types、shell-types、shell-csp、path-fold、search-query、date-utils、dedupe-name、name-collator、recursive-limits、whale-file-url、ipc-contract.typecheck;视角 / 领域纯逻辑(kanban、calendar、mapique、tag-colors、recursive-entries、knowledge-graph、tagcloud、gantt、lunar、gcj02 等)在 `src/renderer/domain/`(见 §13)。
 
 ## 2. 元数据目录 `.whale/`
 
