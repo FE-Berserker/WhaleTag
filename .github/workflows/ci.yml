@@ -33,7 +33,14 @@ jobs:
       - run: npx electron-rebuild -f -o better-sqlite3
       - run: npm run lint
       # `npm test` runs `type-check` itself (pretest).
+      # The runner derives its concurrency from the host CPU count
+      # (scripts/run-tests.cjs: min(6, ceil(cpu / 2))), which on a 2-4 vCPU
+      # GitHub runner lands on 1-2. The suite is IO-bound and measured
+      # fastest around 4 (serial 252s / 2 134s / 4 75s / 6 60s / 8 64s /
+      # 12 72s), so pin it instead of letting the runner guess.
       - run: npm test
+        env:
+          WHALE_TEST_CONCURRENCY: 4
       # Every bundle is compiled here, not only the mobile one: the test suite
       # never loads the renderer or extension builds, so a broken webpack
       # config would otherwise surface only in the manual packaged smoke.
@@ -55,7 +62,7 @@ jobs:
         with:
           node-version: 22
           cache: npm
-      # Audit only needs the dependency tree, not built artifacts: skip the
-      # Electron download and the native addon builds.
-      - run: npm ci --ignore-scripts
+      # `npm audit` reads package-lock.json alone — no install needed, so this
+      # job no longer downloads the Electron binary (~250 MB) only to discard
+      # the tree again.
       - run: npm run audit
