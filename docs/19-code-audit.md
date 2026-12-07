@@ -263,25 +263,22 @@ FileList 的 visible 标签过滤抽为 `file-list-filter.ts` 纯函数（6 条�
 - 文档：[docs/01](./01-architecture.md) `:37` shared 模块数 17 → 18，补 `recursive-limits`。
 - 验证：`npm run check`（lint + `pretest` type-check + 全量 test）exit 0 —— `tests 2781 / suites 650 / pass 2778 / fail 0 / skipped 3`（85.6 s；2773 → 2781 的 +8 用例 / +1 suite 正是新增的 `shell.test.ts`）。
 
----
+### P3-16. 2026-12-07 第三轮：测试地板时间 / webpack 持久缓存 / main source map（2026-12-07）✅
+
+- 测试地板时间：[dir-watcher.test.ts](../src/main/dir-watcher.test.ts) 的字面 `await sleep(N)` 从 21 处 / 32495 ms 降到 9 处 / 12295 ms（12 处改成「轮询到可观察条件 + deadline」，例：`sleep(3600)` → `waitFor(requestCalls 含 'fulltext:build', …, 8000)`、`sleep(1700)` → `waitFor(_reindexDirtyForTest(root) === true, …, 8000)`）。单文件 3 次全绿（28 tests / 8 suites / 0 fail）：`duration_ms` 80725 → 71737 / 71639 / 71679（≈ −9.0 s / −11%）。新增 `letDueTimersRun()`（`setImmediate`），让负向断言不会因为同 deadline 的兄弟 timer 还没跑而假通过；`waitFor` 本身未改（超时已抛 `timed out waiting for: <what>`）。**保留**唯一断言真实墙钟的用例（`sleep(2_500)` + `sleep(6_000)`，断言 `< 12 s`）与 5 处负向断言 sleep；不缩 `_setRetryBaseDelayForTest` / `_setReconnectBaseDelayForTest`（会削弱真实 back-off 覆盖）。审计里「约 24 秒」高估：真实可删约 20 s、实际省 9 s；settle-hook suite 20.7 s 与 retry 5.1 s 由真实生产时序主导（500 ms flush / 1500 ms reindex debounce / `retryDelay(1)` 3000 ms），不是可删的 sleep。
+- webpack 持久缓存：[webpack.config.base.ts](../.erb/configs/webpack.config.base.ts) 的 `createBase(opts: BaseOptions)` 新增**必填** `cacheName`（共用 `node_modules/.cache/webpack` 的每个 compilation 必须有独立命名空间，否则互相覆盖 pack 条目）与 `cacheBuildDependencies()`（`.erb/configs/*.ts` 全部 + 存在的 `tsconfig.json` / `tsconfig.node.json` / `tsconfig.web.json`），返回 `cache: { type: 'filesystem', name: opts.cacheName, buildDependencies: { config: … } }`；7 个调用点分别是 `main-prod` / `main-dev` / `renderer-prod` / `renderer-dev` / `mobile-prod` / `mobile-dev` / `ext-${id}`（extensions 8 个 compiler）。默认目录已被 `.gitignore:2 node_modules/` 覆盖，无需改 `.gitignore`；新增 `npm run clean:cache`（`rimraf node_modules/.cache/webpack`）作逃生阀。实测 `clean && clean:cache` 后：冷 45.8 s（main 8.9 / extensions 19.1 / renderer 12.5 / mobile 4.9）→ 热 11.8 s（1.5 / 5.6 / 2.5 / 1.8），**3.9×**；缓存体积 401.2 MB。冷热产物全量 MD5 比对**只差** `extensions/registry.json` 与 `extensions/csp-policy.generated.json` 的 `generatedAt` 时间戳（`scripts/build-extensions.js` 本来就写，且 `release/app/dist` 未被 git 跟踪）→ 缓存不改变任何产物。CI 每次 `npm ci` 都会清掉缓存，门禁永远冷启动，不受影响。
+- main source map：用户选择「加 hidden-source-map 并在打包时排除 `*.map`」→ [webpack.config.main.prod.ts](../.erb/configs/webpack.config.main.prod.ts) `devtool: false` → `'hidden-source-map'`；[builder.json](../resources/builder.json) 的 `files` 在 `dist/**/*` 之后加 `!**/*.map`（否则 4.81 MB 的 map 会被打进安装包）。实测 `release/app/dist/main/main.js.map` 存在、`main.js` 无 `sourceMappingURL`；`main.js` 仍被 Terser 压成 8 行（**minify 是用户明确选择保留的**，不属遗留）。dev 构建仍用 `inline-source-map`。
+- 验证：`npm run check`（lint + `pretest` type-check + 全量 test）exit 0 —— `tests 2781 / suites 650 / pass 2778 / fail 0 / skipped 3`（80.2 s）；单文件层面 dir-watcher 省 9.0 s，整套 85.6 → 80.2 s 的 −5.4 s 里其余是 run-to-run 噪声。构建侧另跑 `clean && clean:cache` → 冷 45.8 s / 热 11.8 s 并全量比对产物 MD5（见上）。
 
 ## ⬜ 待办 — 2026-12-07 全仓审阅（部分已实施）
 
-> 本轮审阅基线：`npm run lint` 0 warning、`npm run type-check` 干净、`npm test` 2777 个测试 2774 通过 / 0 失败 / 3 跳过（103 s）。**2026-12-07 已实施 10 条**（第一轮 7 条压成 P3-14：死代码 2、日期收口、docs/01 漂移、CI 并发、runtime-audit、@cfworker/json-schema；第二轮 3 条压成 P3-15：审批闸门测试、overrides 死配置、递归上限单一来源），并从本节移走；下面每条**尚未实施**，做完一项就按本篇惯例压成 1–2 行 ✅ 并从本节移走。性能类另见 [docs/15](./15-perf-audit.md)「2026-12-07 审阅待办」。
+> 本轮审阅基线：`npm run lint` 0 warning、`npm run type-check` 干净、`npm test` 2777 个测试 2774 通过 / 0 失败 / 3 跳过（103 s）。**2026-12-07 已实施 13 条**（第一轮 7 条压成 P3-14：死代码 2、日期收口、docs/01 漂移、CI 并发、runtime-audit、@cfworker/json-schema；第二轮 3 条压成 P3-15：审批闸门测试、overrides 死配置、递归上限单一来源；第三轮 3 条压成 P3-16：dir-watcher 测试地板时间、webpack 持久缓存、main source map），并从本节移走；下面每条**尚未实施**，做完一项就按本篇惯例压成 1–2 行 ✅ 并从本节移走。性能类另见 [docs/15](./15-perf-audit.md)「2026-12-07 审阅待办」。
 >
 > **复核状态**：标〔已复核〕的条目已由主控逐行读源码确认；标〔待复核〕的来自子智能体给的文件:行号证据，动手前先抽查。
 
-### 测试覆盖缺口
-
-- ⬜ **`dir-watcher.test.ts` 约 24 秒纯 sleep**〔已复核〕：[dir-watcher.test.ts](../src/main/dir-watcher.test.ts)（1045 行）里 `await sleep(N)` 字面量合计 **23995 ms**，占整套 103 s 的 23%；node:test 一文件一进程，这是整套的地板时间。文件里已有轮询范式（`:251`、`:284`）与 `_setRetryBaseDelayForTest`（`:279`）可复用。建议把固定 sleep 改成「轮询直到条件成立 + deadline」，并保留一个真实计时用例防回归。
-
 ### CI / 依赖 / 构建
 
-- ⬜ **webpack 7 个配置全部无 filesystem cache**〔待复核〕：`.erb/configs/webpack.config.{base,main.dev,main.prod,renderer.dev,renderer.prod,mobile.dev,mobile.prod,extensions}.ts` 都没有 `cache` 键；[webpack.config.extensions.ts](../.erb/configs/webpack.config.extensions.ts) `:60` 每个扩展一个 compiler（8 个）。建议在 `createBase()` 加 `cache: { type: 'filesystem' }` 并把缓存目录加进 `.gitignore`。
-
-- ⬜ **`npm run dev` 把 main 编译两遍，扩展走完整 production 构建**〔待复核〕：`package.json:19`（`build:main:dev && build:extensions && concurrently watch:main dev:renderer watch:mobile`）、`:20` `build:main:dev`、`:21` `watch:main`（watch 自带首次全量构建）、`:25` `build:extensions` → [build-extensions.js](../scripts/build-extensions.js) `:586-590` `execSync` 走 `NODE_ENV=production` webpack（extensions 配置 `mode: 'production'` + `:121-122` `minimize: true` + 无 cache）、`:26` `watch:extensions` 存在但没接进 dev。建议接 `watch:extensions`、删冗余的 `build:main:dev`（注意 electronmon 无 delay 的启动竞态）。
-
-- ⬜ **生产 main bundle 被 Terser 压缩且 `devtool: false`**〔待复核〕：[webpack.config.main.prod.ts](../.erb/configs/webpack.config.main.prod.ts) `:19` `devtool: false`、`:17-18` 注释；产物 `release/app/dist/main/main.js` = 1293.6 KB 只有 8 行、无 `.map`。建议 main.prod 保留可读性（`minimize: false` 或 `hidden-source-map` 且 map 不进 `resources/builder.json` 的 `files`），renderer / 扩展维持现状。
+- ⬜ **`npm run dev` 扩展仍走完整 production 构建**〔待复核〕：`package.json:19`（`build:main:dev && build:extensions && concurrently watch:main dev:renderer watch:mobile`）、`:25` `build:extensions` → [build-extensions.js](../scripts/build-extensions.js) `:586-590` `execSync` 走 `NODE_ENV=production` webpack（extensions 配置 `mode: 'production'` + `:121-122` `minimize: true`）、`:26` `watch:extensions` 存在但没接进 dev。**「main 编译两遍」已由 P3-16 的持久缓存摊平**（`watch:main` 的首次构建变成 cache hit，实测 main 热构建 1.5 s），所以本轮不动 `dev` 脚本：删 `build:main:dev` 的前提是 electronmon 启动时 `main.js` 已存在，而 `wait-on tcp:4002` 通过并不保证这一点。剩下可做的是接 `watch:extensions`（需先确认扩展的 dev 构建能跑通）。
 
 - ⬜ **`UI_Design/` 约 3.5 MB 设计稿入库无引用**〔已复核〕：`git ls-files UI_Design` 19 个文件合计 3,598,148 B（≈ 3513.8 KB）——`Whale_UI.pen` 811.3 KB、`Whale_Page.pen` 139.7 KB、`exports/` 13 张 PNG + 2 个 HTML ≈ 1819.0 KB、`images/` 2 张 PNG ≈ 744.0 KB。仓库内只有 `eslint.config.js:43,47` 提到 `UI_Design/` 与 `samples/`（作为 lint 忽略目录）；`git check-ignore UI_Design/Whale_UI.pen` 无输出，即 `.gitignore` **并未**忽略它。建议 `exports/` 与 `images/` 移出 + gitignore，或走 LFS。
 
