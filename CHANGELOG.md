@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.7.1] - 2026-12-15
+
 ### Changed
 
 - **少量变更不再触发整批重复工作**:定向索引只按本次触及路径读取 SQLite prior 记录，同目录文件共享一次 sidecar 读取；外部导入整批只清一次递归缓存；列表排序不再重建标签 / 描述 / 地理 Map；标签写盘成功后只局部 patch 成功路径，并保护在途旧读取不覆盖新值。
