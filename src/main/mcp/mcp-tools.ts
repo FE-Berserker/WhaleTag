@@ -56,7 +56,8 @@ import { canonicalPathKey, foldPath, isSameOrDescendantPath } from '../path-fold
  *   reading    — file text + sidecar metadata (read-only, no approval;
  *                this is the input side of "summarize my documents")
  *   organizing — tags & description (sidecar-only, auto-allowed: they never
- *                touch user files), adding locations and file operations
+ *                touch user files), directory-only moves (auto-allowed),
+ *                adding locations and all other file operations
  *                move/copy/delete/zip/create (user approval, fail-closed).
  *
  * Every tool routes through the same main-process modules the renderer's IPC
@@ -1206,7 +1207,8 @@ export function registerMcpTools(server: McpServer): void {
     }
   );
 
-  // ---- organizing: file operations (approval-gated) -----------------------
+  // ---- organizing: file operations ----------------------------------------
+  // Directory-only moves are auto-allowed; every other write below is gated.
 
   server.registerTool(
     'whale_move_files',
@@ -1215,7 +1217,8 @@ export function registerMcpTools(server: McpServer): void {
       description:
         'Move files/folders into a destination folder. Never overwrites (a name clash ' +
         'fails that entry). Sidecar metadata and thumbnails move along automatically. ' +
-        'Requires user approval in the WhaleTag window.',
+        'Directory-only batches need no user approval; batches containing files, ' +
+        'links or unverifiable entries require user approval in the WhaleTag window.',
       inputSchema: {
         paths: z.array(z.string()).min(1).max(200),
         destDir: z.string().describe('Destination directory (must be inside a configured location)'),
@@ -1229,11 +1232,27 @@ export function registerMcpTools(server: McpServer): void {
           assertNotLocationRoot(p);
           assertBothEndsInside(p, path.join(destDir, path.basename(p)));
         }
-        await approve(
-          'whale_move_files',
-          `Move ${paths.length} item${paths.length === 1 ? '' : 's'} to ${destDir}`,
-          shortList(paths)
-        );
+        // A directory-only batch is the one deliberately approval-free file
+        // operation. lstat keeps symlinks/junctions on the approval-gated path:
+        // the entry being moved is the link itself, not a real directory tree.
+        // Missing/unreadable entries also stay gated; moveEntry reports their
+        // actual per-entry errors after approval instead of hiding them here.
+        const directoriesOnly = paths.every((p) => {
+          try {
+            return lstatSync(p).isDirectory();
+          } catch {
+            return false;
+          }
+        });
+        if (directoriesOnly) {
+          ensureWritable();
+        } else {
+          await approve(
+            'whale_move_files',
+            `Move ${paths.length} item${paths.length === 1 ? '' : 's'} to ${destDir}`,
+            shortList(paths)
+          );
+        }
         const errors: { path: string; error: string }[] = [];
         let moved = 0;
         const touched: string[] = [];
@@ -1243,7 +1262,7 @@ export function registerMcpTools(server: McpServer): void {
           const source = casedPath(p);
           const target = path.join(destDir, path.basename(p));
           try {
-            await moveEntry(p, target);
+            await moveEntry(p, target, { requireRealDirectory: directoriesOnly });
             moved += 1;
             touched.push(source, casedPath(target));
           } catch (e) {

@@ -14,7 +14,7 @@
  */
 
 import path from 'path';
-import { existsSync, promises as fsp } from 'fs';
+import { existsSync, lstatSync, promises as fsp } from 'fs';
 import { shell } from 'electron';
 import { execFile, type ExecFileOptions } from 'child_process';
 import { nextAvailableName } from '../../shared/dedupe-name';
@@ -429,7 +429,11 @@ export async function renameEntry(oldPath: string, newPath: string): Promise<voi
  * Move an entry to an arbitrary destination (EXDEV-safe copy+delete fallback).
  * Shared by the `fs:move` IPC and the MCP tools.
  */
-export async function moveEntry(oldPath: string, newPath: string): Promise<void> {
+export async function moveEntry(
+  oldPath: string,
+  newPath: string,
+  options: { requireRealDirectory?: boolean } = {}
+): Promise<void> {
   // Both ends must be inside a registered location. The renderer is untrusted
   // (it is the process that renders user content), so the destination gets the
   // same fence as the source — otherwise this is an arbitrary "write any file
@@ -444,11 +448,24 @@ export async function moveEntry(oldPath: string, newPath: string): Promise<void>
   // Moving is a write on both sides — see renameEntry.
   assertWritable(oldPath);
   assertWritable(newPath);
+  // MCP's approval-free directory move carries its type constraint into the
+  // serialized operation. A preflight-only lstat would leave a replacement
+  // window between approving the batch shape and moving each individual path.
+  // If the source changed, fail so the client can retry through approval.
+  const assertRealDirectoryWhenRequired = (): void => {
+    if (!options.requireRealDirectory) return;
+    if (!lstatSync(oldPath).isDirectory()) {
+      throw new Error(
+        `Approval-free move requires a real directory; retry to request approval: ${oldPath}`
+      );
+    }
+  };
   // Check+move is serialized per destination folder — see renameEntry.
   await withLock(path.dirname(newPath), async () => {
     if (existsSync(newPath)) {
       throw new Error(`A file already exists at: ${newPath}`);
     }
+    assertRealDirectoryWhenRequired();
     try {
       await fsp.rename(oldPath, newPath);
     } catch (e) {
@@ -456,6 +473,7 @@ export async function moveEntry(oldPath: string, newPath: string): Promise<void>
       // mounts). Fall back to copy-then-delete so the source stays intact
       // until the copy is durable (merge-over-wipe, never wipe-then-merge).
       if ((e as NodeJS.ErrnoException).code !== 'EXDEV') throw e;
+      assertRealDirectoryWhenRequired();
       // `force: false` + `errorOnExist` keeps the merge-over-wipe guarantee:
       // if a file appears at the destination between the pre-check and now,
       // fail loudly rather than silently overwriting it. (`errorOnExist` is
@@ -465,6 +483,8 @@ export async function moveEntry(oldPath: string, newPath: string): Promise<void>
         force: false,
         errorOnExist: true,
       });
+      // Never delete a replacement file/link after copying the old directory.
+      assertRealDirectoryWhenRequired();
       await fsp.rm(oldPath, { recursive: true, force: false });
     }
   });

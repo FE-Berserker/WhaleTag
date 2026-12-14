@@ -132,7 +132,7 @@
 
 - 只监听 `127.0.0.1`,默认关闭;每个请求必须携带 Bearer token(`timingSafeEqual` 比较,设置页可再生成);token 优先经 OS 密钥库(`safeStorage`)加密落盘,无可用密钥库时回退明文并在配置里标记(`tokenStorage`),旧明文配置下次写入自动迁移;Host 头必须是回环自身(先于 401 返回 403,防 DNS rebinding)。
 - 所有工具路径过 `assertWithinAllowedRoot`;且比渲染层 IPC 更严——move/copy 的**目的地**也必须在 roots 内。
-- 写操作分级:sidecar 级(标签/描述)免审批;文件级(move/copy/delete/zip/create)推送审批弹窗,**无窗口 / 60s 超时 / 拒绝一律视为拒绝**(fail-closed)。弹窗里展示的 `summary` 与每条 `details` 都先过 `visibleApprovalText`(控制字符与 bidi 覆盖字符换成 U+FFFD)——否则文件名里的双向覆盖符能把"允许 / 拒绝"的显示顺序翻过来;`whale_create_text_file` 还展示正文前 200 字符,空文件明确写 `The file is empty`。
+- 写操作分级:sidecar 级(标签/描述)与**全部为实际目录的 `whale_move_files` 批次**免审批;含普通文件、链接或无法确认条目的移动批次,以及 copy/delete/zip/create 推送审批弹窗,**无窗口 / 60s 超时 / 拒绝一律视为拒绝**(fail-closed)。目录免审批不绕过 allowedRoots、位置 root、只读、禁止覆盖或禁止移入自身等守卫,逐项移动执行前还会复查源仍是实际目录。弹窗里展示的 `summary` 与每条 `details` 都先过 `visibleApprovalText`(控制字符与 bidi 覆盖字符换成 U+FFFD)——否则文件名里的双向覆盖符能把"允许 / 拒绝"的显示顺序翻过来;`whale_create_text_file` 还展示正文前 200 字符,空文件明确写 `The file is empty`。
 - 只读模式(默认开)拒绝一切变更工具;删除仅回收站,不提供永久删除。
 - JSON-RPC batch 元素数上限 32(`MAX_BATCH_ELEMENTS`,[mcp-http.ts](../src/main/mcp/mcp-http.ts)):4 MiB body 上限单独不足以阻止单请求塞入十万条小调用串行占用主线程;超限 413。
 - MCP 配置在 POSIX 上以 `0o600` 落盘(见 §12):无可用密钥库时该文件含明文 bearer token,不能让同机其他用户读到。

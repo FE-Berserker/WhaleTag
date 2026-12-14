@@ -712,9 +712,10 @@ describe('mcp tool guards (location roots, read-only, read caps)', () => {
 
 /**
  * The rest of the tool surface: read tools that never touch the index worker,
- * sidecar-only writes, and the APPROVAL-ALLOW path for every file operation.
- * Before this suite the only approval test was the deny path, so an approval
- * gate that silently allowed everything would have passed.
+ * sidecar-only writes, the approval-free directory-move exception, and the
+ * APPROVAL-ALLOW path for every other file operation. Before this suite the
+ * only approval test was the deny path, so an approval gate that silently
+ * allowed everything would have passed.
  */
 describe('mcp tool surface (approval allow path)', () => {
   let ROOT = '';
@@ -1189,11 +1190,118 @@ describe('mcp tool surface (approval allow path)', () => {
     await client.close();
   });
 
+  it('moves directory-only batches without approval', async () => {
+    const dir = await fs.promises.mkdtemp(path.join(ROOT, 'move-folder-src-'));
+    const source = path.join(dir, 'project');
+    await fs.promises.mkdir(source);
+    await fs.promises.writeFile(path.join(source, 'data.txt'), 'MOVE FOLDER', 'utf8');
+    const dest = await fs.promises.mkdtemp(path.join(ROOT, 'move-folder-dst-'));
+    const approvalsBefore = shownApprovals.length;
+    const { client } = await connectClient();
+    const res = await client.callTool({
+      name: 'whale_move_files',
+      arguments: { paths: [source], destDir: dest },
+    });
+    assert.notEqual(res.isError, true, textOf(res));
+    assert.equal(jsonOf<{ moved: number }>(res).moved, 1);
+    assert.equal(fs.existsSync(source), false);
+    assert.equal(
+      await fs.promises.readFile(path.join(dest, 'project', 'data.txt'), 'utf8'),
+      'MOVE FOLDER'
+    );
+    assert.equal(shownApprovals.length, approvalsBefore, 'directory moves do not open the approval queue');
+    await client.close();
+  });
+
+  it('still refuses directory-only moves in read-only mode', async () => {
+    const dir = await fs.promises.mkdtemp(path.join(ROOT, 'move-folder-readonly-'));
+    const source = path.join(dir, 'project');
+    await fs.promises.mkdir(source);
+    const dest = await fs.promises.mkdtemp(path.join(ROOT, 'move-folder-readonly-dst-'));
+    const { client } = await connectClient();
+    await config.setMcpReadOnly(true);
+    try {
+      const res = await client.callTool({
+        name: 'whale_move_files',
+        arguments: { paths: [source], destDir: dest },
+      });
+      assert.equal(res.isError, true);
+      assert.match(textOf(res), /read-only mode/);
+      assert.equal(fs.statSync(source).isDirectory(), true);
+      assert.equal(fs.existsSync(path.join(dest, 'project')), false);
+    } finally {
+      await config.setMcpReadOnly(false);
+      await client.close();
+    }
+  });
+
+  it('keeps mixed file/folder moves approval-gated', async () => {
+    const dir = await fs.promises.mkdtemp(path.join(ROOT, 'move-mixed-src-'));
+    const folder = path.join(dir, 'project');
+    await fs.promises.mkdir(folder);
+    const source = path.join(dir, 'data.txt');
+    await fs.promises.writeFile(source, 'MIXED BATCH', 'utf8');
+    const dest = await fs.promises.mkdtemp(path.join(ROOT, 'move-mixed-dst-'));
+    const approvalsBefore = shownApprovals.length;
+    const { client } = await connectClient();
+    const res = await client.callTool({
+      name: 'whale_move_files',
+      arguments: { paths: [folder, source], destDir: dest },
+    });
+    assert.notEqual(res.isError, true, textOf(res));
+    assert.equal(jsonOf<{ moved: number }>(res).moved, 2);
+    assert.equal(shownApprovals.length, approvalsBefore + 1);
+    assert.equal(shownApprovals.at(-1)?.tool, 'whale_move_files');
+    assert.equal(fs.existsSync(path.join(dest, 'project')), true);
+    assert.equal(await fs.promises.readFile(path.join(dest, 'data.txt'), 'utf8'), 'MIXED BATCH');
+    await client.close();
+  });
+
+  it('keeps directory links approval-gated', async () => {
+    const dir = await fs.promises.mkdtemp(path.join(ROOT, 'move-link-src-'));
+    const target = path.join(dir, 'actual-folder');
+    const source = path.join(dir, 'project-link');
+    await fs.promises.mkdir(target);
+    await fs.promises.symlink(target, source, process.platform === 'win32' ? 'junction' : 'dir');
+    const dest = await fs.promises.mkdtemp(path.join(ROOT, 'move-link-dst-'));
+    const approvalsBefore = shownApprovals.length;
+    const { client } = await connectClient();
+    const res = await client.callTool({
+      name: 'whale_move_files',
+      arguments: { paths: [source], destDir: dest },
+    });
+    assert.notEqual(res.isError, true, textOf(res));
+    assert.equal(jsonOf<{ moved: number }>(res).moved, 1);
+    assert.equal(shownApprovals.length, approvalsBefore + 1);
+    assert.equal(shownApprovals.at(-1)?.tool, 'whale_move_files');
+    assert.equal(fs.lstatSync(path.join(dest, 'project-link')).isSymbolicLink(), true);
+    assert.equal(fs.existsSync(source), false);
+    await client.close();
+  });
+
+  it('keeps unverifiable move sources approval-gated', async () => {
+    const dir = await fs.promises.mkdtemp(path.join(ROOT, 'move-missing-src-'));
+    const source = path.join(dir, 'missing');
+    const dest = await fs.promises.mkdtemp(path.join(ROOT, 'move-missing-dst-'));
+    const approvalsBefore = shownApprovals.length;
+    const { client } = await connectClient();
+    const res = await client.callTool({
+      name: 'whale_move_files',
+      arguments: { paths: [source], destDir: dest },
+    });
+    assert.equal(res.isError, true);
+    assert.equal(shownApprovals.length, approvalsBefore + 1);
+    assert.equal(shownApprovals.at(-1)?.tool, 'whale_move_files');
+    assert.equal(fs.existsSync(path.join(dest, 'missing')), false);
+    await client.close();
+  });
+
   it('moves files after approval', async () => {
     const dir = await fs.promises.mkdtemp(path.join(ROOT, 'move-src-'));
     const source = path.join(dir, 'data.txt');
     await fs.promises.writeFile(source, 'MOVE ME', 'utf8');
     const dest = await fs.promises.mkdtemp(path.join(ROOT, 'move-dst-'));
+    const approvalsBefore = shownApprovals.length;
     const { client } = await connectClient();
     const res = await client.callTool({
       name: 'whale_move_files',
@@ -1201,6 +1309,7 @@ describe('mcp tool surface (approval allow path)', () => {
     });
     assert.notEqual(res.isError, true);
     assert.equal(jsonOf<{ moved: number }>(res).moved, 1);
+    assert.equal(shownApprovals.length, approvalsBefore + 1);
     assert.equal(fs.existsSync(source), false);
     assert.equal(
       await fs.promises.readFile(path.join(dest, 'data.txt'), 'utf8'),

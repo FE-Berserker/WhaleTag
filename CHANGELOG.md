@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **MCP 目录移动免审批**:`whale_move_files` 的源条目全部为实际目录时不再弹审批;混合批次、普通文件和链接仍需批准。只读模式、位置范围、禁止覆盖和禁止移入自身等保护保持不变。
+  **Approval-free MCP directory moves**: `whale_move_files` no longer prompts when every source is a real directory; mixed batches, regular files and links still require approval. Read-only mode, location confinement, overwrite prevention and own-subtree guards remain unchanged.
+
 ### Fixed
 
 - **GitHub Windows runner 上 4 个测试一直失败(`os.tmpdir()` 是 8.3 短名)**:位置路径用短名拼写时(`C:\Users\RUNNER~1\…`)`fs.watch` 报回的文件名是规范长路径按给定路径长度截出的尾巴——广播里是不存在的路径,正文索引永远等不到增量重建。现在监听句柄按规范路径打开(`fs.realpathSync.native`),其余仍用配置里的拼写。受保护的应用数据目录按两种拼写登记(native realpath 与 JS realpath),局域网只读服务在短名拼写下也认得出它并返回 404。
