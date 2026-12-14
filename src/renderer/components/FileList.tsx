@@ -62,7 +62,7 @@ import FileListHeader, {
   LIST_COLUMN_BOUNDS,
   RowColumnLabels,
 } from '-/components/FileListHeader';
-import { TagChipContextMenu } from '-/components/EntryContextMenu';
+import { TagChipContextMenu } from '-/components/entry-menu/TagChipContextMenu';
 import { isImageFile } from '../../shared/whale-meta';
 import { MAX_RECURSIVE_ENTRIES } from '../../shared/recursive-limits';
 import { mediaPlaylist } from '../domain/gallery';

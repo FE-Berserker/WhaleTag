@@ -202,7 +202,7 @@ try {
 
 **重渲染优化(Track C)**:
 
-- **Context 拆分(L11)**:`DirectoryContentContext` 拆成 meta(数据,重新扫描才变)+ UI(loading/sort/视角,动作才变)两个 context,单片消费者互不连带重渲染。详见 [docs/08 §1](./08-data-depth.md)。
+- **Context 拆分(L11)**:`DirectoryContentContext` 拆成 meta(entries / sidecar 投影内容变化才变，包括重扫与成功写盘后的本地 patch)+ UI(loading/sort/视角，动作才变)两个 context，单片消费者互不连带重渲染；单纯排序不会重建标签、描述和地理 Map。详见 [docs/08 §1](./08-data-depth.md)。
 - **FileListHeader memo(M6)**:[FileListHeader](../src/renderer/components/FileListHeader.tsx) `React.memo` + 稳定 `useCallback`(列宽 / 可见性 / 密度 handler)+ `setSort` 直传;选行 / 滚动时表头跳过重渲染(曾每次 FileList 重渲染都连带)。
 - **useNow 共享与按需订阅(M10)**:[useNow](../src/renderer/hooks/useNow.ts) 用 `useSyncExternalStore` + 模块级 store 共享一个 `setInterval`;FileList 唯一直挂且经 `FROZEN_NOW` 门控,TagMeta 仅在存在日期族标签时条件订阅,PropertiesTray 只在 addTag 动作时取当前时间。
 - **TagMeta 批量上色(M9)**:新 tag 的色攒成一个 `setTagColors` 一次 dispatch(1 次 persist 写,曾 N 次)。详见 [docs/03 §5](./03-tagging.md)。

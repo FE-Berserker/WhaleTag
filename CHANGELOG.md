@@ -11,6 +11,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **少量变更不再触发整批重复工作**:定向索引只按本次触及路径读取 SQLite prior 记录，同目录文件共享一次 sidecar 读取；外部导入整批只清一次递归缓存；列表排序不再重建标签 / 描述 / 地理 Map；标签写盘成功后只局部 patch 成功路径，并保护在途旧读取不覆盖新值。
+  **Less duplicated work for small changes**: targeted indexing reads SQLite prior rows only for touched paths and shares one sidecar read per directory; an external-import batch invalidates the recursive cache once; sorting no longer rebuilds tag, description and geo Maps; successful tag writes patch only the saved paths locally, while in-flight stale reads cannot overwrite the new values.
 - **MCP 目录移动免审批**:`whale_move_files` 的源条目全部为实际目录时不再弹审批;混合批次、普通文件和链接仍需批准。只读模式、位置范围、禁止覆盖和禁止移入自身等保护保持不变。
   **Approval-free MCP directory moves**: `whale_move_files` no longer prompts when every source is a real directory; mixed batches, regular files and links still require approval. Read-only mode, location confinement, overwrite prevention and own-subtree guards remain unchanged.
 

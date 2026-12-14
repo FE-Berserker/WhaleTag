@@ -168,6 +168,30 @@ describe('buildTouchReport (the watcher’s targeted walk)', () => {
       await rm(outside);
     }
   });
+  it('reads one sidecar batch per directory for a multi-file touch', async () => {
+    const root = await makeRoot();
+    const originalWarn = console.warn;
+    const warnings: string[] = [];
+    console.warn = (message?: unknown) => {
+      warnings.push(String(message));
+    };
+    try {
+      await fsp.writeFile(path.join(root, 'second.txt'), 'second');
+      await fsp.writeFile(path.join(root, META_DIR, 'wsd.json'), '{malformed');
+
+      const report = await buildTouchReport(root, ['notes.txt', 'second.txt']);
+      assert.deepEqual(report.entries.map((entry) => entry.path), ['notes.txt', 'second.txt']);
+      assert.ok(report.entries.every((entry) => entry.tagsUnreadable));
+      assert.equal(
+        warnings.filter((message) => message.startsWith('[indexer] Sidecar read failed')).length,
+        1,
+        'two touched files in one directory share one read and one degradation warning'
+      );
+    } finally {
+      console.warn = originalWarn;
+      await rm(root);
+    }
+  });
 });
 
 describe('buildIndex sidecar degradation', () => {

@@ -25,6 +25,10 @@ let depthCalls: unknown[][] = [];
 let bulkCalls: unknown[][] = [];
 /** When set, the depth-one sidecar read rejects with this error. */
 let sidecarsFailure: Error | null = null;
+/** Optional per-test override for the depth-one sidecar response. */
+let readSidecarsDetailedImpl:
+  | ((dirPath: string, names: string[]) => Promise<SidecarReadResult>)
+  | null = null;
 /** Watcher subscriptions the provider holds right now. */
 let dirChangedListeners: Array<(ev: { rootPath: string; paths: string[] }) => void> = [];
 /** Overridable so a test can hold one directory's listing pending. */
@@ -78,9 +82,12 @@ before(() => {
   injectMock('-/services/ipc-api', {
     ipcApi: {
       listDirectory: (dirPath: string) => listDirectoryImpl(dirPath),
-      readSidecarsDetailed: async (...args: unknown[]) => {
-        depthCalls.push(args);
+      readSidecarsDetailed: async (dirPath: string, names: string[]) => {
+        depthCalls.push([dirPath, names]);
         if (sidecarsFailure) throw sidecarsFailure;
+        if (readSidecarsDetailedImpl) {
+          return readSidecarsDetailedImpl(dirPath, names);
+        }
         return { sidecars: depthSidecars, issues };
       },
       listDirectoryRecursive: async () => entries,
@@ -139,6 +146,7 @@ afterEach(() => {
   depthCalls = [];
   bulkCalls = [];
   sidecarsFailure = null;
+  readSidecarsDetailedImpl = null;
   listDirectoryImpl = async () => entries;
   metaWrites = [];
   metaWriteFailure = null;
@@ -181,6 +189,152 @@ describe('DirectoryContentContextProvider sidecar issues', () => {
     await waitFor(() => assert.deepEqual(observed?.sidecarIssues, []));
     assert.deepEqual(observed?.tagsByName.get(entries[0].path), ['healthy']);
     assert.equal(depthCalls.length, 2);
+  });
+
+  it('keeps content projections stable when only sort order changes', async () => {
+    entries = [entry(currentDir, 'b.txt'), entry(currentDir, 'a.txt')];
+    depthSidecars = {
+      'a.txt': { tags: ['alpha'], description: 'A' },
+      'b.txt': { tags: ['geo:31.2,121.5'], description: 'B' },
+    };
+    renderProvider();
+    await waitFor(() => assert.equal(observed?.entries.length, 2));
+    const before = observed;
+    assert.ok(before);
+
+    act(() => before.setSort({ key: 'name', dir: 'desc' }));
+
+    await waitFor(() => assert.equal(observed?.sort.dir, 'desc'));
+    assert.deepEqual(observed?.entries.map((item) => item.name), ['b.txt', 'a.txt']);
+    assert.notEqual(observed?.entries, before.entries);
+    assert.equal(observed?.tagsByName, before.tagsByName);
+    assert.equal(observed?.descByName, before.descByName);
+    assert.equal(observed?.geoByName, before.geoByName);
+  });
+
+  it('patches recursive sidecars in place without any new directory or sidecar IPC', async () => {
+    depth = 2;
+    const a = entry(currentDir, 'a.txt');
+    const b = entry(currentDir, 'b.txt');
+    entries = [a, b];
+    bulkSidecars = {
+      [a.path]: { tags: ['old-a'] },
+      [b.path]: { tags: ['old-b'], description: 'keep' },
+    };
+    renderProvider();
+    await waitFor(() => assert.deepEqual(observed?.tagsByName.get(a.path), ['old-a']));
+    const entriesBefore = observed!.entries;
+    const bulkReadsBefore = bulkCalls.length;
+
+    act(() => {
+      observed!.applySidecarUpdates([
+        {
+          path: a.path,
+          meta: {
+            tags: ['new-a', 'geo:30.1,120.2'],
+            description: 'local',
+          },
+        },
+      ]);
+    });
+
+    assert.deepEqual(observed!.tagsByName.get(a.path), ['new-a', 'geo:30.1,120.2']);
+    assert.deepEqual(observed!.tagsByName.get(b.path), ['old-b']);
+    assert.equal(observed!.descByName.get(a.path), 'local');
+    assert.deepEqual(observed!.geoByName.get(a.path), { lat: 30.1, lng: 120.2 });
+    assert.equal(observed!.descByName.get(b.path), 'keep');
+    assert.strictEqual(observed!.entries, entriesBefore, 'entry objects and order stay stable');
+    assert.equal(bulkCalls.length, bulkReadsBefore, 'no bulk sidecar re-read');
+    assert.equal(depthCalls.length, 0, 'no depth-one fallback read');
+  });
+
+  it('keeps a completed local patch when an in-flight refresh returns an older snapshot', async () => {
+    const a = entry(currentDir, 'a.txt');
+    entries = [a];
+    depthSidecars = { 'a.txt': { tags: ['old'] } };
+    renderProvider();
+    await waitFor(() => assert.deepEqual(observed?.tagsByName.get(a.path), ['old']));
+
+    let releaseSidecars!: (value: SidecarReadResult) => void;
+    readSidecarsDetailedImpl = () =>
+      new Promise<SidecarReadResult>((resolve) => {
+        releaseSidecars = resolve;
+      });
+    let refreshPromise!: Promise<void>;
+    act(() => {
+      refreshPromise = observed!.refresh();
+    });
+    await waitFor(() => assert.equal(depthCalls.length, 2));
+
+    act(() => {
+      observed!.applySidecarUpdates([
+        { path: a.path, meta: { tags: ['new'], description: 'saved' } },
+      ]);
+    });
+    releaseSidecars({ sidecars: { 'a.txt': { tags: ['old'] } }, issues: [] });
+    await act(() => refreshPromise);
+
+    assert.deepEqual(observed!.tagsByName.get(a.path), ['new']);
+    assert.equal(observed!.descByName.get(a.path), 'saved');
+  });
+
+  it('keeps a local patch when overlapping refreshes finish out of order', async () => {
+    const a = entry(currentDir, 'a.txt');
+    entries = [a];
+    depthSidecars = { 'a.txt': { tags: ['old'] } };
+    renderProvider();
+    await waitFor(() => assert.deepEqual(observed?.tagsByName.get(a.path), ['old']));
+
+    const pendingReads: ((value: SidecarReadResult) => void)[] = [];
+    readSidecarsDetailedImpl = () =>
+      new Promise<SidecarReadResult>((resolve) => {
+        pendingReads.push(resolve);
+      });
+    let firstRefresh!: Promise<void>;
+    let secondRefresh!: Promise<void>;
+    act(() => {
+      firstRefresh = observed!.refresh();
+    });
+    await waitFor(() => assert.equal(pendingReads.length, 1));
+    act(() => {
+      secondRefresh = observed!.refresh();
+    });
+    await waitFor(() => assert.equal(pendingReads.length, 2));
+    act(() => {
+      observed!.applySidecarUpdates([
+        { path: a.path, meta: { tags: ['new'], description: 'saved' } },
+      ]);
+    });
+
+    await act(async () => {
+      pendingReads[1]({ sidecars: { 'a.txt': { tags: ['old-second'] } }, issues: [] });
+      await secondRefresh;
+    });
+    await act(async () => {
+      pendingReads[0]({ sidecars: { 'a.txt': { tags: ['old-first'] } }, issues: [] });
+      await firstRefresh;
+    });
+
+    assert.deepEqual(observed!.tagsByName.get(a.path), ['new']);
+    assert.equal(observed!.descByName.get(a.path), 'saved');
+  });
+
+  it('lets a refresh started after the save observe newer external metadata', async () => {
+    const a = entry(currentDir, 'a.txt');
+    entries = [a];
+    depthSidecars = { 'a.txt': { tags: ['old'] } };
+    renderProvider();
+    await waitFor(() => assert.deepEqual(observed?.tagsByName.get(a.path), ['old']));
+
+    act(() => {
+      observed!.applySidecarUpdates([
+        { path: a.path, meta: { tags: ['saved-local'] } },
+      ]);
+    });
+    depthSidecars = { 'a.txt': { tags: ['external-newer'] } };
+    await act(() => observed!.refresh());
+
+    assert.deepEqual(observed!.tagsByName.get(a.path), ['external-newer']);
   });
 
   it('clears a previous directory issue during navigation', async () => {

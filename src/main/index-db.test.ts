@@ -3,10 +3,13 @@ import assert from 'node:assert/strict';
 import path from 'path';
 import os from 'os';
 import { promises as fsp } from 'fs';
+import Database from 'better-sqlite3';
+import { META_DIR } from '../shared/whale-meta';
 import {
   ingestFiles,
   ingestTouchedPaths,
   filesPrior,
+  filesPriorForPaths,
   queryFiles,
   advancedQuery,
   advancedQueryReadOnly,
@@ -76,6 +79,45 @@ describe('index-db (SQLite + FTS5 trigram)', () => {
       const hits = queryFiles(root, 'report');
       assert.equal(hits.length, 1);
       assert.equal(hits[0].name, 'report-final.pdf');
+    } finally {
+      closeDb(root);
+      await fsp.rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('indexes (is_dir DESC, name) so the ordered searches never re-sort', async () => {
+    const root = await tmpRoot();
+    try {
+      await setup(root);
+      await ingestFiles(root, [
+        entry({ path: 'dir', name: 'dir', isDir: true }),
+        entry({ path: 'a.txt', name: 'a.txt', ext: 'txt' }),
+      ]);
+      const db = new Database(path.join(root, META_DIR, 'index.db'), {
+        readonly: true,
+        fileMustExist: true,
+      });
+      try {
+        const indexes = db
+          .prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'files'")
+          .all() as { name: string }[];
+        assert.ok(
+          indexes.some((row) => row.name === 'files_dir_name'),
+          'the ordering index must exist, or every search re-sorts the whole table'
+        );
+        const plan = db
+          .prepare('EXPLAIN QUERY PLAN SELECT * FROM files ORDER BY is_dir DESC, name LIMIT 300')
+          .all() as { detail: string }[];
+        const details = plan.map((row) => row.detail).join(' | ');
+        assert.ok(plan.length > 0, 'EXPLAIN QUERY PLAN must return a plan');
+        assert.ok(
+          details.includes('files_dir_name'),
+          `the ordered search must walk files_dir_name: ${details}`
+        );
+        assert.ok(!details.includes('TEMP B-TREE'), `the ordered search must not sort: ${details}`);
+      } finally {
+        db.close();
+      }
     } finally {
       closeDb(root);
       await fsp.rm(root, { recursive: true, force: true });
@@ -369,6 +411,32 @@ describe('index-db (SQLite + FTS5 trigram)', () => {
         'an unreadable sibling directory no longer freezes the delete pass'
       );
       assert.equal(indexStatus(root).count, 2, 'cached count matches the table');
+    } finally {
+      closeDb(root);
+      await fsp.rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('filesPriorForPaths reads only touched rows and chunks large bursts', async () => {
+    const root = await tmpRoot();
+    try {
+      await setup(root);
+      const entries = Array.from({ length: 920 }, (_, i) =>
+        entry({
+          path: `docs/${String(i).padStart(4, '0')}.txt`,
+          mtime: i,
+          size: i + 1,
+          tags: [`tag-${i}`],
+        })
+      );
+      await ingestFiles(root, entries);
+      const touched = entries.slice(0, 901).map((e) => e.path);
+      const prior = filesPriorForPaths(root, [touched[0], ...touched, 'missing.txt']);
+
+      assert.equal(prior.size, 901, 'duplicates and missing paths add no rows');
+      assert.equal(prior.get(touched[0]), '0|1|tag-0');
+      assert.equal(prior.get(touched[900]), '900|901|tag-900');
+      assert.equal(prior.has(entries[901].path), false, 'untouched rows are not materialised');
     } finally {
       closeDb(root);
       await fsp.rm(root, { recursive: true, force: true });

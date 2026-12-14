@@ -22,6 +22,7 @@ import { isGeoTag } from '../domain/geo-tag';
 import { RootState } from '-/reducers';
 import { setTagColors } from '-/reducers/settings';
 import { pickTagColor } from '../domain/tag-colors';
+import type { TagMetaSaveManyError } from '../domain/list-commands';
 import { useCurrentLocationContext } from './CurrentLocationContextProvider';
 import { useDirectoryContentContext } from './DirectoryContentContextProvider';
 import { getNowSnapshot, subscribeNow } from './useNow';
@@ -31,28 +32,29 @@ export interface TagCount {
   count: number;
 }
 
-export interface TagMetaSaveManyError extends Error {
-  updatedCount: number;
-  errors: string[];
-}
+export type { TagMetaSaveManyError } from '../domain/list-commands';
 
 /**
- * Attempt every sidecar write, always reconcile the directory once, and retain
- * partial outcomes on the rejected Error without changing saveMany's contract.
+ * Attempt every sidecar write, patch only successful entries in one batch, and
+ * retain partial outcomes on the rejected Error without changing saveMany's
+ * contract. No directory rescan is needed: `.whale` watcher events are already
+ * suppressed in the main process, and explicit refresh remains available.
  */
 export async function saveManyTagSidecars(
   updates: readonly { entry: DirEntry; meta: SidecarMeta }[],
   writeSidecar: (path: string, meta: SidecarMeta) => Promise<void>,
-  refreshDirectory: () => Promise<void>
+  applyUpdates: (
+    updates: readonly { entry: DirEntry; meta: SidecarMeta }[]
+  ) => void | Promise<void>
 ): Promise<void> {
   const results = await Promise.allSettled(
     updates.map((update) => writeSidecar(update.entry.path, update.meta))
   );
-  let updatedCount = 0;
+  const successful: { entry: DirEntry; meta: SidecarMeta }[] = [];
   const errors: string[] = [];
   results.forEach((result, index) => {
     if (result.status === 'fulfilled') {
-      updatedCount += 1;
+      successful.push(updates[index]);
       return;
     }
     const reason = result.reason;
@@ -61,11 +63,11 @@ export async function saveManyTagSidecars(
     );
   });
   try {
-    await refreshDirectory();
+    if (successful.length > 0) await applyUpdates(successful);
   } catch (error) {
     if (errors.length === 0) throw error;
-    // Preserve write and refresh failures; Error.message is display-bounded,
-    // while the complete errors array remains available to structured callers.
+    // Preserve write and reconciliation failures; Error.message is
+    // display-bounded, while errors retains every structured detail.
     errors.push(error instanceof Error ? error.message : String(error));
   }
   if (errors.length > 0) {
@@ -74,7 +76,7 @@ export async function saveManyTagSidecars(
       : errors.join('; ');
     const failure = new Error(message) as TagMetaSaveManyError;
     failure.name = 'TagMetaSaveManyError';
-    failure.updatedCount = updatedCount;
+    failure.updatedCount = successful.length;
     failure.errors = errors;
     throw failure;
   }
@@ -85,7 +87,7 @@ export interface TagMetaContextValue {
   allTags: TagCount[];
   activeTag: string | null;
   setActiveTag: (tag: string | null) => void;
-  /** Writes a file's sidecar and refreshes the directory cache. */
+  /** Writes a file's sidecar and patches its path-keyed metadata in place. */
   save: (entry: DirEntry, meta: SidecarMeta) => Promise<void>;
   /**
    * Writes each entry's OWN sidecar in one batch. Each file may carry different
@@ -118,7 +120,7 @@ export function TagMetaContextProvider({ children }: { children: ReactNode }) {
   // H.24 R1/R2: tagsByName/descByName/geoByName are now owned by
   // DirectoryContentContext (path-keyed, single source of truth). This
   // provider only owns the meta layer: active filter tag + sidecar writes.
-  const { tagsByName } = useDirectoryContentContext();
+  const { tagsByName, applySidecarUpdates } = useDirectoryContentContext();
   const { currentDirectoryPath } = useCurrentLocationContext();
   // Date-shaped tags are the only metadata that changes with time. Keep the
   // shared minute ticker off entirely for ordinary/period-only directories.
@@ -228,17 +230,16 @@ export function TagMetaContextProvider({ children }: { children: ReactNode }) {
     if (Object.keys(additions).length > 0) dispatch(setTagColors(additions));
   }, [allTags, tagColors, dispatch]);
 
-  // save/saveMany write to disk and then trigger a DirectoryContentContext
-  // refresh so the path-keyed tagsByName/descByName/geoByName projections
-  // pick up the new sidecar state.
-  const { refresh: refreshDirectory } = useDirectoryContentContext();
+  // Disk writes patch only their successful paths. Navigation and the existing
+  // refresh action still re-read everything; `.whale` self-echo is filtered by
+  // the main watcher, so no second refresh is needed after a tag save.
 
   const save = useCallback(
     async (entry: DirEntry, meta: SidecarMeta) => {
       await ipcApi.writeSidecar(entry.path, meta);
-      await refreshDirectory();
+      applySidecarUpdates([{ path: entry.path, meta }]);
     },
-    [refreshDirectory]
+    [applySidecarUpdates]
   );
 
   const saveMany = useCallback(
@@ -246,10 +247,14 @@ export function TagMetaContextProvider({ children }: { children: ReactNode }) {
       await saveManyTagSidecars(
         updates,
         (path, meta) => ipcApi.writeSidecar(path, meta),
-        refreshDirectory
+        (successful) => {
+          applySidecarUpdates(
+            successful.map(({ entry, meta }) => ({ path: entry.path, meta }))
+          );
+        }
       );
     },
-    [refreshDirectory]
+    [applySidecarUpdates]
   );
 
   const value = useMemo(

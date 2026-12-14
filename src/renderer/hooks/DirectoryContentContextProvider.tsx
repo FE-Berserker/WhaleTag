@@ -69,6 +69,10 @@ export interface DirectoryUIValue {
   sort: SortState;
   setSort: (sort: SortState) => void;
   refresh: () => Promise<void>;
+  /** Merge successful sidecar writes without re-listing the current tree. */
+  applySidecarUpdates: (
+    updates: readonly { path: string; meta: SidecarMeta }[]
+  ) => void;
   /** Effective view for the current folder (its wsm.json override ?? global default). */
   viewMode: ViewMode;
   /** Effective grid cell edge (px) for the current folder (override ?? global default). */
@@ -232,6 +236,27 @@ export function DirectoryContentContextProvider({
   // Monotonic token: a slow load for a previous directory (or an older
   // refresh / depth change) must not overwrite the state the newest load owns.
   const loadSeqRef = useRef(0);
+  // Each patch remembers the newest load that had already started when the
+  // write completed. Only those loads may need the patch overlaid; a later
+  // load must be free to observe newer on-disk / external changes.
+  const pendingSidecarPatchesRef = useRef(
+    new Map<string, { meta: SidecarMeta; loadSeq: number }>()
+  );
+  const applySidecarUpdates = useCallback(
+    (updates: readonly { path: string; meta: SidecarMeta }[]) => {
+      if (updates.length === 0) return;
+      const loadSeq = loadSeqRef.current;
+      for (const { path, meta } of updates) {
+        pendingSidecarPatchesRef.current.set(path, { meta, loadSeq });
+      }
+      setSidecarsByPath((previous) => {
+        const next = new Map(previous);
+        for (const { path, meta } of updates) next.set(path, meta);
+        return next;
+      });
+    },
+    []
+  );
 
   const load = useCallback(
     async (dirPath: string) => {
@@ -312,6 +337,12 @@ export function DirectoryContentContextProvider({
             const meta = sidecarMap[e.name];
             if (meta) byPath.set(e.path, meta);
           }
+          for (const e of visible) {
+            const patch = pendingSidecarPatchesRef.current.get(e.path);
+            if (patch !== undefined && seq <= patch.loadSeq) {
+              byPath.set(e.path, patch.meta);
+            }
+          }
           setSidecarsByPath(byPath);
         } else {
           // Recursive scan. The IPC returns files AND directories in
@@ -363,6 +394,12 @@ export function DirectoryContentContextProvider({
             if (!isCurrent()) return;
             setSidecarIssues([]);
           }
+          for (const e of visibleScan) {
+            const patch = pendingSidecarPatchesRef.current.get(e.path);
+            if (patch !== undefined && seq <= patch.loadSeq) {
+              byPath.set(e.path, patch.meta);
+            }
+          }
           setSidecarsByPath(byPath);
         }
       } catch (e) {
@@ -373,8 +410,13 @@ export function DirectoryContentContextProvider({
         setSidecarsByPath(new Map());
         setRecursiveTruncated(false);
       } finally {
-        // A stale load must not clear the spinner the newest load owns.
-        if (isCurrent()) setLoading(false);
+        // A stale load must not clear state owned by the newest load. Once the
+        // newest load settles (success or failure), no older read can commit,
+        // so all outstanding patches have reached their terminal consumer.
+        if (isCurrent()) {
+          pendingSidecarPatchesRef.current.clear();
+          setLoading(false);
+        }
       }
     },
     [debouncedDepth, showHiddenFiles]
@@ -499,10 +541,13 @@ export function DirectoryContentContextProvider({
   // H.24 R3: the list shows BOTH files and directories at any depth. `dirs`
   // is also exposed separately so FolderViz can rebuild its tree from the
   // recursive scan; the other 8 views just render `entries` like before.
+  const unorderedEntries = useMemo(
+    () => [...rawFiles, ...rawDirs],
+    [rawFiles, rawDirs]
+  );
   const entries = useMemo(
-    () =>
-      [...rawFiles, ...rawDirs].sort((a, b) => compareEntries(a, b, sort)),
-    [rawFiles, rawDirs, sort]
+    () => [...unorderedEntries].sort((a, b) => compareEntries(a, b, sort)),
+    [unorderedEntries, sort]
   );
 
   const dirs = useMemo(
@@ -513,14 +558,14 @@ export function DirectoryContentContextProvider({
   // H.24 R1/R2: build path-keyed tag/desc/geo projections from sidecarsByPath.
   // Filename-embedded tags are merged in too (same logic as the old
   // TagMetaContext, but keyed by path).
-  // Build all three path-keyed projections in a SINGLE pass over `entries`
-  // (was three separate loops / three Maps over the same data). Same inputs,
-  // one iteration.
+  // Build all three path-keyed projections in a SINGLE pass over the unsorted
+  // entries. Sorting changes display order only, so it must not rebuild these
+  // content-identical Maps.
   const { tagsByName, descByName, geoByName } = useMemo(() => {
     const tags = new Map<string, string[]>();
     const desc = new Map<string, string>();
     const geo = new Map<string, { lat: number; lng: number } | null>();
-    for (const e of entries) {
+    for (const e of unorderedEntries) {
       const sc = sidecarsByPath.get(e.path);
       const sideTags = sc?.tags;
       const merged = [
@@ -531,12 +576,11 @@ export function DirectoryContentContextProvider({
       geo.set(e.path, sideTags ? geoPointFromTags(sideTags) : null);
     }
     return { tagsByName: tags, descByName: desc, geoByName: geo };
-  }, [entries, sidecarsByPath]);
+  }, [unorderedEntries, sidecarsByPath]);
 
-  // Two memoized context values (L11): meta (data) changes on rescan; ui
-  // (control) changes on loading / sort / viewMode. Single-slice consumers
-  // subscribe to only one, so a rescan no longer re-renders the tree/toolbar
-  // (ui-only) and a sort flip no longer re-renders the tag/entry readers.
+  // Two memoized context values (L11): meta carries ordered entries and the
+  // stable content projections; ui carries loading / sort / viewMode controls.
+  // Sorting updates the ordered arrays without rebuilding the three Maps.
   const metaValue = useMemo<DirectoryContentMetaValue>(
     () => ({
       entries,
@@ -564,6 +608,7 @@ export function DirectoryContentContextProvider({
       sort,
       setSort,
       refresh,
+      applySidecarUpdates,
       viewMode,
       entrySize,
       setViewMode,
@@ -575,6 +620,7 @@ export function DirectoryContentContextProvider({
       sort,
       setSort,
       refresh,
+      applySidecarUpdates,
       viewMode,
       entrySize,
       setViewMode,

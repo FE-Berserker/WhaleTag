@@ -34,6 +34,8 @@
 | 打开 | 优先内置扩展(dispatch 选 `selectExtension`);无匹配走 `shell.openPath`;程序 / 脚本 / 安装包 / 快捷方式(exe、bat、cmd、msi、ps1、js、lnk、url…,按扩展名 + Windows `PATHEXT` + 尾随点空格 / ADS 伪装判定,见 [executable-launch.ts](../src/main/executable-launch.ts))先弹原生确认框,取消则不打开 |
 | 从外部拖入 | `importExternalFiles(files, destDir)`:preload 用 `webUtils.getPathForFile` 取真实拖入项的路径,页面不能传字符串源路径;目标目录过 `assertWithinAllowedRoot`,同名不覆盖(`force: false`) |
 
+**批量导入的缓存失效**：`importExternal` 对每个文件并行复制 sidecar / 缩略图，整批结束后只要至少一个文件复制成功，就用首个导入文件路径执行一次 `invalidateRecursiveScan(importedPaths[0])`；该路径的目标父目录与其他成功项相同，因此一次调用会清理目标目录自身及其祖先缓存，不再每个文件各清一遍。全部失败时不新增失效；失效自身失败只记录警告并上抛原有逐文件结果，不会把已复制成功的数据改算成失败。
+
 > **Toast 严重度(2026-07-22)**:FileList 的 notice 是结构化 `{ text, severity, openTrash? }`,严重度由产生处显式携带(`showNotice(msg, severity?)`,默认 error)——**不再**从本地化文本前缀匹配推断(旧实现在 ja/ko 下前缀为空串恒真 → 错误全显示绿色成功;en/zh 下 moved/packaged 成功反显示红色)。成功:movedToTrash / deletedPermanently(warning) / tagsApplied / movedItems / packaged / importedItems / folderThumbnail·Background Set·Cleared。
 
 **写路径必须经过 `assertWithinAllowedRoot`**(见 §6),保证只能修改已注册位置。

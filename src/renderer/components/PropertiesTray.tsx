@@ -30,22 +30,14 @@ import ThumbIcon from '-/components/ThumbIcon';
 import InlineTagInput from '-/components/InlineTagInput';
 import TagMetaDialog from '-/components/TagMetaDialog';
 import { usePeriodTagDialog } from '-/components/PeriodTagDialog';
-import { SmartTagChip, StageChip, PeriodChip } from '-/components/QuickTagChips';
+import { QuickAddRows } from './properties-tray/QuickAddRows';
 import { formatSize, formatDate } from '-/services/format';
 import { useDirectoryContent } from '-/hooks/DirectoryContentContextProvider';
 import { stripTagsFromName } from '-/services/tags';
-import { outlinedTagChipSx, tagDisplayLabel } from '-/services/tag-display';
+import { outlinedTagChipSx } from '-/services/tag-display';
 import { useTagDisplayLabels } from '-/hooks/useTagDisplayLabels';
 import { isImeComposing } from './ime-guard';
 import {
-  SMART_TAGS,
-  RATING_TAGS,
-  RATING_COLOR,
-  QUADRANT_TAGS,
-  quadrantColor,
-  resolveSmartTag,
-  smartTagGlyph,
-  smartTagI18nKey,
   withSingleRating,
   withSingleQuadrant,
   withSingleFromValues,
@@ -658,106 +650,14 @@ export default function PropertiesTray({
               </Box>
             </Box>
 
-            {/* Smart tag quick-add: stamps today/now/yesterday/... on the file.
-                Period chip lives in the SAME row as smart tags (it's a
-                date-family template too) — same layout as TagGroups.tsx,
-                visually distinguished only by its DateRange icon + violet
-                accent. Click opens PeriodTagDialog. */}
-            {!readOnly && (
-              <QuickRow label={t('smartTags')}>
-                {SMART_TAGS.map((def) => (
-                  <SmartTagChip
-                    key={def.functionality}
-                    def={def}
-                    label={t(smartTagI18nKey(def.functionality))}
-                    onClick={() => {
-                      const resolved = resolveSmartTag(
-                        def.functionality,
-                        new Date()
-                      );
-                      if (resolved) void tagActions.addSmartTag(resolved);
-                    }}
-                  />
-                ))}
-                <PeriodChip
-                  label={t('tagPeriod')}
-                  hint={t('periodHint')}
-                  onClick={() =>
-                    openPeriodDialog({
-                      onConfirm: (period) => {
-                        void tagActions.setPeriod(period);
-                      },
-                    })
-                  }
-                />
-              </QuickRow>
-            )}
-
-            {/* Ratings: 1..5 stars. Mutually exclusive — replaces existing rating. */}
-            {!readOnly && (
-              <QuickRow label={t('ratings')}>
-                {RATING_TAGS.map((def) => {
-                  const resolved = resolveSmartTag(
-                    def.functionality,
-                    new Date()
-                  );
-                  return (
-                    <SmartTagChip
-                      key={def.functionality}
-                      def={def}
-                      label={smartTagGlyph(def.functionality) ?? def.title}
-                      color={RATING_COLOR}
-                      onClick={() => {
-                        if (resolved) void tagActions.setRating(resolved);
-                      }}
-                    />
-                  );
-                })}
-              </QuickRow>
-            )}
-
-            {/* Workflow: dynamic stages from the user's settings. */}
-            {!readOnly && stages.length > 0 && (
-              <QuickRow label={t('workflow')}>
-                {stages.map((stage) => (
-                  <StageChip
-                    key={stage.id}
-                    value={stage.value}
-                    label={tagDisplayLabel(stage.value, t)}
-                    // `||` not `??`: a cleared tag stores an empty-string marker
-                    // which must fall back to the stage's own color.
-                    color={tagColors[stage.value] || stage.color}
-                    onClick={() =>
-                      void tagActions.setWorkflow(stage.value, stageValues)
-                    }
-                  />
-                ))}
-              </QuickRow>
-            )}
-
-            {/* Task quadrant (Eisenhower matrix). Mutually exclusive. */}
-            {!readOnly && (
-              <QuickRow label={t('quadrant')}>
-                {QUADRANT_TAGS.map((def) => {
-                  const resolved = resolveSmartTag(
-                    def.functionality,
-                    new Date()
-                  );
-                  return (
-                    <SmartTagChip
-                      key={def.functionality}
-                      def={def}
-                      label={t(smartTagI18nKey(def.functionality))}
-                      color={quadrantColor(def.functionality)}
-                      onClick={() => {
-                        if (resolved) void tagActions.setQuadrant(resolved);
-                      }}
-                    />
-                  );
-                })}
-              </QuickRow>
-            )}
-
+            <QuickAddRows
+              readOnly={readOnly}
+              stages={stages}
+              stageValues={stageValues}
+              tagColors={tagColors}
+              tagActions={tagActions}
+              openPeriodDialog={openPeriodDialog}
+            />
 
             {/* Per-tag metadata: each chip opens the shared TagMetaDialog
                 (color + description in one surface, same as TagLibrary's
@@ -861,97 +761,14 @@ export default function PropertiesTray({
               </Box>
             </Box>
 
-            {!readOnly && (
-              <QuickRow label={t('smartTags')}>
-                {SMART_TAGS.map((def) => (
-                  <SmartTagChip
-                    key={def.functionality}
-                    def={def}
-                    label={t(smartTagI18nKey(def.functionality))}
-                    onClick={() => {
-                      const resolved = resolveSmartTag(
-                        def.functionality,
-                        new Date()
-                      );
-                      if (resolved) void tagActions.addSmartTag(resolved);
-                    }}
-                  />
-                ))}
-                <PeriodChip
-                  label={t('tagPeriod')}
-                  hint={t('periodHint')}
-                  onClick={() =>
-                    openPeriodDialog({
-                      onConfirm: (period) => {
-                        void tagActions.setPeriod(period);
-                      },
-                    })
-                  }
-                />
-              </QuickRow>
-            )}
-
-            {!readOnly && (
-              <QuickRow label={t('ratings')}>
-                {RATING_TAGS.map((def) => {
-                  const resolved = resolveSmartTag(
-                    def.functionality,
-                    new Date()
-                  );
-                  return (
-                    <SmartTagChip
-                      key={def.functionality}
-                      def={def}
-                      label={smartTagGlyph(def.functionality) ?? def.title}
-                      color={RATING_COLOR}
-                      onClick={() => {
-                        if (resolved) void tagActions.setRating(resolved);
-                      }}
-                    />
-                  );
-                })}
-              </QuickRow>
-            )}
-
-            {!readOnly && stages.length > 0 && (
-              <QuickRow label={t('workflow')}>
-                {stages.map((stage) => (
-                  <StageChip
-                    key={stage.id}
-                    value={stage.value}
-                    label={tagDisplayLabel(stage.value, t)}
-                    // `||` not `??`: a cleared tag stores an empty-string marker
-                    // which must fall back to the stage's own color.
-                    color={tagColors[stage.value] || stage.color}
-                    onClick={() =>
-                      void tagActions.setWorkflow(stage.value, stageValues)
-                    }
-                  />
-                ))}
-              </QuickRow>
-            )}
-
-            {!readOnly && (
-              <QuickRow label={t('quadrant')}>
-                {QUADRANT_TAGS.map((def) => {
-                  const resolved = resolveSmartTag(
-                    def.functionality,
-                    new Date()
-                  );
-                  return (
-                    <SmartTagChip
-                      key={def.functionality}
-                      def={def}
-                      label={t(smartTagI18nKey(def.functionality))}
-                      color={quadrantColor(def.functionality)}
-                      onClick={() => {
-                        if (resolved) void tagActions.setQuadrant(resolved);
-                      }}
-                    />
-                  );
-                })}
-              </QuickRow>
-            )}
+            <QuickAddRows
+              readOnly={readOnly}
+              stages={stages}
+              stageValues={stageValues}
+              tagColors={tagColors}
+              tagActions={tagActions}
+              openPeriodDialog={openPeriodDialog}
+            />
 
 
             <Typography variant="caption" color="text.secondary">
@@ -970,29 +787,6 @@ export default function PropertiesTray({
         onClose={() => setEditingTag(null)}
       />
     </Box>
-  );
-}
-
-/** Compact label + chip-row used by the smart / rating / workflow / quadrant
- *  quick-add sections. Keeps the visual rhythm of "label : chips" without
- *  each section reimplementing the same Stack/sx. */
-function QuickRow({
-  label,
-  children,
-}: {
-  label: string;
-  children: React.ReactNode;
-}) {
-  return (
-    <Stack
-      direction="row"
-      sx={{ alignItems: 'center', gap: 0.5, flexWrap: 'wrap' }}
-    >
-      <Typography variant="caption" color="text.secondary">
-        {label}:
-      </Typography>
-      {children}
-    </Stack>
   );
 }
 

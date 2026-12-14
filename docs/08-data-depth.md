@@ -8,7 +8,7 @@
 
 [src/renderer/hooks/DirectoryContentContextProvider.tsx](../src/renderer/hooks/DirectoryContentContextProvider.tsx) 是**所有 9 个有效视角**消费的同一份数据。L11 起拆成**两个 context**,让只读数据的消费者不被 loading/sort/视角等 UI 字段变化连带重渲染(反之亦然):
 
-- **`DirectoryContentContext`(meta)** —— 只在**重新扫描**时变。hook:`useDirectoryContent()`。
+- **`DirectoryContentContext`(meta)** —— 只在 entries / sidecar 投影内容变化时变（重新扫描或成功写盘后的本地 patch），单纯排序不变。hook:`useDirectoryContent()`。
 - **`DirectoryUIContext`(ui)** —— 只在**加载/排序/视角/尺寸/用户动作**时变。hook:`useDirectoryUI()`。
 - 合并 hook `useDirectoryContentContext()`(读两片,给 FileList / TagMetaContext 等同时要数据和 UI 的用)。
 
@@ -28,6 +28,8 @@ interface DirectoryUIValue {
   sort: SortState;
   setSort: (sort: SortState) => void;
   refresh: () => Promise<void>;          // 触发重新扫描
+  applySidecarUpdates: (updates: readonly { path: string; meta: SidecarMeta }[]) => void;
+  // 仅在调用方确认写盘成功后本地补丁；不重扫目录，也不负责失败回滚
   viewMode: ViewMode;                    // per-folder 视角(wsm.json 覆盖 ?? 全局默认)
   entrySize: number;                     // per-folder 网格单元边长(px)
   setViewMode: (mode: ViewMode) => void;
@@ -37,7 +39,9 @@ interface DirectoryUIValue {
 type DirectoryContentContextValue = DirectoryContentMetaValue & DirectoryUIValue;
 ```
 
-三个 Map 由**单趟遍历** `entries` 产出(M8,曾三趟独立 useMemo)。
+三个 Map 由**单趟遍历未排序 entries**产出(M8,曾三趟独立 useMemo)。`entries` / `dirs` 的排序只改变显示数组；标签、描述、地理三张 Map 依赖未排序条目与 `sidecarsByPath`，因此翻转排序不会重建这些内容投影。
+
+**保存后的本地 patch**：`TagMetaContextProvider` 的 `save` / `saveMany` 仍先经过原有写盘与全部 settled 合同；单文件保存成功、或批量中的每个成功路径，才调用 `applySidecarUpdates` 局部更新 `sidecarsByPath`。条目的数组与对象引用保持不变，递归视图也不会为标签保存再跑 `listDirectoryRecursive` / sidecar 全量 IPC；失败路径不 patch，完整错误与 `updatedCount` 仍按原合同上抛。补丁记录保存完成时的 load 序号：此前已经在途的读取会用本地补丁覆盖旧快照，保存完成后才启动的读取则以磁盘为准，让其他程序的外部更新正常生效。最新 load 无论成功或失败，settle 后都会清理已终结的补丁；由单调 load 序号判定为过期的请求整份丢弃，不能覆盖新目录或新补丁。外部 watcher 事件之后仍按 §2 的合并规则做最终磁盘对账。
 
 **Map 全部以 `entry.path` 作 key**(取代 basename),同名跨目录文件互不污染。`FileList`、`PropertiesTray`、`EntryCard`、`GridCell`、`MapiqueView`、`TagCloudView`、`KnowledgeGraphView`、`kanban.ts` 的 `bucketEntries` 等所有消费方都用 `e.path` 查。
 

@@ -88,6 +88,18 @@ const SCHEMA = `
     ext TEXT NOT NULL,
     tags TEXT NOT NULL DEFAULT ''
   );
+  -- Both ordered searches (the 1-2 char LIKE branch and advancedQuery) end in
+  -- ORDER BY is_dir DESC, name LIMIT ?, which without an index is a full scan
+  -- plus a temp B-tree sort: 7.4 ms on 200k rows, 10.0 ms with an ext filter,
+  -- 8.1 ms with a name LIKE -- and advanced search runs on every keystroke.
+  -- The DESC is the whole point: SQLite only drops the sort when the index
+  -- direction matches every ORDER BY term, and an ascending (is_dir, name)
+  -- index made it 2.8x SLOWER (20.4 ms, "USE TEMP B-TREE FOR LAST TERM OF
+  -- ORDER BY") because the planner walked the index and still sorted. With
+  -- (is_dir DESC, name) the plan is a bare index scan: 0.125 / 0.133 / 1.818 ms.
+  -- Cost: ~42 ms once when an existing 200k-row index is first opened (SCHEMA
+  -- runs on every getDb), and ~2.1 us per ingested row (50k rows: 92 -> 198 ms).
+  CREATE INDEX IF NOT EXISTS files_dir_name ON files (is_dir DESC, name);
   CREATE VIRTUAL TABLE IF NOT EXISTS files_fts USING fts5(
     name, path, tags, content='files', tokenize='trigram'
   );
@@ -297,6 +309,31 @@ export function filesPrior(rootPath: string): Map<string, string> {
   ).all() as { path: string; mtime: number; size: number; tags: string }[];
   const m = new Map<string, string>();
   for (const r of rows) m.set(r.path, `${r.mtime}|${r.size}|${r.tags}`);
+  return m;
+}
+
+/** Read prior signatures only for paths in a targeted watcher burst. Batches
+ * stay below SQLite's common 999-variable limit and use the files.path primary
+ * key instead of materialising every row in the location. */
+export function filesPriorForPaths(
+  rootPath: string,
+  paths: readonly string[]
+): Map<string, string> {
+  const m = new Map<string, string>();
+  const uniquePaths = [...new Set(paths)];
+  if (uniquePaths.length === 0 || !existsSync(dbPath(rootPath))) return m;
+  const db = getDb(rootPath);
+  for (let offset = 0; offset < uniquePaths.length; offset += 900) {
+    const batch = uniquePaths.slice(offset, offset + 900);
+    const placeholders = batch.map(() => '?').join(',');
+    const sql = `SELECT path, mtime, size, tags FROM files WHERE path IN (${placeholders})`;
+    // Cache only the fixed full-width statement. Caching every variable-width
+    // tail would retain up to 900 SQL shapes per open DB; a one-off tail is
+    // cheaper to prepare and release, matching the old filesPrior behaviour.
+    const statement = batch.length === 900 ? prepareCached(db, sql) : db.prepare(sql);
+    const rows = statement.all(...batch) as { path: string; mtime: number; size: number; tags: string }[];
+    for (const r of rows) m.set(r.path, `${r.mtime}|${r.size}|${r.tags}`);
+  }
   return m;
 }
 
@@ -510,7 +547,10 @@ export async function ingestTouchedPaths(
 
   // Read AFTER the purge: the rows of a replaced subtree are gone, so every
   // entry under it is new; touched files keep their signature skip.
-  const prior = filesPrior(rootPath);
+  const prior = filesPriorForPaths(
+    rootPath,
+    report.entries.map((entry) => entry.path)
+  );
   const changed: IndexEntry[] = [];
   for (const e of report.entries) {
     const prevSig = prior.get(e.path);

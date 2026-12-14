@@ -59,6 +59,7 @@ const DIR_CONTENT_STUB = {
   sort: { key: 'name' as const, dir: 'asc' as const },
   setSort: () => {},
   refresh: async () => {},
+  applySidecarUpdates: () => {},
   viewMode: 'list' as const,
   entrySize: 160,
   setViewMode: () => {},

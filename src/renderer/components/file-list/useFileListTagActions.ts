@@ -10,7 +10,7 @@ import type { ListCommandsDeps } from '-/hooks/useListCommands';
 import {
   removeDateTagsFromEntries,
   setDateTagForEntries,
-} from '-/hooks/useListCommands';
+} from '../../domain/list-commands';
 import { getNowSnapshot } from '-/hooks/useNow';
 import { tagsAfterMove } from '../../domain/kanban';
 import { formatGeoTag, withoutGeoTags } from '../../domain/geo-tag';

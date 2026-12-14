@@ -2,63 +2,26 @@ import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useSelector } from 'react-redux';
 import {
-  Box,
-  Divider,
   ListItemIcon,
   ListItemText,
-  ListSubheader,
   Menu,
   MenuItem,
-  Typography,
 } from '@mui/material';
-import FolderOpenIcon from '@mui/icons-material/FolderOpen';
-import EditIcon from '@mui/icons-material/Edit';
-import DeleteOutlineIcon from '@mui/icons-material/DeleteOutlined';
-import OpenInNewIcon from '@mui/icons-material/OpenInNew';
-import LaunchIcon from '@mui/icons-material/Launch';
-import LabelOffOutlinedIcon from '@mui/icons-material/LabelOffOutlined';
-import ContentCopyIcon from '@mui/icons-material/ContentCopy';
-import DriveFileMoveIcon from '@mui/icons-material/DriveFileMove';
-import CreateNewFolderIcon from '@mui/icons-material/CreateNewFolder';
-import NoteAddIcon from '@mui/icons-material/NoteAdd';
-import GestureIcon from '@mui/icons-material/Gesture';
-import RefreshIcon from '@mui/icons-material/Refresh';
-import FolderZipOutlinedIcon from '@mui/icons-material/FolderZipOutlined';
-import ImageIcon from '@mui/icons-material/Image';
-import WallpaperIcon from '@mui/icons-material/Wallpaper';
-import AccountTreeIcon from '@mui/icons-material/AccountTree';
-import PhotoLibraryIcon from '@mui/icons-material/PhotoLibrary';
-import SwapHorizIcon from '@mui/icons-material/SwapHoriz';
 import TerminalIcon from '@mui/icons-material/Terminal';
-import ArrowRightIcon from '@mui/icons-material/ArrowRight';
 
 import type { DirEntry } from '../../shared/ipc-types';
 import type { ExtensionManifest, ExtensionRegistry } from '../../shared/extension-types';
 import type { TagGroup } from '../domain/tag-library';
 import type { UserCommand } from '../../shared/shell-types';
 import type { RootState } from '-/reducers';
-import { tagDisplayLabel } from '-/services/tag-display';
-import { isImageFile, isVideoFile } from '../../shared/whale-meta';
-import { isPeriodTag } from '../../shared/smart-tags';
-import { dateTagRangeKey } from '../domain/calendar';
-import { usePeriodTagDialog } from './PeriodTagDialog';
-import { useTagMetaContext } from '-/hooks/TagMetaContextProvider';
-import { useDirectoryContent } from '-/hooks/DirectoryContentContextProvider';
-import InlineTagInput from '-/components/InlineTagInput';
 import {
   noTransitionMenuSlotProps,
   noTransitionMenuSlots,
 } from './MenuNoTransition';
+import EntryMenuItems from './entry-menu/EntryMenuItems';
+import type { ContextMenuPosition } from './entry-menu/types';
 
-/**
- * Position payload for the right-click menu (parent gives us clientX/Y).
- */
-export interface ContextMenuPosition {
-  x: number;
-  y: number;
-  /** `null` ⇒ the user right-clicked the blank area below all rows. */
-  entry: DirEntry | null;
-}
+export type { ContextMenuPosition } from './entry-menu/types';
 
 /**
  * The full set of handlers + state the menu needs from FileList. Kept
@@ -181,6 +144,13 @@ export interface EntryContextMenuProps {
  *
  * H.23 P0-1: extracted from FileList.tsx. Read-only writes are uniformly
  * disabled via the single `readOnly` prop.
+ *
+ * P3 file split: the item list itself lives in
+ * `entry-menu/EntryMenuItems.tsx`; what stays here is the container —
+ * the derived state (tag colours / groups, current tags, applicable
+ * commands), the "Commands" flyout anchor + hover-intent timer, and the
+ * two `<Menu>` shells. `TagChipContextMenu` moved to
+ * `entry-menu/TagChipContextMenu.tsx`.
  */
 export default function EntryContextMenu(props: EntryContextMenuProps) {
   const { t } = useTranslation();
@@ -330,463 +300,56 @@ export default function EntryContextMenu(props: EntryContextMenuProps) {
       }}
       slots={noTransitionMenuSlots}
     >
-      {ctx?.entry === null ? (
-        // Blank-area menu
-        <>
-          <MenuItem
-            disabled={readOnly}
-            onClick={() => {
-              setCreateKind('folder');
-              onClose();
-            }}
-          >
-            <ListItemIcon>
-              <CreateNewFolderIcon fontSize="small" />
-            </ListItemIcon>
-            <ListItemText>{t('newFolder')}</ListItemText>
-          </MenuItem>
-          <MenuItem
-            disabled={readOnly}
-            onClick={() => {
-              setCreateKind('file');
-              onClose();
-            }}
-          >
-            <ListItemIcon>
-              <NoteAddIcon fontSize="small" />
-            </ListItemIcon>
-            <ListItemText>{t('newFile')}</ListItemText>
-          </MenuItem>
-          {newExcalidrawAvailable ? (
-            <MenuItem
-              disabled={readOnly}
-              onClick={() => {
-                void handleNewExcalidraw?.();
-              }}
-            >
-              <ListItemIcon>
-                <GestureIcon fontSize="small" />
-              </ListItemIcon>
-              <ListItemText>{t('newExcalidraw')}</ListItemText>
-            </MenuItem>
-          ) : null}
-          {newDrawioAvailable ? (
-            <MenuItem
-              disabled={readOnly}
-              onClick={() => {
-                void handleNewDrawio?.();
-              }}
-            >
-              <ListItemIcon>
-                <AccountTreeIcon fontSize="small" />
-              </ListItemIcon>
-              <ListItemText>{t('newDrawio')}</ListItemText>
-            </MenuItem>
-          ) : null}
-          <Divider />
-          <MenuItem
-            onClick={() => {
-              refreshTree?.();
-              void refresh();
-              onClose();
-            }}
-          >
-            <ListItemIcon>
-              <RefreshIcon fontSize="small" />
-            </ListItemIcon>
-            <ListItemText>{t('refresh')}</ListItemText>
-          </MenuItem>
-          <Divider />
-          <MenuItem
-            onClick={() => {
-              try {
-                void Promise.resolve(revealCurrentDir()).catch((e) =>
-                  showError(e instanceof Error ? e.message : String(e))
-                );
-              } catch (e) {
-                showError(e instanceof Error ? e.message : String(e));
-              }
-              onClose();
-            }}
-          >
-            <ListItemIcon>
-              <FolderOpenIcon fontSize="small" />
-            </ListItemIcon>
-            <ListItemText>{t('revealInExplorer')}</ListItemText>
-          </MenuItem>
-        </>
-      ) : ctx?.entry ? (
-        (() => {
-          const entry = ctx.entry;
-          // If the right-clicked row is part of a multi-selection, act on
-          // the whole selection (bulk); otherwise just this entry.
-          const bulk = isInBulkContext(entry);
-          if (bulk) {
-            return (
-              <>
-                <MenuItem
-                  disabled={readOnly}
-                  onClick={() => {
-                    void handleBulkMove();
-                    onClose();
-                  }}
-                >
-                  <ListItemIcon>
-                    <DriveFileMoveIcon fontSize="small" />
-                  </ListItemIcon>
-                  <ListItemText>{t('move')}</ListItemText>
-                </MenuItem>
-                <MenuItem
-                  disabled={readOnly}
-                  onClick={() => {
-                    openPackageDialog();
-                    onClose();
-                  }}
-                >
-                  <ListItemIcon>
-                    <FolderZipOutlinedIcon fontSize="small" />
-                  </ListItemIcon>
-                  <ListItemText>{t('package')}</ListItemText>
-                </MenuItem>
-                <Divider />
-                <MenuItem
-                  disabled={readOnly}
-                  onClick={() => {
-                    void handleBulkDelete();
-                    onClose();
-                  }}
-                >
-                  <ListItemIcon>
-                    <DeleteOutlineIcon fontSize="small" />
-                  </ListItemIcon>
-                  <ListItemText>{t('delete')}</ListItemText>
-                </MenuItem>
-                <Divider />
-                {/* H.23 P3-1: bulk "Invert selection" — flip every visible
-                    row's selection. Scoped to `visible` so the user gets a
-                    predictable "the rest of the directory" outcome. */}
-                <MenuItem
-                  onClick={() => {
-                    onInvertSelection();
-                    onClose();
-                  }}
-                >
-                  <ListItemIcon>
-                    <SwapHorizIcon fontSize="small" />
-                  </ListItemIcon>
-                  <ListItemText>{t('invertSelection')}</ListItemText>
-                </MenuItem>
-              </>
-            );
-          }
-          return (
-            <>
-              <MenuItem
-                onClick={() => {
-                  handleOpen(entry);
-                  onClose();
-                }}
-              >
-                <ListItemIcon>
-                  <OpenInNewIcon fontSize="small" />
-                </ListItemIcon>
-                <ListItemText>{t('open')}</ListItemText>
-              </MenuItem>
-              {entry.isFile ? (
-                (() => {
-                  const compatibleExts = getCompatibleExtensions(entry, {
-                    registry,
-                    userDefaults,
-                    enabledOverrides,
-                  });
-                  if (compatibleExts.length === 0) return null;
-                  return (
-                    <>
-                      {/* Section header is a non-focusable ListSubheader — a
-                          dead MenuItem would trap keyboard arrow navigation. */}
-                      <ListSubheader component="div" disableSticky>
-                        {t('openWith')}
-                      </ListSubheader>
-                      {compatibleExts.map((ext) => (
-                        <MenuItem
-                          key={ext.id}
-                          onClick={() => {
-                            openWithExtension(entry, ext).catch(
-                              (err: unknown) =>
-                                showError(
-                                  err instanceof Error
-                                    ? err.message
-                                    : String(err)
-                                )
-                            );
-                            onClose();
-                          }}
-                          sx={{ pl: 4 }}
-                        >
-                          <Box
-                            sx={{
-                              width: 8,
-                              height: 8,
-                              borderRadius: '50%',
-                              backgroundColor: ext.color,
-                              mr: 1,
-                              flexShrink: 0,
-                            }}
-                          />
-                          <ListItemText>{ext.name}</ListItemText>
-                        </MenuItem>
-                      ))}
-                    </>
-                  );
-                })()
-              ) : null}
-              {entry.isFile ? (
-                <MenuItem
-                  onClick={() => {
-                    openNative(entry.path).catch((e: unknown) =>
-                      showError(e instanceof Error ? e.message : String(e))
-                    );
-                    onClose();
-                  }}
-                >
-                  <ListItemIcon>
-                    <LaunchIcon fontSize="small" />
-                  </ListItemIcon>
-                  <ListItemText>{t('openWithDefaultApp')}</ListItemText>
-                </MenuItem>
-              ) : null}
-              {entry.isFile &&
-              (isImageFile(entry.name) || isVideoFile(entry.name)) ? (
-                <MenuItem
-                  onClick={() => {
-                    setViewMode('gallery');
-                    onClose();
-                  }}
-                >
-                  <ListItemIcon>
-                    <PhotoLibraryIcon fontSize="small" />
-                  </ListItemIcon>
-                  <ListItemText>{t('openInGallery')}</ListItemText>
-                </MenuItem>
-              ) : null}
-              <MenuItem
-                onClick={() => {
-                  try {
-                    void Promise.resolve(revealEntry(entry)).catch((e) =>
-                      showError(
-                        e instanceof Error ? e.message : String(e)
-                      )
-                    );
-                  } catch (e) {
-                    showError(e instanceof Error ? e.message : String(e));
-                  }
-                  onClose();
-                }}
-              >
-                <ListItemIcon>
-                  <FolderOpenIcon fontSize="small" />
-                </ListItemIcon>
-                <ListItemText>{t('revealInExplorer')}</ListItemText>
-              </MenuItem>
-              {entry.isFile || entry.isDirectory ? (
-                <MenuItem
-                  onClick={() => {
-                    copyPath(entry);
-                    onClose();
-                  }}
-                >
-                  <ListItemIcon>
-                    <ContentCopyIcon fontSize="small" />
-                  </ListItemIcon>
-                  <ListItemText>{t('copyPath')}</ListItemText>
-                </MenuItem>
-              ) : null}
-              {/* User commands: single parent item; the commands themselves
-                  live in a hover flyout (sibling <Menu> after the main one)
-                  so a long command list never stretches this menu. */}
-              {applicableCommands.length > 0 ? (
-                <MenuItem
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    cancelCmdClose();
-                    setCmdAnchor(e.currentTarget);
-                  }}
-                  onMouseEnter={(e) => {
-                    cancelCmdClose();
-                    setCmdAnchor(e.currentTarget);
-                  }}
-                  onMouseLeave={scheduleCmdClose}
-                >
-                  <ListItemIcon>
-                    <TerminalIcon fontSize="small" />
-                  </ListItemIcon>
-                  <ListItemText>{t('runCommand')}</ListItemText>
-                  <ArrowRightIcon
-                    fontSize="small"
-                    sx={{ ml: 1, opacity: 0.6 }}
-                  />
-                </MenuItem>
-              ) : null}
-              {entry.isDirectory ? (
-                <>
-                  <Divider />
-                  <MenuItem
-                    disabled={readOnly}
-                    onClick={() => {
-                      runFolderImageAction(() => setFolderThumbnail(entry), true);
-                    }}
-                  >
-                    <ListItemIcon>
-                      <ImageIcon fontSize="small" />
-                    </ListItemIcon>
-                    <ListItemText>{t('setFolderThumbnail')}</ListItemText>
-                  </MenuItem>
-                  <MenuItem
-                    disabled={readOnly}
-                    onClick={() => {
-                      runFolderImageAction(() => setFolderBackground(entry));
-                    }}
-                  >
-                    <ListItemIcon>
-                      <WallpaperIcon fontSize="small" />
-                    </ListItemIcon>
-                    <ListItemText>{t('setFolderBackground')}</ListItemText>
-                  </MenuItem>
-                  <MenuItem
-                    disabled={readOnly}
-                    onClick={() => {
-                      runFolderImageAction(() => clearFolderThumbnail(entry), true);
-                    }}
-                  >
-                    <ListItemIcon>
-                      <ImageIcon fontSize="small" />
-                    </ListItemIcon>
-                    <ListItemText>{t('clearFolderThumbnail')}</ListItemText>
-                  </MenuItem>
-                  <MenuItem
-                    disabled={readOnly}
-                    onClick={() => {
-                      runFolderImageAction(() => clearFolderBackground(entry));
-                    }}
-                  >
-                    <ListItemIcon>
-                      <WallpaperIcon fontSize="small" />
-                    </ListItemIcon>
-                    <ListItemText>{t('clearFolderBackground')}</ListItemText>
-                  </MenuItem>
-                </>
-              ) : null}
-              {/* Inline "Edit tags" editor — same affordance the Kanban
-                  view's per-card menu uses (see KanbanEntryMenu.tsx
-                  §"Section 4: Edit tags"). Stop click propagation so the
-                  menu doesn't close while the user is typing into the
-                  InlineTagInput. Read-only mode disables add/remove but
-                  keeps the chips visible so the user can still see what
-                  tags the entry carries. The bulk branch deliberately
-                  omits this — per-file inline editing makes no sense for
-                  a multi-selection (the bulk "Remove all tags" item
-                  below is the symmetric counterpart). NOT shown on
-                  Sidebar (locations) or DirectoryTree (tree folders) by
-                  design — both are out of scope for this surface; tree
-                  folders don't get sidecar writes from this path. */}
-              <Box
-                onClick={(e) => e.stopPropagation()}
-                sx={{ px: 1.5, py: 1, minWidth: 280 }}
-                data-testid="entry-edit-tags"
-              >
-                <Typography
-                  variant="caption"
-                  color="text.secondary"
-                  sx={{ pl: 0.5, mb: 0.5, display: 'block' }}
-                >
-                  {t('kanbanEditTags')}
-                </Typography>
-                <InlineTagInput
-                  tags={currentTags}
-                  tagColors={tagColors}
-                  groups={tagGroups}
-                  t={t}
-                  onAdd={(tag) => onAddTag(entry, tag)}
-                  onRemove={(tag) => onRemoveTag(entry, tag)}
-                  readOnly={readOnly}
-                />
-              </Box>
-              <Divider />
-              <MenuItem
-                disabled={
-                  readOnly ||
-                  (tagsByName.get(entry.path) ?? []).length === 0
-                }
-                onClick={() => {
-                  void removeAllTags(entry);
-                  onClose();
-                }}
-              >
-                <ListItemIcon>
-                  <LabelOffOutlinedIcon fontSize="small" />
-                </ListItemIcon>
-                <ListItemText>{t('removeAllTags')}</ListItemText>
-              </MenuItem>
-              <Divider />
-              <MenuItem
-                disabled={readOnly}
-                onClick={() => {
-                  setCopyTarget(entry);
-                  onClose();
-                }}
-              >
-                <ListItemIcon>
-                  <ContentCopyIcon fontSize="small" />
-                </ListItemIcon>
-                <ListItemText>{t('copy')}</ListItemText>
-              </MenuItem>
-              <MenuItem
-                disabled={readOnly}
-                onClick={() => {
-                  void handleMove(entry);
-                  onClose();
-                }}
-              >
-                <ListItemIcon>
-                  <DriveFileMoveIcon fontSize="small" />
-                </ListItemIcon>
-                <ListItemText>{t('move')}</ListItemText>
-              </MenuItem>
-              <MenuItem
-                disabled={readOnly}
-                onClick={() => {
-                  setRenameTarget(entry);
-                  onClose();
-                }}
-              >
-                <ListItemIcon>
-                  <EditIcon fontSize="small" />
-                </ListItemIcon>
-                <ListItemText>{t('rename')}</ListItemText>
-              </MenuItem>
-              <Divider />
-              <MenuItem
-                disabled={readOnly}
-                onClick={() => {
-                  void handleDelete(entry);
-                  onClose();
-                }}
-              >
-                <ListItemIcon>
-                  <DeleteOutlineIcon fontSize="small" />
-                </ListItemIcon>
-                <ListItemText>{t('delete')}</ListItemText>
-              </MenuItem>
-              {/* The "Set as default / Set reminder / Toggle read-only"
-                  shortcuts were removed from this menu (H.x P?) — they
-                  belong to the *location* level, not the right-clicked
-                  entry. The same three actions remain available via
-                  Sidebar's per-location context menu (Sidebar.tsx), which
-                  is the canonical surface for location-level configuration. */}
-            </>
-          );
-        })()
-      ) : null}
+      <EntryMenuItems
+        ctx={ctx}
+        t={t}
+        isInBulkContext={isInBulkContext}
+        onClose={onClose}
+        readOnly={readOnly}
+        tagsByName={tagsByName}
+        showError={showError}
+        setCreateKind={setCreateKind}
+        refresh={refresh}
+        refreshTree={refreshTree}
+        revealCurrentDir={revealCurrentDir}
+        newExcalidrawAvailable={newExcalidrawAvailable}
+        handleNewExcalidraw={handleNewExcalidraw}
+        newDrawioAvailable={newDrawioAvailable}
+        handleNewDrawio={handleNewDrawio}
+        handleBulkMove={handleBulkMove}
+        handleBulkDelete={handleBulkDelete}
+        openPackageDialog={openPackageDialog}
+        onInvertSelection={onInvertSelection}
+        handleOpen={handleOpen}
+        openWithExtension={openWithExtension}
+        openNative={openNative}
+        setViewMode={setViewMode}
+        revealEntry={revealEntry}
+        copyPath={copyPath}
+        setFolderThumbnail={setFolderThumbnail}
+        setFolderBackground={setFolderBackground}
+        clearFolderThumbnail={clearFolderThumbnail}
+        clearFolderBackground={clearFolderBackground}
+        removeAllTags={removeAllTags}
+        onAddTag={onAddTag}
+        onRemoveTag={onRemoveTag}
+        setCopyTarget={setCopyTarget}
+        handleMove={handleMove}
+        setRenameTarget={setRenameTarget}
+        handleDelete={handleDelete}
+        registry={registry}
+        userDefaults={userDefaults}
+        enabledOverrides={enabledOverrides}
+        getCompatibleExtensions={getCompatibleExtensions}
+        tagColors={tagColors}
+        tagGroups={tagGroups}
+        currentTags={currentTags}
+        applicableCommands={applicableCommands}
+        runFolderImageAction={runFolderImageAction}
+        setCmdAnchor={setCmdAnchor}
+        cancelCmdClose={cancelCmdClose}
+        scheduleCmdClose={scheduleCmdClose}
+      />
     </Menu>
     {/* Commands flyout — sibling Menu anchored to the right edge of the
         "Commands" item (same idiom as GanttEntryMenu's stage/priority
@@ -833,203 +396,5 @@ export default function EntryContextMenu(props: EntryContextMenuProps) {
       ))}
     </Menu>
     </>
-  );
-}
-
-// Suppress unused-vars warnings on helpers only used in some menu branches.
-void isImageFile;
-
-/**
- * Per-tag context menu (right-click a row's tag chip → Remove tag).
- * Single-MenuItem dialog — kept tiny on purpose (the whole action is a
- * single confirm). Lives in the same file as `EntryContextMenu` because
- * they share the `t` + readOnly pattern and the parent's anchor-position
- * Menu machinery; the alternative (own file) costs more in boilerplate
- * than it saves in coupling.
- */
-export interface TagChipContextMenuProps {
-  ctx:
-    | {
-        x: number;
-        y: number;
-        entry: DirEntry;
-        tag: string;
-      }
-    | null;
-  readOnly: boolean;
-  onClose: () => void;
-  onRemoveTag: (entry: DirEntry, tag: string) => Promise<void> | void;
-  /**
-   * H.23 P2-5 bulk variant: when the right-clicked row's entry is part of
-   * a multi-selection, also offer a one-click "Remove from N files" action.
-   * The parent supplies the pre-filtered list of selected entries.
-   */
-  isInBulkContext?: (entry: DirEntry) => boolean;
-  selectedEntries?: readonly DirEntry[];
-  onRemoveTagFromMany?: (entries: DirEntry[], tag: string) => Promise<number> | void;
-  /** Failure sink — the remove handlers are fire-and-forget in the menu. */
-  showError?: (msg: string) => void;
-}
-
-export function TagChipContextMenu(props: TagChipContextMenuProps) {
-  const { t } = useTranslation();
-  const { openDialog: openPeriodDialog } = usePeriodTagDialog();
-  // Edit-period flow needs to read the current tags + write a new meta —
-  // both go through the shared tag / directory contexts, not through
-  // the parent callbacks.
-  const { save } = useTagMetaContext();
-  const { tagsByName, descByName, geoByName } = useDirectoryContent();
-  const {
-    ctx,
-    readOnly,
-    onClose,
-    onRemoveTag,
-    isInBulkContext,
-    selectedEntries,
-    onRemoveTagFromMany,
-    showError,
-  } = props;
-  const bulk = ctx ? !!isInBulkContext?.(ctx.entry) : false;
-  // Same closed-state guard as `EntryContextMenu` above — `FileList` mounts
-  // this one unconditionally too, and both context subscriptions
-  // (`useTagMetaContext`, `useDirectoryContent`) would re-run on every render
-  // for a menu that is not open. After all hooks, for the same reason.
-  if (ctx === null) return null;
-
-  return (
-    <Menu
-      open={ctx !== null}
-      onClose={onClose}
-      anchorReference="anchorPosition"
-      anchorPosition={ctx ? { top: ctx.y, left: ctx.x } : undefined}
-    >
-      {ctx ? (
-        <>
-          {/* Phase 5 / §8: edit a period tag's start + end dates. Only
-              shown for tags whose shape is a period (YYYYMMDD-YYYYMMDD).
-              Opens the same PeriodTagDialog used by drop, pre-filled with
-              the current bounds; on confirm we replace the old token
-              (remove + add) in a single write via `save()`. The exclusion
-              family rule guarantees only one period per file, so the
-              remove + add pattern keeps invariant. Multi-select edit
-              is left as a follow-up (would need a separate add-many
-              primitive on `useListCommands`). */}
-          {isPeriodTag(ctx.tag) ? (
-            <MenuItem
-              disabled={readOnly}
-              data-testid="entry-context-edit-period"
-              onClick={() => {
-                const range = dateTagRangeKey(ctx.tag);
-                if (!range) {
-                  onClose();
-                  return;
-                }
-                openPeriodDialog({
-                  defaultStart: range.startKey,
-                  defaultEnd: range.endKey,
-                  onConfirm: async (newPeriod) => {
-                    if (newPeriod === ctx.tag) {
-                      // No change — just close.
-                      return;
-                    }
-                    const oldTags = tagsByName.get(ctx.entry.path) ?? [];
-                    // Drop the existing period token (the tag we
-                    // right-clicked on) and append the new one. The exclusion
-                    // family rule is implicit here: a file carries at
-                    // most one period, so after this write it's exactly
-                    // the new token.
-                    const nextTags = [
-                      ...oldTags.filter((t) => t !== ctx.tag),
-                      newPeriod,
-                    ];
-                    const existing = descByName.get(ctx.entry.path);
-                    const existingGeo = geoByName.get(ctx.entry.path);
-                    // save() requires the full SidecarMeta (desc / geo
-                    // / tags). Re-use whatever the directory context
-                    // already has so we don't clobber unrelated fields.
-                    // `Parameters<typeof save>[1]` infers the type without
-                    // pulling SidecarMeta into this module's imports.
-                    const meta = {
-                      tags: nextTags,
-                      ...(existing !== undefined ? { description: existing } : {}),
-                      ...(existingGeo ? { geo: existingGeo } : {}),
-                    } as Parameters<typeof save>[1];
-                    try {
-                      await save(ctx.entry, meta);
-                    } catch (err) {
-                      // The dialog has already closed by now; without this the
-                      // user would see the old period chip and no explanation.
-                      showError?.(
-                        err instanceof Error ? err.message : String(err)
-                      );
-                    }
-                  },
-                });
-                onClose();
-              }}
-            >
-              <ListItemIcon>
-                <EditIcon fontSize="small" />
-              </ListItemIcon>
-              <ListItemText>
-                {t('editPeriodTag', {
-                  defaultValue: 'Edit period dates',
-                })}
-              </ListItemText>
-            </MenuItem>
-          ) : null}
-          {/* H.23 P2-5: single-entry removal (always present). */}
-          <MenuItem
-            disabled={readOnly}
-            onClick={() => {
-              void Promise.resolve(onRemoveTag(ctx.entry, ctx.tag)).catch(
-                (e) => showError?.(e instanceof Error ? e.message : String(e))
-              );
-              onClose();
-            }}
-          >
-            <ListItemIcon>
-              <DeleteOutlineIcon fontSize="small" />
-            </ListItemIcon>
-            <ListItemText>
-            {t('removeTagNamed', {
-              tag: tagDisplayLabel(ctx.tag, t),
-            })}
-          </ListItemText>
-        </MenuItem>
-        {/* H.23 P2-5: bulk removal — only when the right-clicked chip is on a
-            row that's part of a multi-selection. We use `selectedEntries`
-            (not just the right-clicked one) so the user sees exactly how
-            many files will be affected. The bulk path uses
-            `useListCommands.removeTagFromMany` (single saveMany round-trip). */}
-        {bulk &&
-        selectedEntries &&
-        selectedEntries.length > 1 &&
-        onRemoveTagFromMany ? (
-          <MenuItem
-            disabled={readOnly}
-            onClick={() => {
-              void Promise.resolve(
-                onRemoveTagFromMany(selectedEntries as DirEntry[], ctx.tag)
-              ).catch((e) =>
-                showError?.(e instanceof Error ? e.message : String(e))
-              );
-              onClose();
-            }}
-          >
-            <ListItemIcon>
-              <DeleteOutlineIcon fontSize="small" />
-            </ListItemIcon>
-            <ListItemText>
-              {t('removeTagFromMany', {
-                count: selectedEntries.length,
-                tag: tagDisplayLabel(ctx.tag, t),
-              })}
-            </ListItemText>
-          </MenuItem>
-        ) : null}
-        </>
-      ) : null}
-    </Menu>
   );
 }

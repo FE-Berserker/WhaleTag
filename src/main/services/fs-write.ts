@@ -559,7 +559,8 @@ export async function copyEntry(sourcePath: string, destPath: string): Promise<v
  */
 export async function importExternal(
   sources: string[],
-  destDir: string
+  destDir: string,
+  invalidate: (changedPath: string) => Promise<void> = invalidateRecursiveScan
 ): Promise<{ copied: number; errors: string[]; importedPaths: string[] }> {
   assertWithinAllowedRoot(destDir);
   assertWritable(destDir); // dropping files in = writing the location
@@ -597,7 +598,6 @@ export async function importExternal(
         await Promise.all([
           copySidecar(source, destPath),
           copyThumbnail(source, destPath),
-          invalidateRecursiveScan(destPath),
         ]);
       } catch (error) {
         // Non-critical for the copy itself, but never silent: a failed
@@ -621,6 +621,17 @@ export async function importExternal(
     // not narrow under strictNullChecks (both keys exist on both arms).
     if (typeof o.destPath === 'string') importedPaths.push(o.destPath);
     else errors.push(o.error ?? 'copy failed');
+  }
+  // Every imported path has the same parent. Keep invalidateRecursiveScan's
+  // changed-path contract: passing a file clears destDir itself plus ancestors;
+  // passing destDir would start at its parent and miss destDir's own cache.
+  if (importedPaths.length > 0) {
+    try {
+      await invalidate(importedPaths[0]);
+    } catch (error) {
+      // Cache maintenance is non-critical, but a failure must remain visible.
+      console.warn('[fs-write] importExternal recursive cache invalidation failed:', destDir, error);
+    }
   }
   return { copied: importedPaths.length, errors, importedPaths };
 }

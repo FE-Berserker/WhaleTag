@@ -288,6 +288,7 @@ export async function buildTouchReport(
   const ctx: WalkContext = { rootPath, entries: report.entries, unreadable: report.unreadable };
   const root = path.resolve(rootPath);
   const linkChecked = new Map<string, boolean>();
+  const pendingFiles: { entry: IndexEntry; full: string; name: string }[] = [];
 
   for (const spelled of relPaths) {
     const full = path.resolve(root, spelled);
@@ -334,22 +335,43 @@ export async function buildTouchReport(
       } else if (outcome === 'vanished') report.removed.push(rel);
     } else if (stat.isFile()) {
       const name = path.basename(full);
-      let tags: string[] = [];
-      let tagsUnreadable = false;
-      try {
-        const sidecars = await readSidecars(path.dirname(full), [name]);
-        tags = mergeTags(name, sidecars[name]?.tags ?? []);
-      } catch (error) {
-        // Same degradation as a full walk: keep the stored tags.
-        tagsUnreadable = true;
-        console.warn('[indexer] Sidecar read failed; indexing without stored tags:', path.dirname(full), error);
-      }
-      report.entries.push(
-        makeEntry(rootPath, full, name, false, stat.mtime.getTime(), stat.size, tags, tagsUnreadable)
+      const entry = makeEntry(
+        rootPath,
+        full,
+        name,
+        false,
+        stat.mtime.getTime(),
+        stat.size,
+        []
       );
+      report.entries.push(entry);
+      pendingFiles.push({ entry, full, name });
     } else {
       // Sockets, FIFOs… are never indexed; a row stored for that path is stale.
       report.removed.push(rel);
+    }
+  }
+
+  // A watcher burst often contains many files from one directory. Read that
+  // directory's aggregate sidecar once, then apply it to each pending entry in
+  // its original position (walked directories keep their existing behaviour).
+  const filesByDir = new Map<string, typeof pendingFiles>();
+  for (const pending of pendingFiles) {
+    const dir = path.dirname(pending.full);
+    const siblings = filesByDir.get(dir);
+    if (siblings) siblings.push(pending);
+    else filesByDir.set(dir, [pending]);
+  }
+  for (const [dir, files] of filesByDir) {
+    try {
+      const sidecars = await readSidecars(dir, files.map((file) => file.name));
+      for (const file of files) {
+        file.entry.tags = mergeTags(file.name, sidecars[file.name]?.tags ?? []);
+      }
+    } catch (error) {
+      // Same degradation as a full walk: keep every stored tag on this batch.
+      console.warn('[indexer] Sidecar read failed; indexing without stored tags:', dir, error);
+      for (const file of files) file.entry.tagsUnreadable = true;
     }
   }
   return report;

@@ -11,6 +11,7 @@ import {
   copyEntry,
   createTextFile,
   deletePath,
+  importExternal,
   moveEntry,
   runOsZip,
   type OsZipRunner,
@@ -540,6 +541,75 @@ describe('read-only locations reject writes', () => {
       setAllowedRoots([]);
       await fsp.rm(locked, { recursive: true, force: true });
       await fsp.rm(writable, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('importExternal cache reconciliation', () => {
+  it('invalidates the destination once after a partly successful batch', async () => {
+    const scratch = await fsp.mkdtemp(path.join(os.tmpdir(), 'whale-import-batch-'));
+    const rootPath = path.join(scratch, 'location');
+    const outside = path.join(scratch, 'outside');
+    await Promise.all([
+      fsp.mkdir(rootPath, { recursive: true }),
+      fsp.mkdir(outside, { recursive: true }),
+    ]);
+    const root = await fsp.realpath(rootPath);
+    setAllowedRoots([root]);
+    const invalidations: string[] = [];
+    const invalidate = async (changedPath: string): Promise<void> => {
+      invalidations.push(changedPath);
+    };
+    try {
+      const a = path.join(outside, 'a.txt');
+      const b = path.join(outside, 'b.txt');
+      await Promise.all([fsp.writeFile(a, 'a'), fsp.writeFile(b, 'b')]);
+
+      const result = await importExternal(
+        [a, path.join(outside, 'missing.txt'), b],
+        root,
+        invalidate
+      );
+      assert.equal(result.copied, 2);
+      assert.equal(result.errors.length, 1);
+      assert.deepEqual(invalidations, [result.importedPaths[0]]);
+
+      await importExternal([path.join(outside, 'still-missing.txt')], root, invalidate);
+      assert.deepEqual(invalidations, [result.importedPaths[0]], 'a wholly failed batch has nothing to invalidate');
+    } finally {
+      setAllowedRoots([]);
+      await fsp.rm(scratch, { recursive: true, force: true });
+    }
+  });
+
+  it('keeps successful copies when cache invalidation itself fails', async () => {
+    const scratch = await fsp.mkdtemp(path.join(os.tmpdir(), 'whale-import-invalidate-'));
+    const rootPath = path.join(scratch, 'location');
+    const outside = path.join(scratch, 'outside');
+    await Promise.all([
+      fsp.mkdir(rootPath, { recursive: true }),
+      fsp.mkdir(outside, { recursive: true }),
+    ]);
+    const root = await fsp.realpath(rootPath);
+    setAllowedRoots([root]);
+    const originalWarn = console.warn;
+    const warnings: string[] = [];
+    console.warn = (message?: unknown) => {
+      warnings.push(String(message));
+    };
+    try {
+      const source = path.join(outside, 'kept.txt');
+      await fsp.writeFile(source, 'payload');
+      const result = await importExternal([source], root, async () => {
+        throw new Error('cache unavailable');
+      });
+      assert.equal(result.copied, 1);
+      assert.equal(await fsp.readFile(path.join(root, 'kept.txt'), 'utf8'), 'payload');
+      assert.ok(warnings.some((message) => message.includes('recursive cache invalidation failed')));
+    } finally {
+      console.warn = originalWarn;
+      setAllowedRoots([]);
+      await fsp.rm(scratch, { recursive: true, force: true });
     }
   });
 });

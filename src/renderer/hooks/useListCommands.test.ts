@@ -13,7 +13,7 @@ import {
   setDateTagForEntries,
   summarizeBatchErrors,
   tagMetaSaveManyFailure,
-} from './useListCommands';
+} from '../domain/list-commands';
 import { refreshAfterIOAction } from './IOActionsContextProvider';
 
 function entry(path: string): DirEntry {

@@ -193,9 +193,9 @@ describe('saveManyTagSidecars', () => {
     meta: { tags: ['new'] },
   }));
 
-  it('refreshes once and rejects with the real count and every write error', async () => {
+  it('patches only successful paths once and rejects with every write error', async () => {
     const attempted: string[] = [];
-    let refreshCount = 0;
+    const appliedPaths: string[] = [];
     await assert.rejects(
       saveManyTagSidecars(
         updates,
@@ -204,8 +204,8 @@ describe('saveManyTagSidecars', () => {
           if (path === '/b.jpg') throw new Error('sidecar read-only');
           if (path === '/c.jpg') throw new Error('disk full');
         },
-        async () => {
-          refreshCount += 1;
+        (successful) => {
+          appliedPaths.push(...successful.map((update) => update.entry.path));
         }
       ),
       (error: unknown) => {
@@ -224,7 +224,7 @@ describe('saveManyTagSidecars', () => {
       }
     );
     assert.deepEqual(attempted, ['/a.jpg', '/b.jpg', '/c.jpg']);
-    assert.equal(refreshCount, 1);
+    assert.deepEqual(appliedPaths, ['/a.jpg'], 'failed writes are not patched');
   });
 
   it('bounds the error message while retaining every failure detail', async () => {
@@ -253,21 +253,21 @@ describe('saveManyTagSidecars', () => {
     );
   });
 
-  it('keeps the successful saveMany contract and refreshes once', async () => {
+  it('keeps the successful saveMany contract and patches once', async () => {
     const attempted: string[] = [];
-    let refreshCount = 0;
+    const appliedPaths: string[] = [];
     const result = await saveManyTagSidecars(
       updates,
       async (path) => {
         attempted.push(path);
       },
-      async () => {
-        refreshCount += 1;
+      (successful) => {
+        appliedPaths.push(...successful.map((update) => update.entry.path));
       }
     );
 
     assert.equal(result, undefined);
     assert.deepEqual(attempted, ['/a.jpg', '/b.jpg', '/c.jpg']);
-    assert.equal(refreshCount, 1);
+    assert.deepEqual(appliedPaths, ['/a.jpg', '/b.jpg', '/c.jpg']);
   });
 });
