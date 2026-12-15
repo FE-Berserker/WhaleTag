@@ -7,7 +7,7 @@
 <p align="center">
   A local-first, offline, privacy-respecting desktop app for managing files and tagging them.<br/>
   本地优先、离线、隐私安全的文件管理与打标签桌面应用。<br/>
-  Built on Electron + React + TypeScript (Electron React Boilerplate pattern). MIT licensed, all features free.
+  Built on Electron + React + TypeScript. MIT licensed, all features free.
 </p>
 
 <p align="center">
@@ -17,9 +17,6 @@
 ---
 
 ## 📸 Screenshots
-
-<!-- 占位:请把截图放到 docs/screenshots/ 下,文件名与下方一致即可自动显示。
-     Placeholders — drop your images into docs/screenshots/ with the matching filenames. -->
 
 <table>
   <tr>
@@ -47,80 +44,68 @@
 
 ## English
 
-**WhaleTag** is a local-first, offline, privacy-respecting file manager and tagging
-tool. It is built from scratch on the **Electron React Boilerplate (ERB)** three-process
-model — an independent, clean scaffold designed specifically for this project.
-
-All data lives on your machine: no backend, no telemetry, no forced cloud. Metadata
-(tags, perspectives, colors) is stored in a portable `.whale/` sidecar folder
-alongside your files — **filenames and folder structure are never modified**, so the
-whole library stays movable.
+**WhaleTag** is a local-first, offline file manager and tagging tool. It has no backend,
+telemetry, or forced cloud. Tags, perspectives, colors, and other metadata live in a
+portable `.whale/` sidecar folder beside your files; filenames and folder structure are
+never modified, so the whole library stays movable.
 
 ### Highlights
 
 | Area | What it does |
 |------|--------------|
-| Locations | Local folder locations + read-only flags + LRU recent access |
-| Browsing | Directory tree + breadcrumb + virtual scroll (list / grid / gallery), all 9 perspectives gated by a global `viewDepth` |
-| Perspectives | list / grid / gallery / **task** (Kanban + Matrix + **Gantt**) / calendar (5 levels) / mapique / folderviz / tagcloud / knowledge-graph |
-| Tagging | `wsd.json` aggregate sidecar; mutex families (rating 1–5 / workflow / quadrant / smart date ×7 / period); inline editor; 3-tier color fallback |
-| Search | SQLite FTS5 over filenames + tags (trigram) + fulltext; advanced `SearchQuery` (10 fields); saved searches |
-| Thumbnails | image / svg / video / pdf / font (5 kinds) + folder thumbnails; 39 fallback icons |
-| Themes | **11 themes** (3 classic + 8 curated); `'system'` is always resolved before reaching MUI |
-| Extensions | **8 built-in** viewers/editors (drawio, excalidraw, font, heic, html, image, json, text); revision history; Open With |
-| AI / MCP | Optional loopback MCP server (**21 tools**) for search, tagging, smart-tag discovery, location setup, organization and packaging |
+| Locations | Local folders, read-only flags, and recent access |
+| Browsing | Directory tree, breadcrumbs, virtual scrolling, and global recursion depth |
+| Perspectives | List, grid, gallery, task (Kanban / Matrix / Gantt), calendar, mapique, folderviz, tagcloud, and knowledge graph |
+| Tagging | Aggregate `wsd.json` sidecar, mutually exclusive smart-tag families, inline editing, and color fallback |
+| Search | SQLite FTS5 over names, paths, tags, and full text; advanced filters and saved searches |
+| Thumbnails | Image, SVG, video, PDF, and font thumbnails, plus folder thumbnails and fallback icons |
+| Themes | System / light / dark and eight curated themes |
+| Extensions | Eight built-in viewers/editors, revision history, and Open With |
+| AI / MCP | Optional loopback MCP server with 21 tools for search, reading, tagging, organization, and packaging |
+| LAN access | Optional, session-only read-only browsing, search, preview, and download from mobile browsers |
 
 ### Tech stack
 
 | Layer | Technology |
 |-------|------------|
 | Desktop shell | **Electron** 42 |
-| UI framework | **React** 18 |
-| Language | **TypeScript** 5.9 (`jsx: react-jsx`, `module: CommonJS`) |
-| UI components | **MUI** 9 + Emotion |
-| State | **Redux** + react-redux (plain reducers, no Toolkit) |
-| Persistence | **redux-persist** (synced through main-process IPC) |
-| i18n | **i18next** + react-i18next (`common` namespace, en / zh / zh-TW / ja / ko) |
-| Search index | **SQLite FTS5** (per-location `index.db`) |
-| Build | **Webpack** 5 + ts-loader, multi-target via `webpack-merge` |
+| UI | **React** 18, **TypeScript** 5.9, **MUI** 9 + Emotion |
+| State | **Redux** + react-redux + **redux-persist** |
+| Persistence | Main-process IPC with atomic file writes; per-location **SQLite FTS5** indexes |
+| i18n | **i18next** + react-i18next (English, Chinese, Traditional Chinese, Japanese, Korean) |
+| Build | **Webpack** 5 + ts-loader, with separate main / renderer / extensions / mobile targets |
 | Packaging | **electron-builder** |
 
-### Architecture (ERB three-process model)
+### Architecture
 
-```
-WhaleTag/
-├── .erb/configs/              # Webpack configs (base + main + renderer, dev & prod)
-├── resources/builder.json     # electron-builder config (target = release/app)
-├── release/
-│   ├── app/                   # the Electron app package electron-builder packs
-│   │   └── package.json       #   productName + main = ./dist/main/main.js
-│   └── build/                 # installer output (git-ignored)
-└── src/
-    ├── shared/                # pure logic shared across main ↔ renderer (types + pure fns)
-    ├── main/                  # MAIN process — all FS IO, thumbnails, index, extensions
-    │   ├── main.ts / preload.ts / ipc/ (domain handlers) / menu.ts
-    └── renderer/              # RENDERER process (React UI, web target)
+WhaleTag follows the Electron React Boilerplate three-process model:
+
+```text
+Main (src/main/)       File IO, SQLite indexes, workers, protocols, MCP and LAN services
+  ↕ IPC
+Preload (preload.ts)   Exposes the curated window.whale bridge
+  ↕
+Renderer (React)       UI and front-end domain logic
+
+src/shared/       Types and pure logic shared by main and renderer
+src/extensions/   Eight sandboxed viewers/editors
+src/mobile/       Read-only LAN web client
 ```
 
-**Security model**: `contextIsolation: true`, `nodeIntegration: false`,
-`sandbox: true`. The renderer only ever reaches the system through a curated
-`window.whale` bridge exposed by preload; all file IO lives in the main process and
-goes through `assertWithinAllowedRoot`. See [docs/13-security.md](docs/13-security.md).
+The renderer cannot access Node directly. `contextIsolation`, `sandbox`, and the
+`window.whale` bridge are mandatory; file IO stays in the main process and is constrained
+by allowed roots. See [docs/01-architecture.md](docs/01-architecture.md) and
+[docs/13-security.md](docs/13-security.md).
 
 ### MCP for AI clients
 
-WhaleTag can expose your opened locations to external AI clients through a local
-**Streamable HTTP MCP server**. Its 21 tools cover search, index building and text
-extraction, tags and descriptions, smart-tag discovery, location setup, file organization
-and ZIP packaging.
-The server is **disabled and read-only by default**, listens only on `127.0.0.1`, and
-requires a Bearer token. File-level changes and adding a location require explicit
-approval in WhaleTag; keep read-only enabled unless you need write operations.
+The optional **Streamable HTTP MCP server** exposes opened locations to external AI
+clients. It is **disabled and read-only by default**, listens only on `127.0.0.1`, and
+requires a Bearer token. Keep read-only enabled unless writes are necessary; file-level
+changes and adding locations require approval in WhaleTag.
 
-1. Start WhaleTag and open **Settings → MCP Server**.
-2. Enable the server, then copy the **actual endpoint** and token shown there. Keep
-   read-only on for search/read-only agents, or turn it off only when writes are needed.
-3. Add WhaleTag to a Streamable HTTP client such as ZCode or Claude Desktop:
+1. Open **Settings → MCP Server**, enable the server, and copy the actual endpoint and token.
+2. Add WhaleTag to a Streamable HTTP client such as ZCode or Claude Desktop:
 
 ```json
 {
@@ -136,18 +121,13 @@ approval in WhaleTag; keep read-only enabled unless you need write operations.
 }
 ```
 
-Port `7433` is the default; if it is occupied, WhaleTag selects a random free port, so
-the endpoint in Settings is authoritative. WhaleTag must be running while the client
-uses MCP. Reconnect the client after an app restart, and update the configuration if
-the endpoint or token changes.
+Port `7433` is the default; WhaleTag chooses a free port if it is occupied, so the Settings
+endpoint is authoritative. Keep WhaleTag running while the client uses MCP, reconnect after
+an app restart, and update the client when the endpoint or token changes.
 
-Agents should call `whale_roots` first to discover locations and index readiness; each
-location's `hint` names the next step. When a file/tag index is missing, `whale_build_index`
-builds it without a trip to the WhaleTag UI (it is a write, so it needs MCP writes enabled),
-and the search tools wait for a rebuild that is already in progress.
-`whale_smart_tag_catalog` should precede semantic tagging. `whale_add_location` can add an
-approved directory without restarting WhaleTag. See [docs/21-mcp.md](docs/21-mcp.md)
-for the complete tool reference, approval rules and lifecycle details.
+Agents should call `whale_roots` first and follow each location's `hint` for index building.
+Call `whale_smart_tag_catalog` before semantic tagging. See
+[docs/21-mcp.md](docs/21-mcp.md) for all tools, write rules, approvals, and lifecycle details.
 
 ### Prerequisites
 
@@ -162,128 +142,117 @@ npm ci
 npx electron-rebuild -f -o better-sqlite3
 ```
 
-> The first install also downloads the Electron binary (large).
->
-> `better-sqlite3` is a V8-bound (not N-API) addon: `npm install` fetches the
-> prebuilt binary for the Node that ran npm, which Electron cannot load
-> (`NODE_MODULE_VERSION` mismatch). Re-run the `electron-rebuild` line once per
-> install and after every Electron upgrade; `npm run dev` and the test runner
-> check it for you. See [docs/09-known-issues.md](docs/09-known-issues.md) §4.
+The first install downloads the Electron binary. `better-sqlite3` is V8/ABI-bound rather
+than N-API, so rerun `electron-rebuild` after every install and Electron upgrade to avoid
+`NODE_MODULE_VERSION` errors. `npm run dev` and the test runner also check the ABI; see
+[docs/09-known-issues.md](docs/09-known-issues.md) §4.
 
-### Run in development (hot reload)
+### Run in development
 
 ```bash
+unset ELECTRON_RUN_AS_NODE  # required; a leftover value turns Electron into plain Node
 npm run dev
 ```
 
-This builds the main process once, watches it (`electronmon` auto-restarts Electron),
-serves the renderer on `http://localhost:4002`, and launches Electron at the dev
-server. The renderer reloads on every save; main-process changes restart Electron.
+This builds the main process and extensions, watches main and mobile, serves the renderer
+on `http://localhost:4002`, and launches Electron through `electronmon`. Renderer changes
+hot-reload; main-process changes restart Electron.
 
-> Dev-launch hard requirement: ensure `ELECTRON_RUN_AS_NODE` is **unset** in your
-> shell — a leftover value makes Electron degrade to a plain Node process and the
-> main process won't start. See [docs/09-known-issues.md](docs/09-known-issues.md).
-
-### Build for production
+### Build and package
 
 ```bash
-npm run build      # build main + extensions + renderer into release/app/dist
-npm start          # run the production build
-```
+npm run build        # main + extensions + renderer + mobile → release/app/dist
+npm start            # run the production build
 
-### Package an installer
-
-```bash
-npm run package        # current platform
-npm run package:win    # Windows (nsis)
-npm run package:mac    # macOS (dmg)
+npm run package      # installer for the current platform
+npm run package:win  # Windows (nsis)
+npm run package:mac  # macOS (dmg)
 npm run package:linux  # Linux (AppImage)
 ```
 
-Output lands in `release/build/`.
+Installers are written to `release/build/`.
 
 ### Scripts
 
 | Script | What it does |
 |--------|--------------|
-| `npm run dev` | Dev mode (main watch + renderer dev server + Electron) |
-| `npm run build` | Production build (main + extensions + renderer) |
+| `npm run dev` | Development mode with watchers and Electron |
+| `npm run build` | Production build for main, extensions, renderer, and mobile |
 | `npm start` | Run the production build |
-| `npm run package` | Build + electron-builder installer |
-| `npm test` | Full test suite, parallel by default (`WHALE_TEST_CONCURRENCY=1` for serial); `pretest` runs `type-check` first |
+| `npm run package` | Build and package an installer |
+| `npm test` | Full test suite; `pretest` runs type checking first |
+| `npm run test:serial` | Run tests serially |
 | `npm run lint` | ESLint |
-| `npm run type-check` | `tsc --noEmit` |
+| `npm run type-check` | Check the Node and web TypeScript projects |
+| `npm run check` | Lint and test |
 | `npm run clean` | Remove build output |
 
 ### Documentation
 
-The `docs/` folder describes **current code behavior** per module (not changelogs).
-Start at [plan.md](plan.md) — it is the entry index into `docs/01-*.md` … `docs/21-*.md`.
-The design language (layout sizes, component specs, palette intent) lives in
-[docs/10-ui.md §14](docs/10-ui.md).
+[plan.md](plan.md) indexes the module documentation. Each document under `docs/` describes
+**current code behavior**, not historical changes. Layout and design tokens are covered in
+[docs/10-ui.md](docs/10-ui.md).
 
 ### License
 
-MIT. Third-party notices (e.g. bundled FFmpeg under GPL-3.0) live in [LICENSES/](LICENSES/).
+MIT. Third-party notices, including bundled FFmpeg under GPL-3.0, are in
+[LICENSES/](LICENSES/).
 
 ---
 
 ## 🐳 中文
 
-**WhaleTag** 是一个本地优先、离线、隐私安全的文件管理与打标签桌面应用。基于
-**Electron React Boilerplate(ERB)** 的三进程模型从零自建,是专为该项目独立设计的干净脚手架。
-
-所有数据都在本地:无后端、无遥测、无强制云。元数据(标签、视角、颜色)以可移植的
-`.whale/` sidecar 目录形式与文件放在一起——**不改动文件名、不改变文件夹结构**,整个库
-可以整体迁移。
+**WhaleTag** 是一个本地优先、离线的文件管理与打标签应用，无后端、无遥测、无强制云。
+标签、视角、颜色等元数据保存在文件旁的 `.whale/` sidecar 目录中，**不修改文件名和
+文件夹结构**，整个库可以整体迁移。
 
 ### 核心能力
 
-| 域 | 实现 |
+| 域 | 功能 |
 |---|---|
-| 位置管理 | 本地文件夹位置 + 只读标记 + LRU 最近访问;云存储(S3/WebDAV)不在范围 |
-| 浏览 | 目录树 + 面包屑 + 虚拟滚动(list / grid / gallery),9 视角受全局 `viewDepth` 控制 |
-| 视角 | list / grid / gallery / **task**(Kanban + Matrix + **Gantt**)/ calendar(5 档)/ mapique / folderviz / tagcloud / knowledge-graph |
-| 标签 | `wsd.json` 聚合 sidecar;互斥家族(评分 1–5 / workflow / quadrant / smart date 7 种 / period);InlineTagInput 编辑;颜色三级回退 |
-| 搜索 | SQLite FTS5 文件名 + 标签(trigram)+ 全文;高级查询 `SearchQuery` 10 字段;保存搜索 |
-| 缩略图 | image / svg / video / pdf / font(5 种)+ 文件夹缩略图;39 类回退图标 |
-| 主题 | **11 种**(3 经典 + 8 策划);`'system'` 必须先解析再流入 MUI |
-| 扩展 | **8 个内置**(drawio / excalidraw / font / heic / html / image / json / text 查看器与编辑器);修订历史;右键 Open With |
-| AI / MCP | 可选的本机 MCP 服务器(**21 个工具**),支持搜索、建索引、打标、智能标签目录、添加位置、整理与打包 |
+| 位置管理 | 本地文件夹、只读标记与最近访问 |
+| 浏览 | 目录树、面包屑、虚拟滚动与全局递归深度 |
+| 视角 | 列表、网格、画廊、任务（看板 / 矩阵 / 甘特图）、日历、地图、目录可视化、标签云与知识图谱 |
+| 标签 | `wsd.json` 聚合 sidecar、智能标签互斥族、内联编辑与颜色回退 |
+| 搜索 | SQLite FTS5 文件名 / 路径 / 标签 / 全文搜索，高级筛选与保存搜索 |
+| 缩略图 | 图片、SVG、视频、PDF、字体与文件夹缩略图，以及类型回退图标 |
+| 主题 | 跟随系统、明暗主题与 8 套策划主题 |
+| 扩展 | 8 个内置查看器 / 编辑器、修订历史与 Open With |
+| AI / MCP | 可选本机 MCP 服务器，21 个工具覆盖搜索、读取、打标、整理与打包 |
+| 局域网 | 可选的会话级只读访问，手机浏览器可浏览、搜索、预览与下载 |
 
 ### 技术栈
 
 | 层 | 技术 |
 |---|---|
 | 桌面外壳 | **Electron** 42 |
-| UI 框架 | **React** 18 |
-| 语言 | **TypeScript** 5.9(`jsx: react-jsx`、`module: CommonJS`)|
-| UI 组件 | **MUI** 9 + Emotion |
-| 状态 | **Redux** + react-redux(纯 reducer,无 Toolkit)|
-| 持久化 | **redux-persist**(走主进程同步 IPC)|
-| 国际化 | **i18next** + react-i18next(`common` namespace,en / zh / zh-TW / ja / ko)|
-| 搜索索引 | **SQLite FTS5**(每个位置一个 `index.db`)|
-| 构建 | **Webpack** 5 + ts-loader,`webpack-merge` 多目标 |
+| UI | **React** 18、**TypeScript** 5.9、**MUI** 9 + Emotion |
+| 状态 | **Redux** + react-redux + **redux-persist** |
+| 持久化 | 主进程 IPC 原子写盘；每个位置使用独立的 **SQLite FTS5** 索引 |
+| 国际化 | **i18next** + react-i18next（英 / 简中 / 繁中 / 日 / 韩） |
+| 构建 | **Webpack** 5 + ts-loader，独立构建主进程、渲染层、扩展与移动端 |
 | 打包 | **electron-builder** |
 
-### 安全模型
+### 架构与安全
 
-`contextIsolation: true`、`nodeIntegration: false`、`sandbox: true`。渲染层只通过 preload
-暴露的 `window.whale` 桥接触系统能力;所有文件 IO 在主进程,统一走 `assertWithinAllowedRoot`。
-详见 [docs/13-security.md](docs/13-security.md)。
+应用采用三进程模型：主进程负责全部文件 IO、SQLite 索引、worker、自定义协议以及
+MCP / 局域网服务；preload 只暴露受控的 `window.whale` 桥；React 渲染层负责 UI 与前端
+域逻辑。`src/shared/` 保存双方共享的类型与纯函数，`src/extensions/` 和 `src/mobile/`
+分别是沙箱扩展与局域网只读客户端。
+
+渲染层不能直接使用 Node，必须保持 `contextIsolation: true`、`nodeIntegration: false`、
+`sandbox: true`；文件 IO 由主进程的 allowed roots 约束。详见
+[docs/01-architecture.md](docs/01-architecture.md) 与
+[docs/13-security.md](docs/13-security.md)。
 
 ### 通过 MCP 接入 AI 客户端
 
-WhaleTag 可以通过本机 **Streamable HTTP MCP 服务器**,把已打开的位置提供给外部 AI
-客户端。21 个工具覆盖搜索、建索引与正文抽取、标签与描述、智能标签目录、添加位置、文件整理和
-ZIP 打包;所有路径仍受 allowed roots 约束。服务器**默认关闭且只读**,只监听
-`127.0.0.1`,并要求 Bearer token。文件级变更和添加位置需要在 WhaleTag 中明确批准;
-只需要搜索和读取时请保持只读,确需修改元数据或文件时再关闭。
+可选的 **Streamable HTTP MCP 服务器**把已打开的位置提供给外部 AI 客户端。服务器
+**默认关闭且只读**，只监听 `127.0.0.1`，并要求 Bearer token。只需要搜索和读取时请保持
+只读；文件级变更和添加位置需要在 WhaleTag 中明确批准。
 
-1. 启动 WhaleTag,打开 **设置 → MCP 服务器**。
-2. 开启服务器,复制设置页显示的**实际 endpoint** 和 token。搜索/只读 agent 保持只读;
-   确需写入时再关闭只读开关。
-3. 在 ZCode、Claude Desktop 等 Streamable HTTP 客户端中添加:
+1. 打开 **设置 → MCP 服务器**，开启服务并复制实际 endpoint 与 token。
+2. 在 ZCode、Claude Desktop 等 Streamable HTTP 客户端中添加：
 
 ```json
 {
@@ -299,19 +268,16 @@ ZIP 打包;所有路径仍受 allowed roots 约束。服务器**默认关闭且�
 }
 ```
 
-`7433` 是默认端口;被占用时 WhaleTag 会选择随机空闲端口,因此以设置页显示的实际
-endpoint 为准。客户端使用 MCP 期间 WhaleTag 必须保持运行;应用重启后需要重连,endpoint
-或 token 变化后也要同步更新客户端配置。
+默认端口为 `7433`，被占用时会选择空闲端口，因此以设置页为准。客户端使用 MCP 期间
+WhaleTag 必须保持运行；应用重启后需要重连，endpoint 或 token 变化后也要更新配置。
 
-Agent 应先调用 `whale_roots` 获取位置与索引状态,每个位置的 `hint` 会写明下一步。文件/标签索引
-缺失时,`whale_build_index` 可以直接建索引,不必让用户去 WhaleTag 界面点按钮(它是写操作,需要
-开启 MCP 写入);已有重建在进行时,搜索工具会先等它完成。语义打标前调用
-`whale_smart_tag_catalog`;经用户批准后,`whale_add_location` 无需重启 WhaleTag 即可
-添加目录。完整工具说明、审批规则和生命周期见 [docs/21-mcp.md](docs/21-mcp.md)。
+Agent 应先调用 `whale_roots` 并按各位置的 `hint` 建索引；语义打标前调用
+`whale_smart_tag_catalog`。完整工具、写入规则、审批与生命周期见
+[docs/21-mcp.md](docs/21-mcp.md)。
 
 ### 前置要求
 
-- **Node.js** ≥ 22.13(`^22.13.0 || >=24.0.0`)
+- **Node.js** ≥ 22.13（`^22.13.0 || >=24.0.0`）
 - **npm**
 
 ### 安装
@@ -322,50 +288,41 @@ npm ci
 npx electron-rebuild -f -o better-sqlite3
 ```
 
-> 首次安装会下载 Electron 二进制(体积较大)。
->
-> `better-sqlite3` 是 V8/ABI 绑定模块(不是 N-API):`npm install` 装的是跑 npm 的那个
-> Node 的 prebuilt 二进制,Electron 加载会报 `NODE_MODULE_VERSION` 不匹配。每次安装后
-> (以及每次升级 Electron 后)重跑上面那行 `electron-rebuild`;`npm run dev` 与测试
-> 运行器会自动检查。详见 [docs/09-known-issues.md](docs/09-known-issues.md) §4。
+首次安装会下载 Electron 二进制。`better-sqlite3` 是 V8/ABI 绑定模块而非 N-API，每次安装
+及升级 Electron 后都要重跑 `electron-rebuild`，否则会出现 `NODE_MODULE_VERSION` 不匹配。
+`npm run dev` 与测试运行器也会检查 ABI；详见
+[docs/09-known-issues.md](docs/09-known-issues.md) §4。
 
-### 开发模式(热重载)
+### 开发模式
 
 ```bash
+unset ELECTRON_RUN_AS_NODE  # 必须清理，否则 Electron 会退化成纯 Node
 npm run dev
 ```
 
-这会:构建一次主进程 → watch 主进程(`electronmon` 自动重启 Electron)→ 在
-`http://localhost:4002` 启动渲染层 dev server → 启动 Electron 指向 dev server。
-渲染层每次保存即热重载;主进程改动会重启 Electron。
+该命令先构建主进程与扩展，再 watch 主进程和移动端，在 `http://localhost:4002` 启动渲染层
+dev server，并通过 `electronmon` 启动 Electron。渲染层保存后热重载，主进程改动会重启
+Electron。
 
-> dev 启动硬约束:务必确保 shell 里 **`ELECTRON_RUN_AS_NODE` 已 unset**——残留值会让
-> Electron 退化成纯 Node,主进程不启动。详见 [docs/09-known-issues.md](docs/09-known-issues.md)。
-
-### 生产构建
+### 构建与打包
 
 ```bash
-npm run build      # 构建主进程 + 扩展 + 渲染层到 release/app/dist
-npm start          # 运行生产构建
+npm run build        # 主进程 + 扩展 + 渲染层 + 移动端 → release/app/dist
+npm start            # 运行生产构建
+
+npm run package      # 当前平台安装包
+npm run package:win  # Windows（nsis）
+npm run package:mac  # macOS（dmg）
+npm run package:linux  # Linux（AppImage）
 ```
 
-### 打包安装器
-
-```bash
-npm run package        # 当前平台
-npm run package:win    # Windows (nsis)
-npm run package:mac    # macOS (dmg)
-npm run package:linux  # Linux (AppImage)
-```
-
-输出在 `release/build/`。
+安装包输出到 `release/build/`。
 
 ### 文档
 
-`docs/` 下按模块描述**当前代码行为**(不是变更记录)。入口是 [plan.md](plan.md),
-它索引了 `docs/01-*.md` … `docs/21-*.md` 各模块文档;设计语言(布局尺寸、组件规格、配色意图)在
-[docs/10-ui.md §14](docs/10-ui.md)。
+模块文档入口是 [plan.md](plan.md)。`docs/` 描述**当前代码行为**，不记录历史变更；布局与
+设计 token 见 [docs/10-ui.md](docs/10-ui.md)。
 
 ### 许可证
 
-MIT。第三方声明(如内置的 FFmpeg,GPL-3.0)在 [LICENSES/](LICENSES/)。
+MIT。第三方声明（包括 GPL-3.0 的内置 FFmpeg）见 [LICENSES/](LICENSES/)。

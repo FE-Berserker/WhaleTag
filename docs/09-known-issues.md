@@ -43,7 +43,7 @@ npm run dev
 
 - `pinUserDataToProductName()` 在 `whenReady` 之前 pin 到 `%APPDATA%/<productName>`
 - 字段级迁移(sanitize / migrate)逐键比较,**真改了才分配新对象**
-- 写 `<key>.json.tmp` + `renameSync`,失败 re-throw 不再静默
+- 经异步 IPC 调用 `atomicWriteText`：唯一临时文件 + `datasync` + `rename`，失败 re-throw 不再静默
 - `storage.ts` IPC 全部 try-catch,失败 `Promise.reject`
 - 读失败不再按"无数据"处理:非 ENOENT 上抛,renderer 暂停 persistor 并提示,避免默认值回写覆盖;写盘每会话保留一份 `.json.bak`(2026-11-23)
 
@@ -121,7 +121,7 @@ Edit 工具在 Windows 偶发写入 `\0` null 字节。修法:用 Write 重写�
 
 ## 9. 路径处理(macOS / Windows / 云)
 
-- 三形态归一(Mac/Linux `\`、Windows `\ `、云 `/` 无盘符)
+- 三形态归一：macOS/Linux `/`、Windows `\`、云 `/`（无盘符）
 - 比较前两侧统一去尾分隔符
 - 大小写按平台归一:win32/darwin 折叠、linux 精确(与主进程 [path-fold.ts](../src/main/path-fold.ts) 一致;`isSameOrDescendantPath` 的 `caseInsensitive` 参数可显式覆盖)
 - 平台策略只此一份:共享 [src/shared/path-fold.ts](../src/shared/path-fold.ts) 定义 `isCaseInsensitivePlatform` / `foldPath` / `isSameOrDescendantPath`;主进程 [path-fold.ts](../src/main/path-fold.ts) 用 `process.platform` 绑定默认参数,渲染层 [path-util.ts](../src/renderer/services/path-util.ts) 镜像同一策略(platform 优先、UA 兜底),dir-watcher 的全文索引根判断也改用它(不再自带无条件 lowercase 版本)

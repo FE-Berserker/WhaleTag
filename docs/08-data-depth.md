@@ -6,7 +6,7 @@
 
 ## 1. 单一数据源
 
-[src/renderer/hooks/DirectoryContentContextProvider.tsx](../src/renderer/hooks/DirectoryContentContextProvider.tsx) 是**所有 9 个有效视角**消费的同一份数据。L11 起拆成**两个 context**,让只读数据的消费者不被 loading/sort/视角等 UI 字段变化连带重渲染(反之亦然):
+[src/renderer/hooks/DirectoryContentContextProvider.tsx](../src/renderer/hooks/DirectoryContentContextProvider.tsx) 是**所有 9 个有效视角**消费的同一份数据，拆成**两个 context**，让只读数据的消费者不被 loading/sort/视角等 UI 字段变化连带重渲染（反之亦然）：
 
 - **`DirectoryContentContext`(meta)** —— 只在 entries / sidecar 投影内容变化时变（重新扫描或成功写盘后的本地 patch），单纯排序不变。hook:`useDirectoryContent()`。
 - **`DirectoryUIContext`(ui)** —— 只在**加载/排序/视角/尺寸/用户动作**时变。hook:`useDirectoryUI()`。
@@ -39,13 +39,13 @@ interface DirectoryUIValue {
 type DirectoryContentContextValue = DirectoryContentMetaValue & DirectoryUIValue;
 ```
 
-三个 Map 由**单趟遍历未排序 entries**产出(M8,曾三趟独立 useMemo)。`entries` / `dirs` 的排序只改变显示数组；标签、描述、地理三张 Map 依赖未排序条目与 `sidecarsByPath`，因此翻转排序不会重建这些内容投影。
+三个 Map 由**单趟遍历未排序 entries**产出。`entries` / `dirs` 的排序只改变显示数组；标签、描述、地理三张 Map 依赖未排序条目与 `sidecarsByPath`，因此翻转排序不会重建这些内容投影。
 
 **保存后的本地 patch**：`TagMetaContextProvider` 的 `save` / `saveMany` 仍先经过原有写盘与全部 settled 合同；单文件保存成功、或批量中的每个成功路径，才调用 `applySidecarUpdates` 局部更新 `sidecarsByPath`。条目的数组与对象引用保持不变，递归视图也不会为标签保存再跑 `listDirectoryRecursive` / sidecar 全量 IPC；失败路径不 patch，完整错误与 `updatedCount` 仍按原合同上抛。补丁记录保存完成时的 load 序号：此前已经在途的读取会用本地补丁覆盖旧快照，保存完成后才启动的读取则以磁盘为准，让其他程序的外部更新正常生效。最新 load 无论成功或失败，settle 后都会清理已终结的补丁；由单调 load 序号判定为过期的请求整份丢弃，不能覆盖新目录或新补丁。外部 watcher 事件之后仍按 §2 的合并规则做最终磁盘对账。
 
 **Map 全部以 `entry.path` 作 key**(取代 basename),同名跨目录文件互不污染。`FileList`、`PropertiesTray`、`EntryCard`、`GridCell`、`MapiqueView`、`TagCloudView`、`KnowledgeGraphView`、`kanban.ts` 的 `bucketEntries` 等所有消费方都用 `e.path` 查。
 
-`aggregateRecursiveEntries(visible, sidecars)` 纯函数保留在 [src/renderer/domain/recursive-entries.ts](../src/renderer/domain/recursive-entries.ts),可单测。
+`aggregateRecursiveEntries(visible, sidecars)` 纯函数保留在 [src/renderer/domain/recursive-entries.ts](../src/renderer/domain/recursive-entries.ts)，仅供测试；生产投影由 Provider 创建。
 
 ## 2. 全局递归深度 `viewDepth`
 
@@ -58,7 +58,7 @@ type DirectoryContentContextValue = DirectoryContentMetaValue & DirectoryUIValue
 
 **视图消费**:
 
-- 深度 = 1:走现有 `listDirectory` + 单 `ipcApi.readSidecarsDetailed(dir, names)`,行为等同历史(逐像素一致承诺)
+- 深度 = 1：走 `listDirectory` + 单 `ipcApi.readSidecarsDetailed(dir, names)`，只读取当前目录。
 - 深度 > 1:走 `listDirectoryRecursive(currentDirectoryPath, { maxDepth: viewDepth })` + 批量 `ipcApi.readSidecardsForPathsDetailed(allPaths)`;`aggregateRecursiveEntries`([recursive-entries.ts](../src/renderer/domain/recursive-entries.ts))已无生产调用,只剩测试在用
 
 **性能护栏**:
@@ -71,20 +71,19 @@ type DirectoryContentContextValue = DirectoryContentMetaValue & DirectoryUIValue
 
 ## 3. 批量 sidecar 读取 IPC
 
-[src/main/ipc/meta.ts](../src/main/ipc/meta.ts) 注册 `sidecar:readForPathsDetailed` handler(入参逐个过 `assertWithinAllowedRoot`,任一路径在已配置位置之外整批拒绝);主进程侧 [src/main/sidecar.ts](../src/main/sidecar.ts) 的 `readSidecardsForPathsDetailed(paths)` 并行执行两遍:
+[src/main/ipc/meta.ts](../src/main/ipc/meta.ts) 注册 `sidecar:readForPathsDetailed` handler；入参逐个过 `assertWithinAllowedRoot`，任一路径在已配置位置之外整批拒绝。主进程 [src/main/sidecar.ts](../src/main/sidecar.ts) 的 `readSidecardsForPathsDetailed(paths)` 采用**单趟按目录读取**：
 
-- **Pass 1**(并行 `Promise.all`):按父目录分组,每个目录 bulk 读 `wsd.json`
-- **Pass 2**(并行 `Promise.all`,仅当 Pass 1 后仍有 `missing` 时):凡 wsd.json 没命中的 path,逐个调 `readSidecar(filePath)`(内部已经实现"先试 wsd.json → 失败就 withLock(loadFilesOrMigrate) 读 legacy per-file")
+1. 按 `path.dirname` 分组，记录每个目录要查询的 basename。
+2. 通过 `Promise.allSettled` 对每个目录调用一次 `readSidecarsDetailed(dir, names)`；单目录失败不影响其他目录，错误进入 `issues`。
+3. 目录没有 `wsd.json` 时，由 `withLock(dirPath, () => loadFilesOrMigrate(dirPath))` 慢路径读取并折叠 legacy per-file sidecar；可写位置可迁移到 `wsd.json`，只读位置只合并到内存。**没有 Pass 2、missing 集合或逐文件 `readSidecar` 重试。**
 
-**性能**:深度 = 5 + 50 子目录实测从 50 IPC → 1 IPC,2.5-10s → 100-300ms。
+这把每个目录一次 IPC 合并为一次批量 IPC，同时保留目录级 `wsd.json` 读取的摊销与 legacy 兼容。
 
-**回归**:旧 `.whale/<file>.json` legacy per-file sidecar 在新加 tag 之前 dir 没有 `wsd.json`,Pass 2 仍正确读出。
+## 4. IPC 注册与命名约束
 
-## 4. IPC 注册教训
+`readSidecardsForPathsDetailed` 定义在 `sidecar.ts`，handler 在 [src/main/ipc/meta.ts](../src/main/ipc/meta.ts) 注册，由 [src/main/ipc/index.ts](../src/main/ipc/index.ts) 调用 `registerMetaHandlers()`。新增 IPC 模块必须同步两处：在 `src/main/ipc/index.ts` 调用注册函数，并在 `src/main/ipc.test.ts` 的 `IPC_MODULE_SPECS`（每个用例前清 require 缓存的模块清单）登记。
 
-`readSidecardsForPathsDetailed` 定义在 `sidecar.ts`,handler **必须** 真正注册——现在在 `src/main/ipc/meta.ts`(`ipcMain.handle('sidecar:readForPathsDetailed', ...)`,由 `src/main/ipc/index.ts` 调用 `registerMetaHandlers()`;出 N12 bug 时注册点还在 `ipc.ts`)。N12 教训:曾因主进程漏注册,深度≥2 时所有 tag 静默丢失。新增 IPC 模块时记得同步两处:`src/main/ipc/index.ts` 里调用它的注册函数,`src/main/ipc.test.ts` 的 `IPC_MODULE_SPECS`(每个用例前清 require 缓存的模块清单)里加上它。
-
-`preload.ts` 暴露的桥名是 `readSidecardsForPathsDetailed`(`cards`,沿用早期 `sidecar.ts` 的拼写混乱,**不纠**:改名要同时动渲染层调用点、preload 与文档)。注意拼写并不统一——主进程函数 `readSidecars` / `readSidecarsDetailed` 是 `cars`,而 `readSidecardsForPaths` / `readSidecardsForPathsDetailed` 是 `cards`。
+`preload.ts` 暴露的桥名是 `readSidecardsForPathsDetailed`（`cards`，沿用现有拼写，**不改名**）。主进程函数 `readSidecars` / `readSidecarsDetailed` 用 `cars`，而 `readSidecardsForPaths` / `readSidecardsForPathsDetailed` 用 `cards`；改名必须同时修改渲染层、preload、共享类型与文档。
 
 ## 5. 排序行为
 
@@ -94,7 +93,7 @@ type DirectoryContentContextValue = DirectoryContentMetaValue & DirectoryUIValue
 - **不存在**"深度 > 1 改 path-based sort"与 `sortByPathHint` i18n 键 —— 该行为目前**未实现**
 - size / modified / extension 语义不变
 
-**已知 bug / 缺口**(代码层面):点击 TagCloud / KG 标签 → 切到列表可能要看完整个递归集才能过滤到对应文件,但**当前按 basename 过滤**,同名跨目录会正确命中(走 path-keyed map)。**H.22 根治**:`aggregateRecursiveEntries` 已是 path-keyed。
+标签点击后的过滤按 `entry.name` 匹配文件名；path-keyed Map 只保证同名文件的元数据互不污染，不代表按完整路径过滤。生产实现见 §1 的 Provider，不能由仅测试使用的 `aggregateRecursiveEntries` 推断。
 
 ## 6. 目录 / 文件分离
 
@@ -108,7 +107,7 @@ context 暴露:
 
 - 工具栏 Refresh 按钮旁 spinner(loading 状态)
 - FileList 容器半透明 Backdrop(loading 期间)
-- **FileList 内容区顶部 `<Alert severity="warning">`**([FileList.tsx](../src/renderer/components/FileList.tsx) 第 943 行起):context `recursiveTruncated` 触发,**在 header 之上、各视角 body 之上,对所有视角都显**(unconditional on viewMode——list / grid / gallery / Kanban / Matrix / Gantt / Calendar / Mapique / TagCloud / KG / FolderViz 全覆盖;各视角根组件不需要自带 Alert,因为它在共享的 FileList 容器顶部)。
+- **FileList 内容区顶部 `<Alert severity="warning">`**([FileList.tsx](../src/renderer/components/FileList.tsx) 的 `recursiveTruncated` 分支):**在 header 之上、各视角 body 之上，对所有视角统一显示**；各视角根组件无需重复渲染 Alert。
 - Mapique 的 in-flight loading 经 FileList 新增 `loading` prop 透传
 
 ## 8. 工具栏 Slider
@@ -123,15 +122,14 @@ context 暴露:
 ## 9. 空 / 边界
 
 - `currentDirectoryPath === ''`(无 location 选中)提前 return 清空状态,不进 IPC
-- 单层空子目录场景下深度 1 ≡ 深度 2 的 `entries` / `tagsByName` / `visible` —— 目前没有专门的等价性测试(本文曾引用的 `viewDepthEquivalence.test.ts` 不存在);深度切换的关键路径由 [DirectoryContentContextProvider.test.tsx](../src/renderer/hooks/DirectoryContentContextProvider.test.tsx) 覆盖(空递归扫描回读根 wsd、递归 sidecar 保留、隐藏后代剪枝、过期结果丢弃)
+- 单层空子目录场景下深度 1 ≡ 深度 2 的 `entries` / `tagsByName` / `visible`，目前没有专门的等价性测试；深度切换关键路径由 [DirectoryContentContextProvider.test.tsx](../src/renderer/hooks/DirectoryContentContextProvider.test.tsx) 覆盖（空递归扫描回读根 wsd、递归 sidecar 保留、隐藏后代剪枝、过期结果丢弃）。
 - 深度 5 的大工程目录(`node_modules`)有 200-500ms 扫描延迟 + 截断 + loading 反馈,可感知但不卡死
 
-## 10. 历史清理
+## 10. 深度设置存储
 
-老的 per-view 深度设置已废弃并迁到全局 `viewDepth`。`whale.folderViz.<id>` / `whale.tagCloud.<id>` / `whale.kg.<id>` 里遗留的 `maxDepth` 字段**没有启动清理**:三个视图启动时只读各自其余字段(`vizType` 等),遗留字段留在 localStorage 里无害。`vizType` 在 folderviz 仍保留 per-location localStorage。
+各视角独立的深度设置已统一到全局 `viewDepth`。`whale.folderViz.<id>` / `whale.tagCloud.<id>` / `whale.kg.<id>` 中遗留的 `maxDepth` 字段不会在启动时清理，但也不再读取，留在 localStorage 中无害；`vizType` 在 FolderViz 仍按位置保存。
 
 ## 11. 已知取舍
 
-- **结果缓存** ✅ 已做(2026-07-14,P1-3)—— `listDirectoryRecursive` 的 `DirEntry[]` 现缓存到 `<dir>/.whale/index-recursive/d<depth>.json`([recursive-cache.ts](../src/main/recursive-cache.ts))。**只缓存 scan**(sidecar 读留后续)。失效:读时 `dirPath`+`folderMtime` 双守卫 + 6 个 fs-op 钩子(delete/rename/move/copy/importExternal/mkdir)清祖先。对 renderer 透明(IPC 仍返 `DirEntry[]`)。详见 [docs/15 P1-3](./15-perf-audit.md)。
-- 每文件夹深度覆盖(像视角 / 尺寸存 `wsm.json`)—— 不做,真需要再补 per-folder override
-- `useRecursiveEntries` hook(老)已删除,4 个原使用方(TagCloud / KG / Mapique / FolderViz)grep 不到 import(R4,2026-07-01)
+- **递归扫描缓存**：`listDirectoryRecursive` 把 `DirEntry[]` 缓存到 `<dir>/.whale/index-recursive/d<depth>.json`（[recursive-cache.ts](../src/main/recursive-cache.ts)），只缓存 scan，不缓存 sidecar。读取时以 `dirPath` + `folderMtime` 双守卫校验；delete / rename / move / copy / importExternal / mkdir 六类 fs-op 钩子清理祖先缓存。对 renderer 透明，IPC 仍返回 `DirEntry[]`。
+- 不支持按文件夹覆盖深度；如确有需求，再考虑与视角、尺寸一样写入 `wsm.json`。

@@ -46,7 +46,7 @@ loadExifProcessed(rootPath)                 // 查询(IPC `exif:load-processed`)
 
 **侧车读失败不擦标签**:遍历时若某个目录的 `wsd.json` 读不出(损坏 / 权限),`buildIndex` 仍会返回该目录的文件,但每条带 `tagsUnreadable: true`——此时 `tags` 只有文件名里解析出的标签。`ingestFiles` 对带该标记的行**保留数据库里已有的 tags**(`ON CONFLICT ... tags=CASE WHEN @keep_tags THEN files.tags ELSE excluded.tags END`),并且不做"签名未变就跳过"的优化(partial 视图永远算不上未变)。这样一次瞬时读失败不会把位置里的标签从搜索/标签过滤里抹掉;下次读取成功时仍以侧车为准(清空标签会真正清空)。
 
-**根目录不可读 ≠ 全部删除**:删除 pass 只在 `complete` 时运行,而 `complete` 曾把根目录自身的 ENOENT 也当成"子目录真的没了"——网络盘/外接盘未挂载时启动,该位置在索引里的全部行会被删掉,且 `ready = count > 0` 变 false 后 watcher 不再重建,盘回来也不自愈。现在根目录读取失败与子目录一样进 `unreadable`(`dir === rootPath || !isVanished(error)`),`complete=false` 时不执行删除。
+**根目录不可读 ≠ 全部删除**：删除 pass 只在 `complete` 时运行。根目录读取失败与子目录一样进入 `unreadable`（`dir === rootPath || !isVanished(error)`），因此网络盘 / 外接盘未挂载时 `complete=false`，不会删除该位置的全部索引行；盘恢复后仍可重建。
 
 ## 3. 即时搜索(UI 行为)
 
@@ -71,7 +71,7 @@ loadExifProcessed(rootPath)                 // 查询(IPC `exif:load-processed`)
 - AND / ANY 逻辑
 - 多个 condition 组合
 
-`SearchQuery` 字段(`search-query.ts:17-35`):`text, tags, tagMatch, excludeTags, type, extensions, sizeMinBytes, sizeMaxBytes, modifiedAfter, modifiedBefore`(共 10 字段)。renderer 经 `-/services/search-filter` 薄 shim (`src/renderer/services/search-filter.ts`) 转发到 `src/shared/search-query.ts`,shim 不再加工。
+`SearchQuery` 定义于 [search-query.ts](../src/shared/search-query.ts)：`text, tags, tagMatch, excludeTags, type, extensions, sizeMinBytes, sizeMaxBytes, modifiedAfter, modifiedBefore`。renderer 经 `services/search-filter` 薄 shim（[search-filter.ts](../src/renderer/services/search-filter.ts)）转发到 shared，不额外加工。
 
 结果在主进程拼 SQL → 返回带 snippet 的条目列表。`text` 不足 3 字符时不走 `files_fts`(trigram 至少要 3 字符),改用 `name LIKE ? ESCAPE '\'` 的子串扫描 —— 转义符必须是单引号字面量,写成 `ESCAPE "\\"` 会被 SQLite 当标识符解析,每个 1–2 字符的查询都会抛 `no such column`。
 
@@ -112,11 +112,11 @@ loadExifProcessed(rootPath)                 // 查询(IPC `exif:load-processed`)
 - 索引丢失单事务原子性(可接受,缓存可重建)
 - **`fulltext_fts` 不换 trigram 分词器(已知取舍)**:trigram 能让 CJK 子串查询走索引,但每份已有索引都要重建一次、索引体积约 3.5×,而且它同样答不了 2 字查询;现在的 `content LIKE` 扫描在索引 worker 里约 1 ms/MB 正文,凑满 100 条即提前收手。
 - **`index.db` 还没有 schema 版本号 / 迁移(已知取舍)**:至今 schema 未变过,改表结构时需要靠"索引可重建"这条兜底(删 `.whale/index.db` 重建),没有版本检测。
-- 主进程 SQLite 阻塞**已解决**:索引 / 全文 / EXIF 管线迁入 `utilityProcess` 子进程(`serviceName: 'whale-index'`,入口 `src/main/index-worker.ts`,宿主 `index-worker-host.ts`)。better-sqlite3 的 `openDbs` 缓存 scoped 到该子进程,主进程事件循环不再被同步 DB 调用阻塞;批让步(`INGEST_BATCH=1000` / `setImmediate` / `mapWithConcurrency`)在子进程内沿用。设计 / 排坑见 [docs/15 P0-2](./15-perf-audit.md);`assertWithinAllowedRoot` 仍在主进程校验,不信任 renderer、不下游重复。
+- **SQLite 在 worker 中执行**：索引 / 全文 / EXIF 管线位于 `utilityProcess`（`serviceName: 'whale-index'`，入口 `src/main/index-worker.ts`，宿主 `index-worker-host.ts`），同步 DB 调用不阻塞主进程。better-sqlite3 的 `openDbs` 缓存 scoped 到该子进程；批让步（`INGEST_BATCH=1000` / `setImmediate` / `mapWithConcurrency`）也在子进程内执行。`assertWithinAllowedRoot` 仍在主进程校验，不信任 renderer、不在下游重复。设计 / 排坑见 [docs/15 P0-2](./15-perf-audit.md)。
 
-## 10. 架构审阅遗留(2026-07-18,已闭环)
+## 10. 索引一致性与边界
 
-> 本节只留"当前形态下仍会踩的坑";实现细节见 §1 / §2 / §3,逐轮证据见 [docs/19](./19-code-audit.md)。
+> 本节列出当前实现的关键约束；实现细节见 §1 / §2 / §3，历史证据见 [docs/19](./19-code-audit.md)。
 
 - **DB 连接生命周期**：`index:close` 关连接、`index:shutdown` 干净 close（WAL checkpoint）;`before-quit` 两段式先 `shutdownIndexWorker()`（1s 超时兜底）。
 - **变更 → 重建**：仅当 `index:status.exists` 为真才重建（1.5s 去抖、per-root in-flight、dirty 补跑、失败按 1.5s 起翻倍到 60s 退避）;fulltext 仅当 `fulltext:has` 为真;`.whale/**` 回声过滤;Linux 无 recursive 时 per-dir 监听（上限 4096）。**监听句柄按位置的规范拼写打开**（`fs.realpathSync.native`:展开 8.3 短名与链接）——`fs.watch` 报的名字相对于交给它的路径,libuv 在 Windows 上还按该路径的长度从规范路径里截名字;位置用短名拼写（GitHub runner 的 `os.tmpdir()` 即 `C:\Users\RUNNER~1\…`）时报回的全是长路径的尾巴,广播里是不存在的路径、正文索引永远等不到自己的重建。监听表、广播的 `rootPath` 与发给索引的路径仍用配置里的拼写（[docs/09](./09-known-issues.md) §39）。退避期间持续到来的变更不会把定时器重置回 1.5s 去抖 —— 已排队的重试按原退避继续,反复抖动的目录不会把退避永久压平。`whenIndexSettled(rootPath, timeoutMs, kind)` 让调用方等这段去抖与进行中的重建结束(返回 `idle` / `timeout` / `error` / `unwatched`:上一次重建失败、只剩退避重试时为 `error`,不让人白等),`indexSyncState(rootPath, kind)` 只查不等;`kind` 为 `'files'`(默认,文件/标签索引)或 `'fulltext'`(位置内的正文索引根),两种索引各等各的——正文重建再慢也不拖住文件/标签搜索,反之亦然;增量正文构建要读文件清单,所以文件/标签索引欠着重建时 `'fulltext'` 也算未就绪,两者任一在失败即为 `error`。MCP 的文件/标签搜索在查询前用它,查询不再抢在去抖窗口内已排队的重建之前读到旧结果(见 [docs/21](./21-mcp.md) §5)。**手动全量重建撤销失败态**:不带 `paths` 的 `index:build`(界面 Build index、MCP `whale_build_index`)成功后调 `noteManualRebuild(rootPath)`,`fulltext:build` 成功后调 `noteManualFulltextRebuild(rootPath)`——清掉失败计数,并把还挂着的退避重试提前到普通去抖(失败之后攒下的变更照常落地)。不清的话,重建已经成功的位置还会在最长一分钟里继续报 `error`、继续劝客户端重建。

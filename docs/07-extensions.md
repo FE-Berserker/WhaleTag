@@ -50,11 +50,11 @@ src/extensions/
 
 **发现与注册**:[scripts/build-extensions.js](../scripts/build-extensions.js) 扫描 `src/extensions/*/manifest.json`,Webpack 打包,生成 `registry.json`。
 
-**代码分割与产物布局**:[webpack.config.extensions.ts](../.erb/configs/webpack.config.extensions.ts) 为 8 个扩展分别创建 compiler;每个 compiler 的 `output.path` 是 `dist/extensions/<extId>/`,`output.chunkFilename` 是 `chunks/[id].[contenthash].js`、`publicPath: ''`,并使用 `parser.javascript.dynamicImportMode: 'lazy'` 与 `optimization.splitChunks: { chunks: 'async' }`。动态依赖因此留在异步 chunk 中,chunk 文件和运行时 URL 都以所属扩展的 `index.html` 为根解析到 `<extId>/chunks/`;独立 compiler 同时保证 splitChunks 只在单个扩展内去重,不会把共享 chunk 写到产物根目录。不能用多 entry + `[runtime]/chunks` 替代:webpack 的加载运行时会把它坍缩成字面 `_`,造成磁盘路径与请求 URL 不一致。扩展 TS 仍走 `createBase()` 的 CommonJS 编译,CSP、`whale-extension://` 协议与 manifest 契约均不变;`text-editor` 没有 async chunk。以 Excalidraw 为例:entry 7,777,059 → 1,314,536 B,132 个异步 chunk 合计 6,496,642 B;entry + chunk 合计 7,811,178 B,比拆分前单文件多 34,119 B(+0.4%),换来首屏只加载 entry 与按需 chunk,完整总量并未下降。验收不能只数文件,必须让真实 packaged Excalidraw / Mermaid 跑通并断言 requestfailed / pageerror / console error / 404 为空。
+**代码分割与产物布局**:[webpack.config.extensions.ts](../.erb/configs/webpack.config.extensions.ts) 为 8 个扩展分别创建 compiler;每个 compiler 的 `output.path` 是 `dist/extensions/<extId>/`,`output.chunkFilename` 是 `chunks/[id].[contenthash].js`、`publicPath: ''`,并使用 `parser.javascript.dynamicImportMode: 'lazy'` 与 `optimization.splitChunks: { chunks: 'async' }`。动态依赖因此留在异步 chunk 中,chunk 文件和运行时 URL 都以所属扩展的 `index.html` 为根解析到 `<extId>/chunks/`;独立 compiler 同时保证 splitChunks 只在单个扩展内去重,不会把共享 chunk 写到产物根目录。不能用多 entry + `[runtime]/chunks` 替代:webpack 的加载运行时会把它坍缩成字面 `_`,造成磁盘路径与请求 URL 不一致。扩展 TS 仍走 `createBase()` 的 CommonJS 编译,CSP、`whale-extension://` 协议与 manifest 契约均不变;`text-editor` 没有 async chunk。具体入口与 chunk 体积以当前构建输出为准；验收不能只数文件，必须让真实 packaged Excalidraw / Mermaid 跑通，并断言 requestfailed / pageerror / console error / 404 为空。
 
 **Host ↔ Extension 协议**:统一 envelope `ExtensionEnvelope<T> { protocolVersion: 1, source: 'host' | 'extension', message }`,走 `window.postMessage`。
 
-**Host → Ext 全部消息类型**(`HostMessage` 联合,`src/shared/extension-types.ts:176-186`):
+**Host → Ext 全部消息类型**([extension-types.ts](../src/shared/extension-types.ts) 的 `HostMessage` 联合):
 
 | 消息 | 用途 |
 |---|---|
@@ -122,9 +122,10 @@ CSP 不手抄在 8 份 `index.html` 里,而是由 [src/extensions/shared/csp-pol
 
 **文件打开 iframe 生命周期**:
 
-- `ExtensionHost.tsx` iframe 宿主,管理加载 / 消息桥 / 保存流程 / 工具栏;**启动看门狗**(2026-07-22):iframe 12s 内未 post `ready` → 显示可重试失败态(此前崩溃/CSP 拦截 = 永久白屏),ready 前显示加载遮罩,重试经 `retryKey` 重挂 iframe
+- `ExtensionHost.tsx` iframe 宿主，管理加载 / 消息桥 / 保存流程 / 工具栏；**启动看门狗**：iframe 12s 内未 post `ready` 就显示可重试失败态，ready 前显示加载遮罩，重试通过 `retryKey` 重挂 iframe。
 - 扩展页本身是懒加载边界：`ExtensionViewPanel` 的 chunk 加载失败时，ErrorBoundary 保留 `ExtensionTabBar`（可切换/关闭标签）和重试按钮，重试会重建被拒绝的 lazy 组件；`Suspense` fallback 用不透明背景而不是空白。`SearchBar` 的高级搜索对话框同样在加载失败后由工具栏按钮或错误提示重试；扩展页的正常 tab 切换仍复用同一个 lazy 组件，不重挂已有 iframe
-- **常驻 iframe 数量有上限**(2026-11)：此前每个 tab 各挂一个 `ExtensionHost`，只是把非活动 tab `display:none`，于是最多 8 个扩展同时常驻——drawio / Excalidraw 各是几十 MB JS heap，图片/HTML 还有解码后的位图。现在 [extension-host/tab-mount-policy.ts](../src/renderer/components/extension-host/tab-mount-policy.ts) 的 `selectMountedTabIds` 只让 `MAX_MOUNTED_TABS = 4` 个宿主存活：活动标签必挂；**dirty 标签无条件挂载**（即使超出上限——未保存缓冲区在 iframe 内，关窗 flush 也依赖该宿主注册的 save handler，卸载即丢）；余下名额按 `ExtensionTab.lastAccessed` 给最近的干净标签。未挂载的 tab 保留外层占位，再次激活时用 `tab.fileContent` 重建，走的就是"外部修改后刷新"那条路径。为此 `ExtensionHost.handleSave` 成功后调 provider 的 `markTabSavedContent(tabId, content)` 把缓存推进到磁盘字节：否则重建会用打开时的旧内容，下一次保存把旧字节写回文件（`savingFile` 里 stale 分支同样先更新缓存，因为写盘已经落地）。代价是被卸载的标签重建时扩展自身状态（滚动位置、undo 历史、未提交的表单）丢失，与外部刷新一致（§4：text-editor 刷新本来就会 `scrollTo(0)`）；活动标签与 dirty 标签不受影响。面板用"dirty 标签 id 串"的 selector 判断固定集合，打字（`dirty: true` 反复 dispatch）不会让面板重渲染
+- **常驻 iframe 有上限**：[tab-mount-policy.ts](../src/renderer/components/extension-host/tab-mount-policy.ts) 的 `selectMountedTabIds` 最多保留 `MAX_MOUNTED_TABS = 4` 个宿主：活动标签必挂，dirty 标签无条件挂载（可超过上限），其余名额按 `ExtensionTab.lastAccessed` 给最近的干净标签。未挂载标签保留外层占位，再次激活时从 `tab.fileContent` 重建；扩展自身的滚动位置、undo 历史和未提交表单会丢失，活动与 dirty 标签不受影响。
+- 保存成功后 `ExtensionHost.handleSave` 调用 `markTabSavedContent(tabId, content)` 同步缓存与磁盘字节，避免标签重建后用过期内容覆盖新保存的数据。面板用 dirty 标签 id 串选择器判断固定集合，连续打字不会导致面板重复重渲染。
 - 编辑器脏状态经 `contentChangedInEditor` 上报;Save 触发 `parentSaveDocument` → `writeFileWithRevision`。脏状态按**标签 id**（`makeTabId(filePath, extensionId)`）存放，不按文件路径：同一文件可以同时用两个扩展打开（文本编辑器 + JSON 查看器），按路径存放时两个标签会互相清除 dirty/saving，关闭其一时看起来"没有未保存修改"而丢内容。关闭确认、保存后复查、fs.watch 刷新与 flush 统一经 `isTabDirty(editState, tabId)` 读取；`pickLruEvict` 同样接收 `dirtyTabIds` 并按 `tab.id` 跳过 dirty 标签，不能只改写入端而留下按路径查询的淘汰/监听逻辑。淘汰对象是除新标签与 dirty 标签之外 `lastAccessed` 最早的那个(真按访问时间,不按列表位置;时间戳相同时偏向更早打开的标签),激活标签只更新 `lastAccessed`、不重排列表。关窗前的 flush(`extension-save-flush.ts`)永不上抛,但不再把失败吞进 console:flush 自身的 rejection 与 5s 内未 ack 的标签都会 `notifyApp` 报"保存未完成、修改仍在标签里"
 - dirty 上报是**边沿触发**：text-editor 只在 `false→true` / `true→false` 时发 `contentChangedInEditor`；保存进行中继续敲键时补发一次 revision 快照，保证宿主看到的 revision 不落后，写盘回执（`savingFile`）仍能区分 stale 与当前。宿主用 `editState[tabId]?.dirty === true` 布尔派生 selector 订阅并跳过重复 dirty 报告（不 dispatch），标签栏拆成每个 tab 单独订阅 `dirty` 的按钮组件，打字不会让整条标签栏或宿主重渲染。状态栏查找计数在文档或查询变化后 debounce 200ms 重算，不再每键 `doc.toString()` + 全文正则
 - text / drawio / Excalidraw 的保存消息带内容 `revision`，宿主在 `savingFile` 回显实际写盘版本；旧回执不能清除写盘期间新产生的 dirty，stale 写盘即使已落盘也返回 false 并明确提示最新编辑仍未保存。并发保存会提示先等待当前写入；宿主报告成功后 provider 还会从 store 复查权威 dirty，仍有新编辑就取消关闭并恢复焦点。Excalidraw 每次完成写入都把比较基线推进到实际快照，再按当前 scene 重算 dirty，编辑后撤销回该快照也可正确变干净；缺省 revision 的旧扩展保留原行为。dirty 改为边沿触发后编辑器不再逐键上报 revision，宿主把 `parentSaveDocument` 携带的 revision 也纳入保存基线（取最大值），保存期间漏掉的中间 revision 不会让当前回执被误判为 stale
@@ -178,7 +179,7 @@ CSP 不手抄在 8 份 `index.html` 里,而是由 [src/extensions/shared/csp-pol
 | image-viewer | 原生 `<img>` + Lightbox 缩放 / pan / 旋转 / `flipH` / `flipV`;`<` `>` `Space` 等快捷键。图像经 Blob URL 挂到 `<img>`(`object-url.ts` 跟踪当前 URL),换文件/出错/iframe 卸载时 `revokeObjectURL`:早先直接用 `data:` URL 且从不释放,一个目录里看过的每张图都会在 iframe 生命周期内常驻内存。CSP `img-src` 已含 `blob:` |
 | heic-viewer | libheif-js wasm 解码;大文件同步阻塞 → iframe 显示 "Decoding…"。每次解码出的 `Image` 都在 `finally` 里 `free()`(被后续加载顶掉、主图解码失败时同样释放),反复切换 HEIC 不会把 wasm 堆越吃越大 |
 
-✅ **pdf-viewer 已随 0.4.9 瘦身移除**(2026-09,连同 `shared/pdfjs-in-iframe.ts` 会话工厂、AI 框选提问管线 `askAi`/marquee/`aiDraftBus`/`AskQuestionDialog`、`requestFileBytes`/`fs:readFileRange` 字节桥、`requestPdfAsset` 资产服务)。PDF 文件本身仍受完整支持:**主进程**缩略图(`thumb-render.ts`,pdfjs 页 1 渲染)与全文索引(`fulltext.ts`)不依赖该扩展;`pdfjs-dist` 依赖与 `builder.json` asarUnpack 因此保留。
+**PDF 支持**：内置扩展中不包含 pdf-viewer；PDF 仍由主进程提供页 1 缩略图（`thumb-render.ts`）与全文索引（`fulltext.ts`），因此保留 `pdfjs-dist` 依赖及相应的 `builder.json` asarUnpack 配置。
 
 ## 6. 双层 iframe 套第三方 webapp
 
@@ -186,14 +187,17 @@ CSP 不手抄在 8 份 `index.html` 里,而是由 [src/extensions/shared/csp-pol
 
 **四件硬约束**(缺一不可):
 
-1. **`registerSchemesAsPrivileged([{scheme:'whale-extension', privileges:{standard:true, secure:true}}])`** 必须在 `app.ready` 之前(`src/main/main.ts:787`);否则 origin 是 opaque,`document.cookie` 抛 `SecurityError`
+1. **`registerSchemesAsPrivileged([{scheme:'whale-extension', privileges:{standard:true, secure:true}}])`** 必须在 `app.ready` 之前调用（[main.ts](../src/main/main.ts)）；否则 origin 是 opaque,`document.cookie` 抛 `SecurityError`
 2. **不要**给 `whale-extension://` 响应套**主窗口** CSP;`onHeadersReceived` 跳过该协议。扩展页的安全性由 `protocol.handle` 响应里的 per-extension CSP 头 + 各扩展 meta 治理(见 §1 "安全"/CSP 段),主窗口策略对 drawio 过严(会阻断 unsafe-eval/worker)
 3. build 第三方 webapp 时**不要**过滤子目录;drawio `App.main` 同步等子资源 200,失败不发 `init`
 4. 第三方 webapp 的 embed 协议经常"遗留字符串握手"+"结构化 JSON"两套;drawio 是 `proto=json` URL 参数切换
 
 Draw.io 的本地 Link/Lightbox 会请求 `drawio-assets` 目录 URL。`extension-protocol.ts` 仅把 `drawio-editor/drawio-assets` 精确根路径（含尾斜杠变体）映射到该目录的 `index.html`,其他扩展目录仍保持 EISDIR/404,不开放通用目录索引。构建时 base/lightbox 使用无尾斜杠 URL,viewer/base/lightbox 都由独立赋值固定到本地,避免 vendor `PreConfig.js` 重置与赋值顺序影响。
 
-**Excalidraw 字体**:随包分发的 234 个字体文件(`dist/prod/fonts`,12.5 MB;中文手写体 Xiaolai 按 unicode-range 拆成 209 个子集)在打包版里**正常加载**:Excalidraw 用 `FontFace` + `url()` 从 `whale-extension://excalidraw-editor/fonts/…` 取字体,`document.fonts` 只拉 unicode-range 命中文档字符的子集。2026-11-25 在打包版实测:英文手写体(Excalifont / Virgil)与中文手写体(Xiaolai,默认手写体遇到汉字时的回退)都从本地加载成功,响应 `200 application/octet-stream`,`document.fonts.check` 为真。两个容易误判的现象:`whale-extension://` 不支持 `fetch()`(`supportFetchAPI` 未开启),bundle 里用 `fetch()` 取字体的只有导出 SVG 时内嵌字体那一条路径(`generateFontFaceDeclarations`;按 bundle 代码,这条路在本 scheme 上拿不到字体字节),不影响画布渲染;每个字体的源列表是「本地 URL,上游 esm.sh 回退 URL」,注册时浏览器对回退 URL 做策略求值,每个字体文件各报一次 `Loading the font 'https://esm.sh/…' violates … "font-src …"` 并记为 `csp` 失败请求(约 230 条),与该字体是否被用到无关,本地加载不受影响。打包冒烟按消息形状归类这组 CSP 错误(不把源列表写死,免得 CSP 一改脚本就过期),继续对其它 console error、pageerror、requestfailed 和 404 零容忍,不能用全局忽略字体或全部 console 来掩盖 chunk 回归。
+**Excalidraw 字体**：字体随包放在 `dist/prod/fonts`，画布通过 `FontFace` + `url()` 从 `whale-extension://excalidraw-editor/fonts/…` 加载，并按 unicode-range 只取所需子集；具体文件数量与体积以构建产物为准。注意三点：
+- `whale-extension://` 未开启 `supportFetchAPI`，导出 SVG 时 `generateFontFaceDeclarations` 通过 `fetch()` 内嵌字体的路径受此限制，但不影响画布渲染。
+- 字体源同时包含本地 URL 和上游 esm.sh 回退 URL；浏览器会对回退 URL 做 CSP 求值，即使字体未使用也可能记录 `font-src` 违规，不能据此判断本地字体加载失败。
+- 打包冒烟只按消息形状归类这组已知 CSP 报告，不把源列表写死；其他 console error、pageerror、requestfailed 和 404 仍零容忍，不能全局忽略字体或 console 错误。
 
 上游 `drawio-offline` 包不包含 `embed-static.min.js` 或 `embed.js`(只有 `embed.dev.js`),所以 `EditorUi.getHtml` 的 HTML-embed 仍有上游资源缺口；本地 Link/Lightbox 与 viewer-static 可服务不等于 HTML-embed 已修复。不要简单把 `embed.dev.js` 改名冒充正式 bundle。
 
@@ -229,8 +233,8 @@ Draw.io 的本地 Link/Lightbox 会请求 `drawio-assets` 目录 URL。`extensio
 - 编辑器(CodeMirror) Compartment 切换不触发 `contentChangedInEditor`(vs. drawio 教训)；dirty 现为边沿触发，宿主在 `parentSaveDocument` 携带 revision 时以其为保存基线，不依赖逐键消息
 - Edit 工具在 Windows 偶发写入 `\0` null 字节 → grep 报 binary file → 用 Write 重写干净
 
-## 9. 架构审阅遗留(2026-07-18)
+## 9. 宿主结构与消息边界
 
-- ✅ **god-switch 已拆**(2026-07-18):`request* → reply` 类 RPC 消息下沉到 [extension-host/rpc-cases.ts](../src/renderer/components/extension-host/rpc-cases.ts) —— 通用 `forwardRpc` helper 负责 ipcApi 调用 → 成功回包 / 错误回包,各 case 只给 reply 构造器;`createRpcHandler` 返回"是否处理"判别,非 RPC 消息回落组件内 switch。当前唯一走该通道的是 `requestHeicWasm`(HEIC wasm 读取),测试见 [rpc-cases.test.ts](../src/renderer/components/extension-host/rpc-cases.test.ts)(reply 形状 / 错误兜底 / 非 RPC 回落)。
-- ✅ **消息来源双向收紧**(2026-12-06):接收端 `ExtensionHost` 除 `event.source === iframe.contentWindow` 外还要求 `event.origin === whale-extension://<extId>`([extension-types.ts](../src/shared/extension-types.ts) `extensionOrigin`)——frame 可以导航自己而 WindowProxy 不变,只比 `source` 时把自己重定向到远程站点的扩展仍能冒充自己;主进程 `will-frame-navigate`([frame-navigation.ts](../src/main/frame-navigation.ts))同时把子 frame 钉在 `whale-extension:` / `about:` / `blob:` / `data:` 上。发送端宿主 → iframe 的 `targetOrigin` 已收窄为具体 origin。**遗留**:扩展 → 宿主(`extension-api.js` 的 `window.parent.postMessage`)仍是 `'*'`——宿主父级在生产是 `file:`、开发是 dev server,扩展侧拿不到可用的 origin 字面量;宿主侧的 origin 校验是这里真正的执行面。
-- **扩展页 CSP 分两条通道**(2026-11-23):`frame-ancestors` / `sandbox` 只能经响应头生效,所以 `csp-policy.generated.json` 与 `extension-csp.ts` 是真正执行面;**meta 不再带 `frame-ancestors`**(Chromium 每次加载都会对该指令打 console error,真机 smoke 断言 console 零错误),meta 只保留其余指令。取舍是 **fail-closed**:清单缺失或扩展 id 未知时退回内置 baseline 并 `console.warn`——此时 unsafe-eval 类追加项(仅 drawio/heic 需要)会丢失,这两个扩展可能加载失败,宁可白屏也不静默放行任意嵌入;因此 dist 扩展产物与主进程必须同版本发布(构建脚本与 `main.ts` 读同一文件名,`build-extensions.test.ts` 断言两者一致)。
+- **RPC 分发**:`request* → reply` 消息由 [extension-host/rpc-cases.ts](../src/renderer/components/extension-host/rpc-cases.ts) 处理；`forwardRpc` 统一调用 ipcApi 并构造成功 / 错误回包，`createRpcHandler` 返回“是否处理”，非 RPC 消息回落组件内 switch。当前该通道仅用于 `requestHeicWasm`；测试见 [rpc-cases.test.ts](../src/renderer/components/extension-host/rpc-cases.test.ts)。
+- **消息来源**：接收端 `ExtensionHost` 同时校验 `event.source === iframe.contentWindow` 与 `event.origin === whale-extension://<extId>`（[extension-types.ts](../src/shared/extension-types.ts) `extensionOrigin`），防止导航后的 frame 冒充原扩展。主进程 `will-frame-navigate`（[frame-navigation.ts](../src/main/frame-navigation.ts)）把子 frame 限定在 `whale-extension:` / `about:` / `blob:` / `data:`；宿主 → iframe 的 `targetOrigin` 使用具体 origin。**遗留**：扩展 → 宿主的 `window.parent.postMessage` 仍为 `'*'`，因为生产 `file:` 与开发 dev server 没有可用的固定 origin 字面量；接收端的 source + origin 校验是实际执行面。
+- **CSP 两条通道**:`frame-ancestors` / `sandbox` 只能经响应头生效，由 `csp-policy.generated.json` 与 `extension-csp.ts` 执行；meta 保留其余指令，不带 `frame-ancestors`。清单缺失或扩展 id 未知时 **fail-closed** 到内置 baseline 并 `console.warn`：drawio / HEIC 所需追加项可能缺失并导致加载失败，不静默放行嵌入。dist 扩展产物与主进程必须同版本发布。

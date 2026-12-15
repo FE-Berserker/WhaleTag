@@ -40,7 +40,7 @@
 
 **应用数据目录不可触碰**:位置里恰好包含 `%APPDATA%\WhaleTag`(或其它平台等价目录)时,`allowed-roots.ts` 的 `setProtectedDirs([userData])`(启动时登记;同一目录按两种拼写各登记一次——native `realpath`(展开 8.3 短名与链接,LAN 服务端用它询问)与 JS `realpath`(保留短名原样,`assertWithinAllowedRoot` 用它询问),见 [docs/09](./09-known-issues.md) §39)让 `assertLexicallyWithinAllowedRoot` / `assertWithinAllowedRoot` 对其下任何路径抛 ``Refused: … is inside the app's own data folder, which no file channel may touch``——persist 存储、`known-roots.json`(位置来历)、`approved-command-templates.json`(命令审批)都不再是"被注入的渲染层可改写的文件";指向它的 junction 同样被拒。LAN 只读服务对同一目录返回 404。
 
-写入侧还有一条同等重要的边界：`fs:move` / `fs:copy` 的**目的地**此前只校验源路径（代码注释称"目的地可以是用户选的任意目录"），等于给注入的渲染层留了一条"把任意内容搬进 Startup / `~/.ssh`"的写逃逸；现在两端都过 `assertWithinAllowedRoot`（[fs-write.ts](../src/main/services/fs-write.ts)），与 `fs:rename` 对齐。`fs:importExternal` 的 `cp` 同时补 `force: false`——Node 默认 `force: true` 会静默覆盖 readdir 快照之后才出现的同名文件。
+写入侧还有一条同等重要的边界：`fs:move` / `fs:copy` 的源与目的地都过 `assertWithinAllowedRoot`（[fs-write.ts](../src/main/services/fs-write.ts)），与 `fs:rename` 对齐。`fs:importExternal` 的 `cp` 使用 `force: false`，避免覆盖 readdir 快照之后才出现的同名文件。
 
 `assertNotOwnSubtree(sourcePath, destPath)` 另拒"把文件夹搬进 / 复制进自己":`dest` 落在 `source` 子树内直接抛(`fs:rename` / `fs:move` / `fs:copy`,MCP 的 `whale_move` / `whale_copy` 共用同一检查)。否则会先建目标目录再搬源,留下一半副本或无限递归;`a` → `A` 这种同条目大小写改名仍交给原有的"目标已存在"检查。
 
@@ -116,15 +116,15 @@
 
 > 任何"安全加强"需求先列到对应模块文档的"已知取舍 / 遗留"或新章节,不开"未来加密"段。
 
-## 10. 读侧边界(2026-07-18 审阅 + 修复)
+## 10. 读侧边界
 
-写操作都过 `assertWithinAllowedRoot`(§2);读路径此前完全不受限、与威胁模型不一致,通道闸已修:
+读操作与写操作一样受 `assertWithinAllowedRoot` 约束（§2），默认拒绝位置外路径：
 
-- ✅ `fs:readFile` / `fs:readTextFile` / `fs:readFileBase64` handler 入口加 `assertWithinAllowedRoot`([fs-read.ts](../src/main/ipc/fs-read.ts))。渲染层调用方全部为用户动作驱动(打开文件 / 灯箱 / 搜索命中 / 扩展嵌图,均在位置内),fail-closed 不伤启动路径。
-- ✅ `fs:openNative` 同闸;扩展 `openLinkExternally`(http(s) 分流 `window.open` 后)与 `openNative` 消息汇到它,"任意路径启动 OS 程序"的面被封。扩展发来的 `file://` 链接先 `fileURLToPath` 还原成真实路径再过闸(drawio 的相对链接就是这种形态;此前直接拿 URL 串比对 root，必然失败且错误被静默吞掉)。
-- ✅ **启动类文件先问用户**([executable-launch.ts](../src/main/executable-launch.ts)):位置闸只管"路径在不在位置里",而 `shell.openPath` 对程序 / 脚本是**执行**不是查看——被注入的渲染层可以先用 `fs:createTextFile` 写一个 `x.bat`,再 `fs:openNative` 打开它,等于绕开 `shell:runCommand`(§8)的原生审批。因此 `fs:openNative` 在过位置闸之后判断目标是否会"运行":按扩展名(Windows:exe/com/scr/msi/bat/cmd/ps1/vbs/js/lnk/url/msc/hta/reg 等内置表 + `PATHEXT`;macOS:.app/.command/.tool/.sh/.jar/.pkg;Linux:.desktop/.AppImage/.run/.sh 等,或普通文件带执行位),外加两种 Win32 拼写伎俩——尾随点 / 空格(`tool.exe.` 解析后就是 `tool.exe`)与 NTFS 备用数据流(`note.txt:payload.exe`)。会运行的目标由主进程弹原生对话框(默认按钮与 Esc 都是 Cancel),用户同意才交给 `shell.openPath`;取消是静默 no-op,不报错。普通文档(txt / 图片 / pdf…)仍一次点击直接打开。
-- ✅ `exif:extractGps` / `exif:load-processed` / `exif:mark-processed-many` / `exif:clear-processed` 同闸([search-index.ts](../src/main/ipc/search-index.ts))——Mapique 只对位置内文件取 EXIF,与此节声明对齐。
-- ⏳ **遗留**:能力授予"全有或全无"——manifest 无 permissions / capabilities 字段,text-editor 与 image-viewer 拥有完全相同的宿主能力面。目前 8 个扩展全是内置自研,威胁面可控;引入第三方 / 用户扩展机制前须补"按 manifest 声明能力白名单放行 `request*` 消息类型"。
+- `fs:readFile` / `fs:readTextFile` / `fs:readFileBase64` 在 handler 入口校验（[fs-read.ts](../src/main/ipc/fs-read.ts)）；打开文件、灯箱、搜索命中与扩展嵌图都只能读位置内文件。
+- `fs:openNative` 使用同一位置闸；扩展的 `openLinkExternally` 与 `openNative` 消息也汇入这里。扩展的 `file://` 链接先经 `fileURLToPath` 还原，再校验真实路径。
+- **启动类文件先问用户**（[executable-launch.ts](../src/main/executable-launch.ts)）：位置闸不能替代执行审批。`fs:openNative` 按平台扩展名、`PATHEXT` / 执行位，以及 Win32 尾随点 / 空格和 NTFS 备用数据流识别程序或脚本；命中后由主进程弹原生对话框，默认按钮与 Esc 都是 Cancel，用户同意才调用 `shell.openPath`。取消是静默 no-op，普通文档仍直接打开。
+- `exif:extractGps` / `exif:load-processed` / `exif:mark-processed-many` / `exif:clear-processed` 同样过闸（[search-index.ts](../src/main/ipc/search-index.ts)）。
+- **遗留**：扩展能力是“全有或全无”，manifest 尚无 permissions / capabilities 字段，所有内置扩展共享宿主能力面。引入第三方 / 用户扩展前，必须按 manifest 声明的能力白名单放行 `request*` 消息类型。
 
 ## 11. 本地 MCP 服务器(0.5.0)
 
@@ -137,14 +137,14 @@
 - JSON-RPC batch 元素数上限 32(`MAX_BATCH_ELEMENTS`,[mcp-http.ts](../src/main/mcp/mcp-http.ts)):4 MiB body 上限单独不足以阻止单请求塞入十万条小调用串行占用主线程;超限 413。
 - MCP 配置在 POSIX 上以 `0o600` 落盘(见 §12):无可用密钥库时该文件含明文 bearer token,不能让同机其他用户读到。
 
-## 12. 进程权限与敏感文件模式(2026-11)
+## 12. 进程权限与敏感文件模式
 
 - **权限默认拒绝、按真实用途精确放行**:[main.ts](../src/main/main.ts) 的 permission request / check 共用 fail-closed 策略。只有主界面与 `json-viewer` 的 `clipboard-sanitized-write`、`image-viewer` 的 `fullscreen` 可放行,而且必须同时满足:请求来自当前主窗口的 `webContents`、顶层页面是开发服务器或打包后的精确 renderer URL、frame URL / origin 与主界面或对应扩展精确匹配;扩展 iframe 还校验 `embeddingOrigin`。摄像头 / 麦克风 / 定位 / 通知 / MIDI、外站与相似域、任意 `file://`、其他扩展及异常路径一律拒绝。
 - **敏感文件 0600 与日志保留上界**:`<userData>/crash.log` 与 MCP 配置(`mcp-config.json`,可能含明文 bearer token)在 POSIX 上以 `0o600` 落盘([crash-guard.ts](../src/main/crash-guard.ts)、[mcp-config.ts](../src/main/mcp/mcp-config.ts) 经 [atomic-write.ts](../src/main/atomic-write.ts) 新增的 `AtomicWriteOptions.mode`)。crash.log 先打开 fd,**写前** `fchmodSync(fd, 0o600)` 修正历史 0644 文件,再追加并关闭;chmod 失败时不写入本次敏感内容,外层 best-effort 崩溃处理仍继续。活动日志追加后若将超过 1 MiB 会先轮换为唯一 `crash.log.1`,不截断单条记录;轮换失败会警告并继续保留当前记录。MCP 配置经 atomic-write 在同一 fd 上 `chmod(mode)`,并于 datasync、close 与 rename 前完成;权限强化失败会上抛、清理 tmp 且不替换原文件,不再静默以宽权限发布。Windows 跳过 POSIX mode。
 - **崩溃日志脱敏**:主进程致命异常与 renderer 上报都先过 `sanitizeErrorDetail` 再写盘 / 弹窗:任意详情归一为字符串、去控制字符、截断到 4000 字符,并把 home 目录前缀替换成 `~`——崩溃报告常被贴进 issue,原始 stack 的绝对路径会把账号名一起带出去。
-- **已接受取舍**:① CSP `img-src` 保留 `http(s)`(§3)——Mapique 地图瓦片从 OSM / 用户自建瓦片服务器加载,去掉即废地图;HTML 仍过 DOMPurify,扩展 iframe 另受自身 CSP 约束。② ✅ 目录缩略图 / 背景的 source 图片已加来源凭据(2026-12-06,§2 末)——此前"来自原生选择框"只是调用方的习惯而非主进程的保证,注入的渲染层可以把任意路径当 source;现在 `dialog:openImageFile` 登记用户真正选中的路径,`setFolderThumbnail` / `setFolderBackground` 只接受一次。③ `whale-file://` 里**单字母 host 按盘符解**:Chromium 会把 `whale-file:///C:/…` 归一成 `whale-file://c/…`,所以 [whale-file-url.ts](../src/shared/whale-file-url.ts) 把 `/^[a-zA-Z]$/` 的 host 重建为 `C:/…`,只有多字母 host 才当 UNC 服务器名。歧义来自 URL 空间本身(单字母 SMB 服务器名罕见):`\\w\share\a.mp4` 会解成 `W:/share/a.mp4`,既读不到原文件,解出的路径也仍要过位置闸。
+- **已接受取舍与边界**：① CSP `img-src` 保留 `http(s)`，供 Mapique 加载 OSM / 用户自建瓦片；HTML 仍过 DOMPurify，扩展 iframe 另受自身 CSP 约束。② 目录缩略图 / 背景的 source 必须由 `dialog:openImageFile` 登记为用户真正选中的路径，`setFolderThumbnail` / `setFolderBackground` 只接受一次。③ `whale-file://` 的单字母 host 按 Windows 盘符解析，因为 Chromium 会把 `whale-file:///C:/…` 归一为 `whale-file://c/…`；多字母 host 才按 UNC 服务器名处理。该歧义来自 URL 空间，解析后仍须过位置闸。
 
-## 13. 第三方依赖审计与残余告示(2026-11)
+## 13. 第三方依赖审计与残余告示
 
 - 直接补丁升级为 `electron@42.11.18`、`electron-builder@26.18.0`、`concurrently@9.2.5`、`rimraf@6.1.4`、`webpack-dev-server@5.2.7`，再执行不带 `--force` 的 `npm audit fix` 更新兼容的传递补丁。后续只对验证过的 Excalidraw 传递链增加窄 overrides。本机完整审计从 49 项（3 critical）降为 27 项、再降为 21 项（0 critical），`--omit=dev` 从 20 项降为 12 项、再降为 6 项（1 high / 3 moderate / 2 low，0 critical）；审计数量按受影响依赖节点计，不等于独立漏洞数量。
 - **窄范围传递覆盖与实际共享面**：[package.json](../package.json) 只在 `chevrotain`、`@chevrotain/gast`、`@chevrotain/cst-dts-gen` 三条依赖边上声明 `lodash-es@4.18.1`，但 npm 析取后全树共享同一份 4.18.1，因此实际消费者还包括 `chevrotain-allstar` 和 Mermaid 的 `dagre-d3-es`，不能把它们排除在验证范围外。Excalidraw 直接使用的 `nanoid` 升到 3.3.20；mte 的 nanoid 显式保持 4.0.2，作为保留该 major 的护栏，而不是宣称 override 会阻止父配置传播。4.18.0 被上游标为坏版本，未采用。该组合先在隔离 lockfile 和完整 `npm ci` 中验证，再由主仓库 `npm ls`、ESM 加载与真实扩展冒烟复核。
@@ -152,9 +152,9 @@
 - **可达性边界**：mte 2.2.2 的发布代码没有引用其顶层 `@mermaid-js/parser@0.6.3` 声明；Mermaid 自身按需图类型使用另一套嵌套 parser。对覆盖后的实际共享消费者——chevrotain、gast、cst-dts-gen、chevrotain-allstar 与 dagre-d3-es——检查其 `lodash-es` 导入，未命中告示要求的危险 template/unset/omit/pullAt 调用，因此该覆盖属于深度防御，不宣称已修复已证明可远程利用的 high。上游 TTD/粘贴路径仍用 `import()` 条件执行；生产扩展现为每扩展独立 compiler、`dynamicImportMode='lazy'` 且 `splitChunks={chunks:'async'}`，代码进入随包本地 `<extId>/chunks/` 异步 chunk，不是从公网按需下载独立网络 chunk。真实 Excalidraw/Mermaid 冒烟负责验证这些 URL 与 CSP。
 - ECharts 6 的升级与 `echarts-wordcloud@2.1.0` 的 `^5.0.1` peer 和深路径注册方式不兼容，因此保留 `echarts@^5.6.0`。当前所有 HTML tooltip 的用户名称都在 sink 经 `escapeHtml`（§1 与 `escape-html.test.ts`），这是已知上游告示下的应用层缓解，不声称替代未来兼容升级。
 - 其余完整树节点来自 drawio-offline 的旧 electron-updater、electron-builder / typescript-eslint 的 minimatch、webpack-dev-server / sockjs 的 uuid 等开发或构建链。它们不进入运行时白名单；对构建配置受信、dev server 仅本机使用的当前模型，不采用跨 major 降级或强制 overrides。后续上游出现同线修复时再收敛。
-- **2026-12-06 范围内升级后**：`dompurify` 3.5.1（修 2 个 high）、`cross-spawn` 7.1.2（修 1 个 critical，来自 `@modelcontextprotocol/sdk` 的 StdioClientTransport，本仓库只用 server 侧）等不跨 major 的升级之后，完整 `npm audit` 37 → 34 项（剩 1 个 critical 在开发链：`websocket-driver` ← `sockjs` ← `webpack-dev-server@5`，升到 6 才能修），`--omit=dev` 9 → 7 项（1 high = 有意 pin 的 `nanoid@4.0.2`，4 moderate 都在 Excalidraw 的 Mermaid 传递链，2 low，0 critical）。CI 的 `runtime-audit` 作业跑 `npm run audit`，只报告不拦截。
+- 审计数量随依赖解析结果变化，本文不固定记录历史总数。当前结果以 `npm audit` 与 `npm run audit` 的实际输出为准；CI 的 `runtime-audit` 作业只检查运行时依赖，只报告、不拦截。
 
-## 14. 局域网只读访问(2026-11)
+## 14. 局域网只读访问
 
 手机 / 平板经浏览器访问桌面库,默认关闭、只读,详见 [./22-lan-access.md](./22-lan-access.md):
 

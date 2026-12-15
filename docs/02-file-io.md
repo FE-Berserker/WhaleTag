@@ -2,7 +2,7 @@
 
 # 02. 文件浏览与 IO
 
-> 位置管理、目录浏览、文件操作(重命名 / 移动 / 复制 / 删除 / 新建 / 打开)、回收站、redux-persist 主进程同步 IO、allowedRoots 写保护、原子写。
+> 位置管理、目录浏览、文件操作(重命名 / 移动 / 复制 / 删除 / 新建 / 打开)、回收站、redux-persist 主进程异步 IO、allowedRoots 写保护、原子写。
 
 ## 1. 位置管理
 
@@ -55,7 +55,7 @@
 - 「Open With…」子菜单列出所有匹配扩展 + 系统应用
 - 「复制路径」 = `navigator.clipboard.writeText(entry.path)`(OS-native 绝对路径;粘贴到 Finder / 资源管理器 / 终端均可) —— 主列表 [EntryContextMenu](../src/renderer/components/EntryContextMenu.tsx) 单文件分支与目录树 [DirectoryTree](../src/renderer/components/DirectoryTree.tsx) 的节点右键菜单都提供;目录树的菜单额外挂本地 Snackbar(底部左侧)反馈成功 / 失败,使用 i18n key `copyPathDone` / `clipboardUnavailable`
 
-## 5. 历史
+## 5. 目录导航历史
 
 前进 / 后退按钮 + LRU 最近目录列表。
 
@@ -64,17 +64,17 @@
 [src/main/allowed-roots.ts](../src/main/allowed-roots.ts):
 
 - `setAllowedRoots(roots: string[])` 注册可写根目录
-- `assertWithinAllowedRoot(filePath)` 校验给定路径在某个 root 下;**空集合 = 拒绝所有写**(fail-closed,`allowed-roots.ts:53-56` 抛 "Refused: no configured locations")
-- 对称路径用 `fs.realpathSync` 解析目标(不存在则递归解析存在的父目录再拼尾部,`allowed-roots.ts:34-46` `resolveGuardPath`),防止 symlink 逃逸;`setAllowedRoots` 也对 root 做 `realpathSync`(不可达 fallback 到 `path.resolve`)
+- `assertWithinAllowedRoot(filePath)` 校验路径位于某个 root 下；**空集合 = 拒绝所有写**（fail-closed）
+- 对称路径用 `fs.realpathSync` 解析目标；不存在时递归解析最近的存在父目录再拼尾部，防止 symlink 逃逸。`setAllowedRoots` 也对 root 做 `realpathSync`，不可达时回退 `path.resolve`。
 - 大小写按平台归一:win32/darwin 折叠、linux 精确。平台判定与包含检查只有一份实现:[../src/shared/path-fold.ts](../src/shared/path-fold.ts);主进程包装是 [path-fold.ts](../src/main/path-fold.ts),渲染层 [path-util.ts](../src/renderer/services/path-util.ts) 的 `isSameOrDescendant` 只负责解析平台(`process.platform`,浏览器环境下退回 `navigator.userAgent`)再调用同一个 `isSameOrDescendantPath`,所以两侧的多重尾斜杠 / 根路径语义不会漂移
 - **只读位置**(`isReadOnly=true`)由主进程强制:`fs:setAllowedRoots` 的第二个参数携带只读子集,`allowed-roots.ts` 的 `isReadOnlyPath` / `assertWritable` 在写入口(含 sidecar、folderMeta、tagLibrary、修订 API)统一拒绝,渲染层守卫只是第一道闸
 - **读取也受限**:`fs:listDirectory` / `fs:listDirectoryRecursive` / `folderMeta:read` 与文件读取一样过 `assertWithinAllowedRoot` —— 目录枚举能揭示位置外有哪些文件,递归扫描还会把缓存写进 `<dir>/.whale/`,所以不能只防"读内容"。`fs:pathExists` 这个无校验、渲染层从未调用的死通道已删除(暴露面只减不增)。渲染层首次挂载时子 effect 早于 Root 的 `setAllowedRoots`,因此列目录前先 `await waitForAllowedRoots()`。侧车批量读(`sidecar:readManyDetailed` / `sidecar:readForPathsDetailed`)同样受限:目录参数过 `assertWithinAllowedRoot`,路径列表逐个校验,任一路径在位置之外整批拒绝。
 - **位置必须来自用户的选择**:`fs:setAllowedRoots` 不再直接信任渲染层传来的数组。[known-roots.ts](../src/main/known-roots.ts) 在 `<userData>/known-roots.json` 记录"用户真的在原生对话框里选过的目录"(`dialog:openDirectory` 处理器用 `rememberPickedRoot` 记),推送时只放行已知目录,其余丢弃并记 `console.warn`;升级/首装第一次推送做一次性 seed(TOFU)并落盘,首次推送即使是空的也会关闭 seed 窗口(否则首装无位置时被注入者还能后手以 `/` 完成 seed);记录损坏/不可读时按未 seed 重来,路径被目录占用时先改名为 `.corrupt-<时间戳>` 再记录。这样渲染层即使被注入也注册不了 `/`。
-- **move / copy 两端都校验**:`fs:move` / `fs:copy` 此前只校验源路径(注释称"目的地可以是用户选的任意目录"),被注入的渲染层可以把任意内容搬进 Startup / `~/.ssh`;现在 `oldPath` ↔ `newPath`、`sourcePath` ↔ `destPath` 两端都过 `assertWithinAllowedRoot`,与 `fs:rename` 对齐。`fs:importExternal` 的 `cp` 同时用 `force:false`——Node 默认 `force:true` 会静默覆盖 readdir 快照之后才出现的同名文件。
+- **move / copy 两端都校验**：`fs:move` 的 `oldPath` ↔ `newPath`、`fs:copy` 的 `sourcePath` ↔ `destPath` 都过 `assertWithinAllowedRoot`，与 `fs:rename` 对齐。`fs:importExternal` 的 `cp` 使用 `force:false`，避免覆盖 readdir 快照之后出现的同名文件。
 
 **renderer 侧 await helper**(`src/renderer/services/allowed-roots.ts`):
 
-`setAllowedRoots` 走 `ipcRenderer.invoke` 是异步的,而 React 子 → 父的 effect 顺序会让子组件在父 `setAllowedRoots` 之前先发出写 IPC(`index:build` / `tagLibrary:read`),被 fail-closed 拒绝后 effect 不重跑(典型表现:TaskReminder 启动警告 + 永不再弹)。`LocationTagLibraryContextProvider` 读取标签库前也已 `await waitForAllowedRoots()`;否则首次 Add Location 时 `tagLibrary:read` 会被拒绝并弹红条(2026-11 GUI 回归实际抓到)。
+`setAllowedRoots` 走异步 `ipcRenderer.invoke`，而 React 子 → 父的 effect 顺序会让子组件先发出写 IPC（`index:build` / `tagLibrary:read`）；若此时 roots 尚未注册，请求会被 fail-closed 拒绝且 effect 不重跑。因此 `LocationTagLibraryContextProvider` 读取标签库前也必须 `await waitForAllowedRoots()`。
 
 为对齐"何时发写 IPC"和"何时根目录到位",提供两个 module-scope helper:
 
@@ -116,31 +116,19 @@ atomicWriteText(path, data, { mode? }) / atomicWriteJson(path, value, { mode? })
 
 ## 8. redux-persist(主进程 IO)
 
-**位置**:`%APPDATA%/WhaleTag/persist/whale-root.json`。redux-persist 的 root key = `whale-root`(在 `src/renderer/store/configureStore.ts:36`),文件名由 `persistDir() + sanitize(key) + '.json'` 拼出(`persist-storage.ts`),特殊字符替换为 `_`,本 key 无需替换。
+**位置**：`%APPDATA%/WhaleTag/persist/whale-root.json`。redux-persist 的 root key = `whale-root`（[configureStore.ts](../src/renderer/store/configureStore.ts)），文件名由 `persistDir() + sanitize(key) + '.json'` 拼出，特殊字符替换为 `_`。
 
-**为什么不走 localStorage**:Chromium 异步 flush;OS 强杀 / 3s close-fallback 会丢最后几毫秒的写。主进程 IO(`fsp.writeFile(.tmp)` + `fsp.rename`)保证 `setItem` resolve 时字节已落盘。
+**为什么走主进程异步 IO**：localStorage 由 Chromium 异步 flush，OS 强杀或 close-fallback 可能丢掉最后的写入；同步 `sendSync` 又会同时阻塞 renderer 与主进程。当前链路使用 async `invoke` + async fs，`setItem` resolve 时字节已落盘。rehydration 由 `PersistGate` 管理，退出时必须完成 flush 握手。
 
-**不再用 sendSync(2026-07-18)**:旧链路 `sendSync` + 同步 fs 双向阻塞(渲染主线程 + 主进程事件循环,被缩略图等 CPU 任务放大)。现为 async `invoke` + async fs,durability 语义不变(invoke resolve 时已落盘),`persist:*Sync` 通道已删;rehydration 走 `PersistGate`(index.tsx),退出 flush 握手(`persistor.flush()` → `app:flush-complete`)升级为 load-bearing —— 关窗前必须排干在途写。
+**调用链**：renderer `storage.getItem/setItem` → `window.whale.persistRead / persistWrite` → `ipcRenderer.invoke('persist:read' / 'write')` → main `persistRead / persistWrite`。
 
-**架构**:
+主进程按需解析 `persistDir()`，读取用 `fsp.readFile`，写入走 `atomicWriteText`（tmp + datasync + rename）；每会话首次写前备份一次，除 `ENOENT` 外的错误均上抛。
 
-```
-renderer
-  └─ storage.getItem/setItem (src/renderer/store/storage.ts,async)
-       └─ window.whale.persistRead / persistWrite
-            └─ ipcRenderer.invoke('persist:read' / 'write')
-                 ↓
-main
-  └─ persistRead / persistWrite (async fs)
-       ├─ persistDir() lazy   ← app.getPath('userData') 首次解析
-       ├─ fsp.readFile / atomicWriteText(tmp + datasync + rename,原子)
-       ├─ 首次写前 copyFile → <key>.json.bak(每会话一次)
-       └─ 错误上抛(仅 ENOENT 视为"无数据")
-```
+**日志与删除**：`persist-storage.ts` 不为每次 read/write 打日志，真实 IO 失败保留 `console.error`。`persistDelete` 只把 `ENOENT` 视为已删除；EPERM / EBUSY / EIO 等错误记录后重新抛出，避免 redux-persist 误判 purge 成功、下次启动复活旧状态。
 
-**日志策略**(`persist-storage.ts`):每次 read/write **不**打 `console.log`(每次 state 变更 + 关机 flush 都跑,会显著拖慢主进程同步 IO);真实 IO 失败的 catch 分支保留 `console.error`(`eslint:recommended` 默认允许,且符合 plan.md §A「错误必须上抛」)。**删除(purge)失败必须上抛**:`persistDelete` 只把 `ENOENT` 当"已不存在"并正常返回,其余错误(EPERM / EBUSY / EIO)记录后**重新抛出** —— 否则 redux-persist 会以为 purge 成功,旧状态在下次启动时复活。详见 [docs/15-perf-audit.md](./15-perf-audit.md) P1-2。
+**读失败 ≠ 首次运行**：`persistRead` 只把 `ENOENT` 返回为 `null`，权限 / EIO / 共享冲突等错误记录后上抛；renderer [storage.ts](../src/renderer/store/storage.ts) 也把 IPC 异常和非字符串返回值转为 reject。否则 redux-persist 在 reject 或 5 秒 rehydrate 超时后会采用默认 state，`conditionalUpdate` 可能把默认值写回并覆盖真实文件。
 
-**读失败 ≠ 首次运行(2026-11-23 加固)**:`persistRead` 只把 `ENOENT` 视为"没有已保存数据"并返回 `null`;其余读取错误(权限 / EIO / 共享冲突)记录后**上抛**。渲染层 [storage.ts](../src/renderer/store/storage.ts) 的 `getItem` 同样把 IPC 异常、非字符串返回值转成 reject,绝不返回 `null`。这是因为 redux-persist 的 `getStoredState` 一旦 reject(或 5 秒 rehydrate 超时)会按"无持久化数据"走默认值,而 `conditionalUpdate` 紧接着会把整份默认 state 排队写回——若把读失败当首次运行,下一次状态变更就会覆盖真实文件。`configureStore` 在 `persistor` 之后注册 `createPersistFailureReporter`([persist-failure.ts](../src/renderer/store/persist-failure.ts)):读失败时 `persistor.pause()`(暂停后续写,默认值只留在内存)+ `notifyApp(t('persistReadFailed'))`;写/删失败经 `notifyApp(t('persistWriteFailed'))` 提示,30 秒内至多一次。拉起窗口前产生的错误通知会由 [app-notice.ts](../src/renderer/services/app-notice.ts) 暂存(上限 4 条),首个订阅者挂载时补发。
+`configureStore` 注册 `createPersistFailureReporter`（[persist-failure.ts](../src/renderer/store/persist-failure.ts)）：读失败时 `persistor.pause()` 并通过 `notifyApp(t('persistReadFailed'))` 提示；写 / 删失败提示 `persistWriteFailed`，30 秒内至多一次。窗口出现前的通知由 [app-notice.ts](../src/renderer/services/app-notice.ts) 暂存，最多 4 条，首个订阅者挂载时补发。
 
 **一次性 `.bak`**:`persistWrite` 在本次会话第一次成功写盘前,若主文件已存在则 `fsp.copyFile` 到同目录 `<key>.json.bak`(每进程每 key 只做一次;备份失败只 warn,不阻塞写)。这给"读到损坏 JSON"或误覆盖留一个最近可用的副本;`.bak` 不参与读取,也不自动恢复。
 
@@ -162,8 +150,8 @@ main
 - redux-persist settings slice 被 skip rehydration → 关闭重启回默认值 → 根因是 `sanitizeKeybindings` 这类总返回新对象,要看 `autoMergeLevel1` 行为
 - Windows `explorer /select,path` 用 `child_process.execFile` 加引号会被 comma 拆分 → 改 `shell.showItemInFolder`
 
-## 10. 架构审阅遗留(2026-07-18)
+## 10. 持久化与 IO 边界
 
-- ~~persist 全链路同步阻塞~~ **已修(2026-07-18)**,细节见 §8。**未加 debounce/throttle**:写量与改前相同(每变更整包重写),只是不再阻塞双线程 —— "每写必落盘"优先于写放大优化。
-- **`fs:readTextFile` 主线程解码**:整文件 jschardet + iconv + 两遍 U+FFFD 计数都在主事件循环,大 legacy 编码文件长占。
-- `dir-lock.ts` 路径别名可能绕开同目录锁 → key 统一 `path.resolve` + `foldPath`;已 settled 的链尾会自删,Map 只保留仍有活跃任务的 key。
+- **persist 写入**：异步 IPC + async fs，`persistConfig.throttle = 1000` 限制写频率，flush 时每次仍整包重写；close 前 `persistor.flush()` 等待完成。当前以可靠落盘优先，不做内容级去重。
+- **`fs:readTextFile` 主线程解码**：整文件 jschardet + iconv + 两遍 U+FFFD 计数都在主事件循环，大型 legacy 编码文件会造成长占用。
+- **目录锁**:`dir-lock.ts` 以 `path.resolve` + `foldPath` 统一路径别名的 key；已 settled 的链尾自删，Map 只保留仍有活跃任务的 key。

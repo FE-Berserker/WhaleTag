@@ -107,20 +107,21 @@ CurrentLocation → DirectoryContent → DirectoryTreeRefresh
 ## 8. 构建 / 打包
 
 ```bash
-npm install          # 原生模块还需 npx electron-rebuild -f -o better-sqlite3(见 docs/09 §4)
+npm ci
+npx electron-rebuild -f -o better-sqlite3  # 安装及 Electron 升级后执行（docs/09 §4）
 npm run dev          # main watch + 渲染层 dev server(:4002) + mobile watch + electronmon
 npm run build        # 生产构建 → release/app/dist/{main,renderer,extensions,mobile}
 npm start            # 跑生产构建
 npm run package      # electron-builder 当前平台
 npm run package:win  # NSIS / :mac DMG / :linux AppImage
 npm run lint         # ESLint
-npm run type-check   # tsc --noEmit
-npm test             # node:test 经 electron
+npm run type-check   # tsc -p tsconfig.node.json && tsc -p tsconfig.web.json
+npm test             # pretest 先跑 type-check，再由 electron 执行 node:test
 ```
 
 `.erb/configs/webpack.config.{main,renderer,mobile}.{dev,prod}.ts` 多目标;原生模块靠 webpack externals + builder `asarUnpack`。基础配置在 [`webpack.config.base.ts`](../.erb/configs/webpack.config.base.ts) 的 `createBase({ esnext })`——**renderer 与 mobile 传 `esnext: true`**(让动态 `import()` 成为分割点);**主进程 / 扩展必须 CommonJS**(ESM 下 webpack 会把 `createRequire(__filename)` stub 成 undefined,详见 [docs/09 §19](./09-known-issues.md))。移动端是独立的浏览器 bundle(target `web`、入口 `src/mobile/main.tsx` → `dist/mobile`),由主进程的局域网服务同源提供,没有独立 dev server;`npm run build` 与 `npm run dev` 都已包含它的构建 / watch(见 [docs/22](./22-lan-access.md))。dev / prod 两份配置只在真正不同的地方分叉:`webpack.config.{main,mobile}.dev.ts` 都是 `merge(prod, { mode, devtool, output: { clean: false } })`,prod 文件是 entries / output / externals 的唯一来源(renderer 的 dev / prod 因 style-loader / HMR / devServer 与 MiniCss / contenthash / CSP 而有意分开)。类型检查不走 webpack:`npm run type-check` 跑 `tsconfig.node.json`(主进程 + shared + scripts + `.erb/configs`,只加载 ECMAScript 库)与 `tsconfig.web.json`(renderer + extensions + mobile + shared,`moduleResolution: bundler`)两个 project;根 `tsconfig.json` 只给 ts-node(测试)与 ts-loader(transpileOnly)用。lint 是 ESLint 9 flat config(`eslint.config.js`),非测试源码开着 type-aware 规则,同样以这两个 project 为准。
 
-**renderer 代码分割**:`FileList` / `TaskView` / `SettingsDialogProvider` / `MainLayout` 里的视角组件 `React.lazy` + `<Suspense>`;`SearchBar` 的 `AdvancedSearchDialog` 首次点击才 `lazy` 加载,`advancedEverOpened` 让它在首次打开后保持挂载(关闭再开保留已填输入);`MainLayout` 的 `ExtensionViewPanel` 仅在 `activeView` 为扩展页时加载。这些 lazy 边界都有失败恢复:高级搜索加载失败时工具栏按钮改为重试,扩展页加载失败时保留 `ExtensionTabBar` 并可切换标签或点重试,设置页加载失败时在弹窗内给出重试/关闭(重试会重新创建 lazy 组件,失败不缓存);`Suspense` 的 fallback 不铺白屏,避免一次 chunk 404 把主界面卡死。echarts(Calendar / TagCloud / FolderViz)、leaflet(Mapique)、@xyflow(KnowledgeGraph)各自独立异步 chunk,`FileList` 视角与这些既有边界不变;初始 JS 只含 `main` 435,963 B + 单个 vendor 669,591 B = 1,105,554 B(≈1.05 MiB,本轮前 1,151,343 B,减少 45,789 B)。`webpack.config.renderer.prod.ts` 的 `output.clean: true` 每次构建清掉旧 contenthash chunk,不累积进安装包。
+**renderer 代码分割**:`FileList` / `TaskView` / `SettingsDialogProvider` / `MainLayout` 里的视角组件 `React.lazy` + `<Suspense>`;`SearchBar` 的 `AdvancedSearchDialog` 首次点击才 `lazy` 加载,`advancedEverOpened` 让它在首次打开后保持挂载(关闭再开保留已填输入);`MainLayout` 的 `ExtensionViewPanel` 仅在 `activeView` 为扩展页时加载。这些 lazy 边界都有失败恢复:高级搜索加载失败时工具栏按钮改为重试,扩展页加载失败时保留 `ExtensionTabBar` 并可切换标签或点重试,设置页加载失败时在弹窗内给出重试/关闭(重试会重新创建 lazy 组件,失败不缓存);`Suspense` 的 fallback 不铺白屏,避免一次 chunk 404 把主界面卡死。echarts(Calendar / TagCloud / FolderViz)、leaflet(Mapique)、@xyflow(KnowledgeGraph)各自独立异步 chunk,`FileList` 视角与这些既有边界不变;具体 chunk 体积以当前构建输出为准。`webpack.config.renderer.prod.ts` 的 `output.clean: true` 每次构建清掉旧 contenthash chunk,不累积进安装包。
 
 **dev 启动硬约束**(反复踩过的坑,先看完):
 
@@ -139,33 +140,13 @@ npm run dev
 npm run build:extensions       # 重新生成 release/app/dist/extensions/<id>/
 ```
 
-否则 iframe 会加载过期的 HTML/CSS,新的 TS 引用会找不到 DOM 节点 → `applyLocale()` / `setTextContent` 抛 NPE → viewer / editor 静默死锁,主窗口看到的是"打不开"的白屏。**`npm run dev` 只 watch main bundle,HTML/CSS 不会自动复制** —— 必须显式跑一次 `build:extensions`,然后**重启所有 Whale 窗口**(iframe 不热替换 HTML)。
+否则 iframe 会加载过期资源，出现 DOM 引用异常或白屏。**`npm run dev` 启动时会构建一次扩展，但不 watch `src/extensions/`**。运行期间修改扩展的 HTML / CSS / TS / 静态资源后，必须重跑 `build:extensions`，再按 `Ctrl+R` 刷新 iframe 或重启窗口；扩展不会热替换。
 
-如果只是改了 `index.ts`,webpack 重新打 `bundle.js` 后 iframe 也要刷新一次(`Ctrl+R` 或重启窗口)。
+## 9. 扩展初始化错误上报
 
-## 9. 扩展加载失败的可见化
+扩展 `index.ts` 的顶层与初始化代码应包 try/catch，把 `applyLocale()`、DOM 引用、首屏渲染等同步异常经 `window.whaleExt.postMessage({ type: 'error', path, message })` 发给宿主；`ExtensionHost` 接收后记录 `console.error` 并显示 toast，避免白屏无解释。
 
-每个扩展的 `index.ts` 顶层应该包一层 try/catch,捕获 `applyLocale()` / DOM 引用 / first-paint 任意时点抛出的异常,统一经 `window.whaleExt.postMessage({ type: 'error', path, message })` 通知 host([`ExtensionHost.tsx:764`](../src/renderer/components/ExtensionHost.tsx) 接收并 console.error + toast,避免"白屏无解释")。**`extension-api.js` 已经把 `onMessage` / `onLocale` handler 包了 try/catch**(`src/extensions/shared/extension-api.js:44-48, 77-81`),但**模块顶层 + init 阶段抛出的同步异常不在它的保护范围内** —— 那种异常会一路冒到 `window.onerror`,主窗口看到一个死 iframe 不知道原因。
-
-最小写法:
-
-```ts
-try {
-  applyTheme(detectInitialTheme());
-  state.fontSize = loadFontSize(window.localStorage);
-  // ...
-  applyLocale();
-  renderFile('');
-  // ...
-  window.whaleExt.postMessage({ type: 'ready' });
-} catch (err) {
-  window.whaleExt.postMessage({
-    type: 'error',
-    path: 'init',
-    message: err instanceof Error ? `${err.name}: ${err.message}` : String(err),
-  });
-}
-```
+`extension-api.js` 已捕获 `onMessage` / `onLocale` handler 内异常，但覆盖不到模块顶层和初始化阶段。消息字段与宿主处理见 [docs/07 §1](./07-extensions.md)。
 
 ## 10. 测试命令
 
@@ -173,63 +154,64 @@ try {
 
 - **自动发现**:[scripts/run-tests.cjs](../scripts/run-tests.cjs) 用 glob 枚举全部测试文件交给 `electron --test`——**新增测试无需改 package.json**。
 - **默认并行**:`--test-concurrency = min(6, ceil(cpu/2))`(留一半 CPU 给机器,套件里相当一部分用例在等定时器,2 个 worker 也有收益);`WHALE_TEST_CONCURRENCY` 覆盖(上限 64,`1` = 严格串行)。并行意味着**测试之间不得共享进程级状态**:端口用 `listen(0)`,临时目录用 `mkdtemp`。
-- **看门狗兜底**:某个 worker 4 分钟无输出(`WHALE_TEST_STALL_MS` 可调)即杀掉整棵进程树,并自动按 `WHALE_TEST_CONCURRENCY=1` 串行重跑一次——早期的 node:test 死锁曾靠钉死 `--test-concurrency=1` 绕过,现在由看门狗接住;整套另有 30 分钟硬上限,reporter 用 `spec`。
+- **看门狗兜底**：某个 worker 4 分钟无输出（`WHALE_TEST_STALL_MS` 可调）即杀掉整棵进程树，并自动按 `WHALE_TEST_CONCURRENCY=1` 串行重跑一次；整套另有 30 分钟硬上限，reporter 用 `spec`。
 - **ABI 前置检查**:runner 启动前先调 `scripts/check-native-abi.cjs`,`better-sqlite3` 无法被当前 Electron 加载就直接退出并打印修法(见 [docs/09 §4](./09-known-issues.md)),不让几十个索引用例各报一次 `NODE_MODULE_VERSION`。
-- **`pretest` 闸门**:`npm test` 先跑 `tsc --noEmit`;类型回归当场红。`build:*` 都带 `transpileOnly`,pretest 是唯一的类型校验点。
+- **`pretest` 闸门**:`npm test` 先跑 `npm run type-check`（两个 tsconfig project）；类型回归当场红。`build:*` 都带 `transpileOnly`,pretest 是唯一的类型校验点。
 - **静态检查口径**:除 `strict` 外,`tsconfig.json` 还开 `noImplicitReturns` / `noFallthroughCasesInSwitch` / `forceConsistentCasingInFileNames` / `noImplicitOverride`;ESLint 的 `@typescript-eslint/no-explicit-any` 对**生产源码**报错(测试文件豁免,只剩带注释说明的显式 disable)。`scripts/check-version-sync.test.ts` 守住 `package.json` 与 `release/app/package.json` 的版本号一致。
 
 ## 11. 设置面板
 
-[src/renderer/components/SettingsDialog.tsx](../src/renderer/components/SettingsDialog.tsx) = 左侧分类导航 + 右侧分类面板双栏布局(类 VS Code Preferences)。**分类**(代码 `SECTIONS` 数组顺序):
+[src/renderer/components/SettingsDialog.tsx](../src/renderer/components/SettingsDialog.tsx) 是左侧分类导航 + 右侧面板的双栏布局。分类元数据在 [settings/meta.ts](../src/renderer/components/settings/meta.ts)：`SECTIONS` 决定下列顺序及 Arrow/Home/End 键盘导航，`NAV_GROUPS` 把导航分为 5 组；新增或调整分类时两处必须同步。
 
 | 分类 | key | Section 组件 |
 |---|---|---|
 | 通用 | `general` | `GeneralSection` |
 | 视图 | `view` | `ViewSection` |
-| 键盘 | `keyboard` | `KeyboardSection` |
 | 地图 | `mapique` | `MapSection` |
-| 标签与工作流 | `tags` | `TagsSection`(内嵌 `WorkflowManagerDialog`) |
+| 键盘 | `keyboard` | `KeyboardSection` |
 | 通知 | `notifications` | `NotificationsSection` |
+| 标签与工作流 | `tags` | `TagsSection`(内嵌 `WorkflowManagerDialog`) |
 | MCP 服务器 | `mcp` | `McpSection`(本地 MCP 服务,docs/21) |
 | 局域网 | `lan` | `LanSettings`(只读局域网访问,docs/22) |
 | 命令 | `commands` | `UserCommandsSection` |
-| 关于 | `about` | `UpdateSection` |
 | 高级 | `advanced` | `AdvancedSection`(内嵌 `ExtensionsSection` + `FulltextSection`) |
+| 关于 | `about` | `UpdateSection` |
 
 侧栏(`Sidebar.tsx`)底栏只剩 4 个图标:回收站 / 新建 Excalidraw / 新建 Drawio / 设置。`WorkflowManagerDialog` 由 SettingsDialog 在 `tags` 分类 stateful 渲染。
 
 ## 12. 渲染层重渲染优化 + 响应式布局
 
-**重渲染优化(Track C)**:
+**重渲染优化**:
 
-- **Context 拆分(L11)**:`DirectoryContentContext` 拆成 meta(entries / sidecar 投影内容变化才变，包括重扫与成功写盘后的本地 patch)+ UI(loading/sort/视角，动作才变)两个 context，单片消费者互不连带重渲染；单纯排序不会重建标签、描述和地理 Map。详见 [docs/08 §1](./08-data-depth.md)。
-- **FileListHeader memo(M6)**:[FileListHeader](../src/renderer/components/FileListHeader.tsx) `React.memo` + 稳定 `useCallback`(列宽 / 可见性 / 密度 handler)+ `setSort` 直传;选行 / 滚动时表头跳过重渲染(曾每次 FileList 重渲染都连带)。
-- **useNow 共享与按需订阅(M10)**:[useNow](../src/renderer/hooks/useNow.ts) 用 `useSyncExternalStore` + 模块级 store 共享一个 `setInterval`;FileList 唯一直挂且经 `FROZEN_NOW` 门控,TagMeta 仅在存在日期族标签时条件订阅,PropertiesTray 只在 addTag 动作时取当前时间。
-- **TagMeta 批量上色(M9)**:新 tag 的色攒成一个 `setTagColors` 一次 dispatch(1 次 persist 写,曾 N 次)。详见 [docs/03 §5](./03-tagging.md)。
+- **Context 拆分**:`DirectoryContentContext` 分为 meta(entries / sidecar 投影，包括重扫与写盘后的本地 patch)和 UI(loading / sort / 视角)两个 context，避免单片变化连带重渲染；单纯排序不会重建标签、描述和地理 Map。详见 [docs/08 §1](./08-data-depth.md)。
+- **表头 memo**:[FileListHeader](../src/renderer/components/FileListHeader.tsx) 使用 `React.memo`、稳定的 `useCallback` 和直传的 `setSort`，选行或滚动时不随 FileList 重渲染。
+- **共享时钟**:[useNow](../src/renderer/hooks/useNow.ts) 用 `useSyncExternalStore` + 模块级 store 共享一个 `setInterval`。FileList 经 `FROZEN_NOW` 门控，TagMeta 仅在有日期族标签时订阅，PropertiesTray 只在 addTag 时读取当前时间。
+- **批量上色**:TagMeta 将新标签颜色合并为一次 `setTagColors` dispatch 和一次 persist 写盘。详见 [docs/03 §5](./03-tagging.md)。
 
 **响应式布局(窄窗口)**:
 
 - **视角切换器折叠**:[FileListHeader](../src/renderer/components/FileListHeader.tsx) `ResizeObserver` 测宽——workspace ≥ 720 时 9 个视角全 inline;< 720 时 list/grid/gallery inline + 其余 6 个进 `⋯` 溢出菜单(当前专门视角的图标显示在触发按钮上,活动视角不丢)。
 - **左栏标签页**:[MainLayout](../src/renderer/containers/MainLayout.tsx) viewport ≤ 1400px(`useMediaQuery('(max-width: 1400px)')`)时,Sidebar(位置)+ DirectoryTree(目录树)合成**单个标签页面板**(位置 / 目录树 切换 + `+` 加位置),省 ~260px 给工作区;> 1400px 恢复并排。两组件各加 `embedded` 模式(去标题栏、宽度 100%)。
 
-## 13. 架构审阅遗留(2026-07-18)
+## 13. 结构约束与实现注意事项
 
-> 2026-07-18 全仓架构审阅发现的结构项(性能项见 docs/15,不重复)已全部修复,以下记录修复后的当前结构与防复发 gotcha。模块级遗留记在各模块文档:索引生命周期 → [docs/04 §10](./04-search-index.md);扩展宿主 → [docs/07 §9](./07-extensions.md);读侧边界 → [docs/13 §10](./13-security.md)。审阅发现的迁移时序 bug 与 persist 同步链路已修,分别见 [docs/09 §24](./09-known-issues.md) / [docs/02 §10](./02-file-io.md)。
+> 本节补充 §1–12 的当前约束。模块细节见：索引生命周期 → [docs/04 §10](./04-search-index.md)；扩展宿主 → [docs/07 §9](./07-extensions.md)；读侧边界 → [docs/13 §10](./13-security.md)；迁移时序与 persist 链路 → [docs/09 §24](./09-known-issues.md) / [docs/02 §10](./02-file-io.md)。
 
 **主进程结构**
 
-- `src/main/ipc/` 按域拆分(清单见 §7),各域只持有自己的 handler;[index.ts](../src/main/ipc/index.ts) 是薄注册器 `registerIpcHandlers(appDeps)`,`import './ipc'` 经目录解析到 index。**所有 `ipcMain.handle` / `ipcMain.on` 都经它注册**——包括 2026-12 从 main.ts 收拢进 [ipc/app.ts](../src/main/ipc/app.ts) 的 `app:*` 家族(版本 / 自动更新 / 关窗握手;关窗需要的三样东西由 main.ts 经 `AppHandlerDeps` 传入,窗口生命周期仍归 main.ts)。业务逻辑不放 ipc/:读写核心在 [src/main/services/](../src/main/services/)(`fs-read.ts` / `fs-write.ts`),桌面 IPC 与 MCP 工具共用。**测试坑**:`ipc.test.ts` 的 require.cache 失效必须枚举 `./ipc` + 各域模块(含 `./ipc/app`、`./ipc/typed`)+ 被 `ipc/fs-write` 引用的 `./executable-launch` 与 `./services/fs-write`(它们加载时读 `electron` stub;当前不含 `./ipc/lan` 与 `../mcp/ipc-mcp`;只清 `./ipc` 会让域模块钉在旧 stub 上)。**路径坑**:`readHeicWasm` 的 `__dirname/../../extensions/heic-viewer/libheif.wasm` 是双层 `..`,`loadExtensionRegistry` 的 `__dirname/../extensions/registry.json` 仍是单层。
+- `src/main/ipc/` 按域持有 handler，[index.ts](../src/main/ipc/index.ts) 只负责 `registerIpcHandlers(appDeps)`；所有 `ipcMain.handle` / `ipcMain.on` 都经它注册。[ipc/app.ts](../src/main/ipc/app.ts) 处理版本、更新与关窗握手，窗口生命周期仍归 main.ts。业务读写放在 [src/main/services/](../src/main/services/)，供桌面 IPC 与 MCP 共用。
+- **测试坑**:`ipc.test.ts` 清理 require.cache 时要同时覆盖 `./ipc`、各域模块，以及加载时读取 Electron stub 的 `./executable-launch` 和 `./services/fs-write`；只清入口会留下旧 stub。**路径坑**:`readHeicWasm` 使用 `__dirname/../../extensions/heic-viewer/libheif.wasm`，`loadExtensionRegistry` 使用 `__dirname/../extensions/registry.json`，层级不同。
 - 缩略图无 drawio / excalidraw kind 分支(`thumbnail.ts` 不处理这两类),`.drawio` / `.excalidraw` 在列表里走 `FileTypeIcon` 的品牌图标,不生成缩略图。
 - index / thumb 两个 worker host 的 reqId 关联 / spawn 生命周期同构,公共层在 [worker-protocol.ts](../src/main/worker-protocol.ts)(newRequest / completeRequest / failRequest / rejectAllPending);spawn / 传输层各写一遍是有意的(utilityProcess vs 外部子进程)。
 
 **状态管理(§6)**
 
-- redux-thunk 已删注册(`configureStore.ts` 不再 `applyMiddleware`;全库零 thunk action)。异步 IPC 经 ipcApi 直调留在组件 / Provider —— 这是既定模式,真需要编排时再往 services 收敛。
-- `reducers/settings.ts` god-slice 已按**同形状拆分**成 [reducers/settings/](../src/renderer/reducers/settings/) 4 个域模块 —— `appearance`(主题/标签色/字体/列/tray)、`browser`(默认视图/回收站/隐藏文件/lunar/viewDepth/fulltext)、`integrations`(地图 + 用户命令)、`system`(默认位置/自动更新/keybindings/任务提醒 + REMOVE_LOCATION/REMOVE_STAGE 跨 slice 反应);各域自持字段接口 / 初始值 / 迁移 / reduce;主文件是 ~110 行组合层(接口 extends 组合 + initialState 展开 + migrate/reduce 链 + `export *` 全量再导出),链上顺带丢弃持久化遗留的 `ai*` 键。**state 形状零变化**(新键不会凭空出现):selector / redux-persist 不受影响;keybindings sanitize 的 `autoMergeLevel1` 敏感段原注释随迁。
+- 不使用 redux-thunk；异步 IPC 由组件 / Provider 经 ipcApi 直调，复杂编排再收敛到 services。
+- [reducers/settings/](../src/renderer/reducers/settings/) 按 `appearance`、`browser`、`integrations`、`system` 四个域保存字段、初始值、迁移与 reducer；主文件只组合接口、initialState、migrate/reduce 链并再导出。**保持原 state 形状**，避免影响 selector 与 redux-persist；keybindings sanitize 仍需注意 `autoMergeLevel1` 的引用比较。
 
 **渲染层桥(§5)**
 
-- `src/renderer/services/ipc-api.ts` = 42 行类型化代理(`export const ipcApi: WhaleApi = window.whale ?? makeThrowingProxy()`,无 preload 环境首次调用才抛错);`WhaleApi` 单一事实源在 `src/shared/ipc-types.ts`。
+- `src/renderer/services/ipc-api.ts` 是类型化代理：`typeof window !== 'undefined' && window.whale ? window.whale : makeThrowingProxy()`，无 preload 环境在首次访问方法时抛错；`WhaleApi` 单一事实源在 `src/shared/ipc-types.ts`。
 
 **构建(§8)**
 
@@ -237,18 +219,18 @@ try {
 
 **重渲染(§12)**
 
-- `ExtensionContextProvider.tsx` 的 context `value` 已包 `useMemo`(成员本已稳定 —— useSelector 引用 / useState 值 / useCallback),MainLayout 无关渲染不再级联到 FileList 等消费者。`FileSelectionContextProvider`(只被 FileList 单向镜像写入、没有任何读者)已删除,选择集的来源仍是 `useFileListSelection`。
-- `FileList.tsx` 的分钟 tick 已门控:`useNowWhen(freshnessFilter)` 只在 `date:` / `smart:*` 鲜度过滤下才订阅时钟,其余过滤根本不订阅(以前是订阅后再把 live `now` 换成冻结哨兵 `FROZEN_NOW`)—— 普通标签 / `geo:` / `period:` 过滤下,每分钟 tick 不再触发任何渲染;`smartFunctionalityOfTag` 显式传 `now`。`useFileListTagActions.handleAddTag` 在调用时读 `getNowSnapshot()`,`now` 不再进依赖数组(以前每分钟换一次 `handleAddTag` 身份,连带整袋 cellData)。
+- `ExtensionContextProvider.tsx` 的 context `value` 使用 `useMemo`；选择集由 `useFileListSelection` 管理，不要再引入无读者的镜像 context。
+- `FileList.tsx` 仅在 `date:` / `smart:*` 鲜度过滤下通过 `useNowWhen(freshnessFilter)` 订阅分钟时钟；其他过滤使用 `FROZEN_NOW`，`smartFunctionalityOfTag` 显式接收 `now`。`useFileListTagActions.handleAddTag` 在调用时读取 `getNowSnapshot()`，避免把 `now` 放进回调依赖。
 - `FileToolbar.tsx` 用 `useDirectoryUI()` 单片订阅(combined hook 会连数据片一起订,每次 rescan 白重渲工具栏)。
 
 **Shared 层(§1)**
 
-- 21 个视角 / 领域模块已迁入 `src/renderer/domain/`;contracts(ipc-types / whale-meta / extension-types 等)留 shared;smart-tags 因 main 仍引用故留下。
-- period 解析(`isPeriodTag` / `dateTagRangeKey` / `DateTagRange` / `parseYyyymmdd`)在 [smart-tags.ts](../src/shared/smart-tags.ts)(main 的日期标签迁移要用),[calendar.ts](../src/renderer/domain/calendar.ts) import + re-export,渲染层调用点零改动;全库不再有 shared → renderer/domain 反向依赖。
+- 视角与前端领域模块放在 `src/renderer/domain/`；IPC / 元数据等 contracts 和主进程仍引用的 smart-tags 留在 `src/shared/`。
+- period 解析(`isPeriodTag` / `dateTagRangeKey` / `DateTagRange` / `parseYyyymmdd`)位于 [smart-tags.ts](../src/shared/smart-tags.ts)，供主进程日期标签迁移使用；[calendar.ts](../src/renderer/domain/calendar.ts) 只做 import + re-export。禁止新增 shared → renderer/domain 反向依赖。
 
 ## 14. 崩溃与恢复
 
-两类崩溃此前都是"用户看不到原因":渲染进程死掉 → 窗口永久白屏,只能杀进程重开;主进程未捕获异常 → 打包版里窗口直接消失,stderr 没人看得到。策略在 [crash-guard.ts](../src/main/crash-guard.ts)(纯函数,不依赖 Electron),接线在 [main.ts](../src/main/main.ts)。
+崩溃处理同时覆盖渲染进程异常退出与主进程未捕获异常，并提供可见的恢复入口和脱敏日志。策略在 [crash-guard.ts](../src/main/crash-guard.ts)（纯函数，不依赖 Electron），接线在 [main.ts](../src/main/main.ts)。
 
 **渲染进程崩溃**
 
@@ -276,7 +258,7 @@ try {
 
 **测试**
 
-- [crash-guard.test.ts](../src/main/crash-guard.test.ts) 24 例:reload 预算递增 / 窗口边界(恰好 60 秒仍算窗口内)/ 超窗重置 / `clean-exit` 不动作、日志格式与追加、小阈值轮换与唯一备份、恰好阈值不轮换、rotation 失败仍保留当前记录并警告、POSIX 写前 0600 与 chmod 失败不追加、致命路径的调用顺序(`log → append → box → exit`)、日志与弹窗同时失败时仍然 `exit(1)`、`sanitizeErrorDetail` 的类型归一 / 控制字符 / 截断与主进程 detail/summary 脱敏。
-- [boot-guard.test.ts](../src/renderer/services/boot-guard.test.ts) 15 例:错误详情归一、滑动窗口限流与窗口回填、覆盖层的标题/详情/Reload/幂等与移除、`error` 与 `unhandledrejection` 的就绪前上报+遮罩、`markReady` 后只上报不遮罩、看门狗超时触发、就绪后不触发、`dispose` 后静默。
+- [crash-guard.test.ts](../src/main/crash-guard.test.ts) 覆盖 reload 预算递增 / 窗口边界（恰好 60 秒仍算窗口内）/ 超窗重置 / `clean-exit` 不动作、日志格式与追加、小阈值轮换与唯一备份、恰好阈值不轮换、rotation 失败仍保留当前记录并警告、POSIX 写前 0600 与 chmod 失败不追加、致命路径的调用顺序（`log → append → box → exit`）、日志与弹窗同时失败时仍然 `exit(1)`、`sanitizeErrorDetail` 的类型归一 / 控制字符 / 截断与主进程 detail/summary 脱敏。
+- [boot-guard.test.ts](../src/renderer/services/boot-guard.test.ts) 覆盖错误详情归一、滑动窗口限流与窗口回填、覆盖层的标题/详情/Reload/幂等与移除、`error` 与 `unhandledrejection` 的就绪前上报+遮罩、`markReady` 后只上报不遮罩、看门狗超时触发、就绪后不触发、`dispose` 后静默。
 - [main.test.ts](../src/main/main.test.ts):权限只绑定当前主窗口与预期顶层/frame origin;主界面/json-viewer 剪贴板写、image-viewer fullscreen 放行,其余及异常 fail closed。
 

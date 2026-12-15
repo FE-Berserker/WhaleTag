@@ -18,7 +18,7 @@
 
 - `readSidecars(dir)` 读 wsd.json(整目录)+ `migrateLatLngInPlace`(老 `lat/lng` 字段转 `geo:lat,lng` tag)
 - `readSidecar(filePath)` 单文件读 —— 优先 wsd.json,缺失回退老 per-file `<file>.json`(搬迁兼容)
-- `readSidecardsForPaths(paths)` 批量读,Pass 1(并行)按父目录分组读 wsd.json,Pass 2(并发上限 8)缺失的逐个 `readSidecar`(每个 miss 都会重读该目录 wsd.json,不限并发在万级未打标目录上会耗尽文件句柄)
+- `readSidecardsForPaths(paths)` 按父目录分组，通过 `Promise.allSettled` 对每个目录调用一次 `readSidecarsDetailed`；目录没有 `wsd.json` 时，由 `withLock + loadFilesOrMigrate` 在同一趟读取中折叠 legacy per-file sidecar（只读位置仅合并到内存），不再逐个文件第二趟重读。
 - `writeSidecar` / `removeSidecar` / `moveSidecar` / `copySidecar` 走 read-modify-write + 主进程 per-directory 写锁串行化
 - 写盘 = `atomicWriteJson`(.tmp + fsync + rename)
 
@@ -83,11 +83,11 @@
 | `currentMonth` | `202607` | `now` 的本地年月 ≡ 存储值 | 折叠到 `日期` chip |
 | `currentYear` | `2026` | `now` 的本地年 ≡ 存储值 | 折叠到 `日期` chip |
 
-**鲜度谓词**内联在 `smartFunctionalityOfTag` 内(`smart-tags.ts:733-768`,其中 `:765` 用 `resolveSmartTag(fn, now)` 直接比较)。
+**鲜度谓词**内联在 `smartFunctionalityOfTag` 内，通过 `resolveSmartTag(fn, now)` 直接比较。
 
 `useNow()` hook([src/renderer/hooks/useNow.ts](../src/renderer/hooks/useNow.ts))每分钟 tick 提供 `now`(共享单定时器 + `useSyncExternalStore`)。唯一直挂调用点是 `FileList.tsx`(经 `FROZEN_NOW` 门控,仅 `date:`/`smart:*` 过滤消费 tick);`TagMetaContextProvider` 仅在存在日期族标签时用 `subscribeNow` / `getNowSnapshot` 条件订阅,`PropertiesTray` 只在 addTag 动作时取 `new Date()`。
 
-**chip 标签鲜度已统一(2026-07-18)**:[useTagDisplayLabels](../src/renderer/hooks/useTagDisplayLabels.ts) 批量包 `tagDisplayLabel` —— **仅当所展示标签含日期形 tag(`isAnyDateShapeTag`)才订阅**每分钟 tick,无日期 tag 的 chip 组件零订阅零重渲;label 数组按 index 对齐。已接入:InlineTagInput、EntryTagChips(含 overflow popover)、PropertiesTray 标签 chip、GanttRow 悬浮 tooltip、GalleryCell 角标 + tooltip。TaskReminder 未接(其分组 tag 是 workflow 家族,label 与 `now` 无关);菜单/对话框类(EntryMenu 系列、TagGroups、Settings 等)开启时即最新,不接。
+**chip 标签鲜度**：[useTagDisplayLabels](../src/renderer/hooks/useTagDisplayLabels.ts) 批量包装 `tagDisplayLabel`，仅当展示标签包含日期形 tag（`isAnyDateShapeTag`）时订阅每分钟 tick；label 数组按 index 对齐。已接入 InlineTagInput、EntryTagChips（含 overflow popover）、PropertiesTray、GanttRow tooltip、GalleryCell 角标 + tooltip。TaskReminder 的 workflow 分组与 `now` 无关，不订阅；菜单和对话框打开时即取最新值。
 
 **降级展示**:过期日期不再显示具体值,统一折叠进 **`日期` chip`,显示文本 "日期 (n)"(en/zh 同),`STALE_DATE_FOLD_COLOR = '#9e9e9e'` 中性灰,`HistoryIcon` 图标。在 `TagLibrary` 渲染时位于标签库"日期组"簇内最后一项。
 
@@ -121,7 +121,7 @@
 
 日历 DayCell **不接** `period:` drop(期间属"跨日",日历单格无自然落入)。
 
-> **遮罩(2026-07-22 修)**:`NoopBackdrop` 此前 `return null` —— 对话框无暗化遮罩、点击外部不关闭(注释声称的"父容器 scrim"从不存在),而 Modal 焦点陷阱仍拦截背景点击。现为真实无过渡 scrim(`position:fixed; inset:0; rgba(0,0,0,0.5)`),点外部正常关闭。
+> **遮罩**：`NoopBackdrop` 使用真实无过渡 scrim（`position:fixed; inset:0; rgba(0,0,0,0.5)`），点击外部正常关闭，并保留 Modal 的焦点陷阱。
 
 对话框状态住在 [src/renderer/containers/MainLayout.tsx](../src/renderer/containers/MainLayout.tsx),`usePeriodTagDialog()` hook 暴露:
 
@@ -200,5 +200,5 @@ runMigration(allowedRoots): Promise<MigrationResult>
 - 文件夹元数据(`.whale/wsm.json` 的 `tags`)也对日期家族做互斥收敛,批量子目录打标时每个子目录各自互斥
 - 裸 4 位(`2026`)/ 6 位(`202606`)数字既是 year/month smart tag 的**规范存储形式**([migrate-date-tags.ts](../src/main/migrate-date-tags.ts) 把 `year-2026` / `month-202606` 重写成裸串),"单日期"收敛也必须认得它们;但用户自建的编码标签(`2019`、`123456`)与之一模一样,收敛时会被当成旧日期清掉。字符串无法区分 provenance,属已知取舍;根治需改为带前缀存储 + 数据迁移,本轮不做
 - `nextWeek` 在它指向的那个**周一**就会 stale(过了当日 0:00 立刻降级)
-- ~~`now` smart tag 的 60 秒鲜度窗口写死在 `smart-tags.ts` 的内联比较~~ ✅ 已抽常量(2026-07-18):`NOW_TAG_FRESH_WINDOW_MS` + `isNowTagFresh()` —— 与分钟截断比较**严格等价**
-- ~~`TagLibrary.tsx` 标签列表未虚拟化~~ ✅ 已虚拟化(2026-07-18):cluster(`smart:`/`period:`/`date:` 日期簇)作为 react-window `List` 的第 0 行,普通标签经 [tag-library-pack.ts](../src/renderer/components/tag-library-pack.ts) 按容器宽度贪心打包成行(变宽 chip 无法固定每行个数;宽度模型 latin 6.4px/CJK×2 + 数字 + 34px 基值,宁偏宽不偏移),行级 `useDynamicRowHeight` 实测高;大库只挂载可视窗 + overscan。`geo:` 留在普通标签流(独立坐标家族)。DnD 不受影响(仅可见行内的 chip 挂载拖拽)。测试:[tag-library-pack.test.ts](../src/renderer/components/tag-library-pack.test.ts) 8 例(宽度模型/贪心打包/超宽独行/极窄防死循环/高度估算)
+- `NOW_TAG_FRESH_WINDOW_MS` + `isNowTagFresh()` 定义 `now` smart tag 的鲜度窗口，与分钟截断比较严格等价。
+- `TagLibrary.tsx` 使用 react-window：cluster（`smart:` / `period:` / `date:`）是 `List` 第 0 行，普通标签由 [tag-library-pack.ts](../src/renderer/components/tag-library-pack.ts) 按容器宽度贪心打包，行级 `useDynamicRowHeight` 测量高度；大库只挂载可视窗 + overscan。`geo:` 留在普通标签流，DnD 仅作用于可见行内已挂载的 chip。

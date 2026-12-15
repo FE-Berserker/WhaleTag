@@ -54,7 +54,7 @@
 1. **只监听 127.0.0.1**,永不暴露局域网;默认关闭,需在设置里显式开启。
 2. **Bearer token**:每次请求必带 `Authorization: Bearer <token>`,`timingSafeEqual` 比较;token 本地生成、**加密落盘**(见 §7),设置页可显隐 / 复制 / 再生成。复制按钮在状态加载完成前 `disabled`(此时面板显示的是 `…` 占位,复制占位值等于骗人);剪贴板被拒(权限策略 / 文档未聚焦)时把 `errorMessage` 显示在面板里,不假装复制成功。
 3. **allowedRoots 硬约束**:所有工具的路径先过 `assertWithinAllowedRoot`;且 MCP 比渲染层 IPC **更严**——move/copy 的**目的地也必须在 roots 内**(`assertBothEndsInside`,渲染层的拖拽豁免不适用于外部客户端)。
-4. **写分级**:sidecar 级(标签/描述)与全部为实际目录的移动批次免审批;含普通文件、链接或无法确认条目的移动批次,其余文件级操作(copy/delete/zip/create)与**扩大可读范围的添加位置**推 `mcp:approvalRequest` 到窗口,用户明确点"允许"才执行;无窗口 / 60s 超时 / 拒绝一律 fail-closed。目录移动即使免审批,也只读模式与所有路径守卫照常执行。审批**一次只弹一条**(FIFO):只有队首会被广播并开始计时,排队请求的 60s **从它被显示时**才开始(旧实现让第二条在看不见的队列里烧完超时 → 用户从未见过的对话框被自动拒绝);队列上限 `MAX_PENDING_APPROVALS = 8`,超出立即拒绝而不是无限堆积。
+4. **写分级**:sidecar 级(标签/描述)与全部为实际目录的移动批次免审批;含普通文件、链接或无法确认条目的移动批次,其余文件级操作(copy/delete/zip/create)与**扩大可读范围的添加位置**推 `mcp:approvalRequest` 到窗口,用户明确点"允许"才执行;无窗口 / 60s 超时 / 拒绝一律 fail-closed。目录移动即使免审批,也只读模式与所有路径守卫照常执行。审批**一次只弹一条**(FIFO):只有队首会被广播并开始计时,排队请求的 60s **从它被显示时**才开始;队列上限 `MAX_PENDING_APPROVALS = 8`,超出立即拒绝。
 5. **只读模式**(默认开):所有变更工具直接拒绝(含打标、描述、添加位置、以及会写索引的 `whale_build_index` / `whale_build_fulltext`),搜索与读取不受影响;只读模式下索引缺失或为空时,`whale_roots` 的 `hint` 会直接说明这一点,不必让客户端先试一次再撞拒绝。闸门是两道:调用开始前查一次,审批等待(最长 60s)返回后**再查一次**——等待期间用户打开只读,已点过的"允许"也不能放行;切换只读为开时立即 `denyAllPending()`,不让无效对话框继续挂在屏幕上。**位置的只读标记同样生效**:MCP 的写入工具复用主进程 `fs-write` / `sidecar` 函数，其中已接入 `assertWritable`，目标落在用户标记为只读的位置时直接拒绝（即使 MCP 的全局只读开关是关的）。
 6. **数据神圣**:删除仅回收站;所有批量操作逐条收集错误、绝不静默吞,且**整批全失败时结果标 `isError`**(成功外壳 + errors 数组会让客户端误判);createTextFile 拒绝覆盖已存在文件。
 7. **位置 root 是容器,不是条目**:`assertNotLocationRoot` 拒绝把配置的 root 本身作为打标 / 写描述 / move / copy / delete 的目标——root 的 sidecar 会落在边界**上一层目录**,而整根删除只值一个泛化对话框。root 内的普通条目不受影响。
@@ -63,7 +63,7 @@
 
 ## 5. 会话、生命周期与索引一致性
 
-- 有状态 Streamable HTTP:端点**精确匹配** `/mcp`(与 `/mcp/`),其余路径 404——不再用 `startsWith('/mcp')` 放行 `/mcpfoo` 之类前缀。`POST /mcp` initialize 建会话,后续请求带 `mcp-session-id` 复用 transport;`DELETE /mcp` 终结会话;`GET` 405(无服务端主动流)。
+- 有状态 Streamable HTTP：端点**精确匹配** `/mcp` 与 `/mcp/`，其余路径 404。`POST /mcp` initialize 建会话，后续请求带 `mcp-session-id` 复用 transport；`DELETE /mcp` 终结会话；`GET` 405（无服务端主动流）。
 - **会话闲置回收**:每个会话记录 `lastSeen`(initialize 与每次复用请求都会刷新),后台 sweeper 每 60s 清一次,默认闲置 **30 分钟**回收(选项 `sessionIdleMs`,设 0 关闭;`sessionSweepMs` 控制扫描周期,定时器 `unref()`,不拖住进程退出)。回收/未知的 `mcp-session-id` 返回 **404**(协议语义:客户端应重新 initialize),不是 400。
 - **会话数上限 32**(选项 `maxSessions`):新建会话前若已满,先按 `lastSeen` 驱逐最久未用的一个再建,而不是拒绝新人——客户端不发 `DELETE` 时把上限做成硬拒绝会卡死 MCP;被驱逐方下次调用拿 404,按协议重新 initialize 即可。
 - **请求体上限 4 MiB**:按 UTF-8 字节数统计,超限返回 **413** 并在响应后 drain 剩余字节;不在读到一半时 `req.destroy()`(那会让客户端只看到连接重置)。
@@ -72,12 +72,21 @@
 - 端口默认 7433,被占则回退随机端口;设置页显示真实 endpoint。
 - **并发写不互相覆盖**:move/copy 的「目标不存在」检查与真正写入在目标目录的 `withLock` 临界区内完成(跨调用也串行;MCP 客户端会并行发请求),`cp` 用 `force:false + errorOnExist`——两个并发操作抢同一个目标名时只有一个成功,另一个明确报错,绝不会静默替换;EXDEV 跨盘回退的 copy-then-delete 同样带 `errorOnExist`。
 - **添加位置串行确认**:添加调用排队执行,审批后再查一次重复 root,避免并发产生同名重复位置;渲染层确认等待最长 15s,服务停止立即拒绝等待者。超时后迟到的确认可能被忽略,因此错误会明确提示先用 `whale_roots` 核查再重试,绝不把未确认状态报告为已持久化。
-- **索引状态不伪装**:`whale_roots` 对每个位置单独 try/catch,索引 worker 失败时返回该位置的 `error` 字段与 `hint`,而不是把它伪装成"文件数为 0 的空位置"(下面几个同步字段来自 dir-watcher,worker 挂掉时照样有意义)。每个位置还带 `locationReadOnly`(位置的只读标记)、`indexSync`(**文件/标签索引**的同步状态:`idle` / `pending` / `error` / `unwatched`)、`fulltextSync`(**正文索引**的同四种状态;增量正文构建要读文件清单,所以文件/标签索引欠着一次重建时它也记 `pending`)与按状态给出的 `hint`:索引库不可用(`error` 字段有值:位置的 `.whale` 是符号链接 / junction,索引库拒绝打开)→ 说明索引不可用、构建工具会以同样方式失败,不劝客户端去构建;没有索引 → 调 `whale_build_index`(位置只读,或 MCP 处于只读模式时,`hint` 改为说明构建工具会被拒绝、需在界面搜索栏点一次 **Build index** 或先开启 MCP 写入);索引存在但为空 → 位置不是空目录的话调 `whale_build_index` 重建(被打断的构建会留下空索引);`indexSync: 'error'` → 自动重建正在失败(watcher 按退避重试),搜索结果可能过期,调 `whale_build_index` 重建并看到真正的报错;`fulltextSync: 'error'` → 自动正文重建正在失败,调 `whale_build_fulltext` 重建并看到真正的报错;`pending` → 正在索引,搜索会先等它;`unwatched` → 该位置没有 watcher,别的程序改动的文件要等下一次 `whale_build_index` 才进索引。新加位置不会由添加工具隐式建索引,客户端照 `hint` 自己建,不能把未索引位置的 0 条结果解释为目录为空。
+- **索引状态不伪装**：`whale_roots` 对每个位置单独 try/catch；索引 worker 失败时返回该位置的 `error` 与 `hint`，不把异常伪装成空位置。每个位置还返回 `locationReadOnly`、`indexSync`（文件 / 标签索引）和 `fulltextSync`（正文索引），同步状态均为 `idle` / `pending` / `error` / `unwatched`；文件 / 标签索引待重建时，依赖其文件清单的正文索引也记为 `pending`。`hint` 按状态引导：
+  - `error`：索引库不可用（例如 `.whale` 是符号链接 / junction），说明构建也会失败，不劝客户端重试。
+  - 无索引：建议 `whale_build_index`；位置或 MCP 只读时，改为提示在界面搜索栏执行 **Build index** 或先开启 MCP 写入。
+  - 索引存在但为空且目录非空：建议重建，避免把中断构建留下的空索引当作空目录。
+  - `indexSync: 'error'` / `fulltextSync: 'error'`：搜索可能过期，分别用 `whale_build_index` / `whale_build_fulltext` 重建并查看真实错误。
+  - `pending`：正在索引，搜索会先等待；`unwatched`：外部改动要等下一次 `whale_build_index`。
+  - 添加位置不会隐式建索引；客户端应遵循 `hint`，不能把未索引位置的 0 条结果解释为目录为空。
 - **缺索引即报错,不造空索引**:`whale_search` / `whale_advanced_search` 在 `<root>/.whale/index.db` 不存在时直接返回 `isError` 并指向 `whale_build_index`,不会再顺手建出一个空库再回 0 条(那种空库会让之后的状态显示成"索引存在、0 个文件");`whale_fulltext_search` 同样要求正文索引已建。`whale_list_tags` 不报错,返回 `tags: []`、`indexReady: false` 与 `note`。
-- **搜索等待排队中的重建**:`whale_search` / `whale_advanced_search` / `whale_list_tags` 在查询前经 `whenIndexSettled` 等 dir-watcher 把已排队的**文件/标签**重建做完(最多 5 s),`whale_fulltext_search` 等的是**正文**重建。没有这一步时,别的程序刚写入的文件要等 flush 防抖(500 ms)与重建防抖(1.5 s)过去才进索引,这段时间里到达的查询会读到旧结果——这正是"索引不一致"的来源。两个索引分开等:正文重建再慢、或者正在失败,文件/标签搜索也照常立即返回,不被它拖住,也不带与它无关的告警(反过来一样)。等不到时照常查询,并在结果里带 `indexSyncPending: true` 与 `note`,客户端可稍后重试或调对应的构建工具。自动重建正在失败时搜索不等待——等一次注定失败的重试没有意义——立即查询并同样带 `indexSyncPending: true`,note 里指向对应的构建工具(文件/标签索引失败时,正文搜索的 note 也指向 `whale_build_index`:增量正文构建读的就是它)。位置没有 watcher 时立即返回。**手动重建成功即撤销失败态**:不带 `paths` 的 `whale_build_index`、`whale_build_fulltext` 以及界面上的 Build index 成功后,会通知 dir-watcher 清掉该位置的失败计数——否则客户端照 `hint` 重建成功后,`whale_roots` 仍报 `error`、仍劝它再重建一次,搜索仍带着"重建以看到报错"的 note;原本排在一分钟退避之后的那次重试被提前到普通去抖,失败之后攒下的变更照常落地。定向刷新(`paths`)不撤销失败态:它不是全量重建,修不好一个失败的索引。
-- **写后即刷新**:`.whale/` 下的 sidecar 写入被 dir-watcher 当作自回声丢弃(否则每次打标都会触发自己重建),所以打标后的新标签原本要到下一次重建才可搜。现在 `whale_apply_tags` 与文件级写工具(move / copy / create_folder / delete / zip / create_text_file)成功后,会对每个包含受影响路径且已有索引的位置发一次定向 `index:refreshPaths`,再返回结果;结果里的 `indexSync: [{ rootPath, status: "refreshed" | "error", paths, error? }]` 如实报告(`paths` 是重查的路径**条数**,不是路径清单)。位置没有索引则不刷新也不创建(结果里没有 `indexSync`);刷新失败不改变写操作本身的结果(写已经成功),只在 `indexSync` 里标 `error` 并打日志。`whale_write_description` 不刷新——description 不进文件/标签索引。界面侧收到当前位置的 `index:build` 完成事件后会重新探测索引状态,后台(含 MCP)建好的索引不用切换位置就能在搜索栏里用上。
+- **搜索等待排队中的重建**：`whale_search` / `whale_advanced_search` / `whale_list_tags` 查询前通过 `whenIndexSettled` 等待文件 / 标签重建（最多 5s），`whale_fulltext_search` 等待正文重建。两类索引独立等待，避免无关索引阻塞搜索或产生无关告警。
+  - 等待超时后仍执行查询，并返回 `indexSyncPending: true` 与 `note`，客户端可稍后重试或调用对应构建工具。
+  - 自动重建失败时不等待，立即查询并带相同标记；note 指向对应构建工具。正文增量构建依赖文件清单，因此文件 / 标签索引失败时，正文搜索也指向 `whale_build_index`。位置没有 watcher 时立即返回。
+  - 界面 Build index、无 `paths` 的 `whale_build_index` / `whale_build_fulltext` 成功后清除失败计数，并把待退避重试提前到普通去抖；失败期间积累的变更仍会处理。定向刷新（`paths`）不是全量重建，不清除失败态。
+- **写后即刷新**：dir-watcher 会丢弃 `.whale/` sidecar 的自回声，因此 `whale_apply_tags` 与文件级写工具（move / copy / create_folder / delete / zip / create_text_file）成功后，主动对每个受影响且已有索引的位置执行定向 `index:refreshPaths`。结果中的 `indexSync: [{ rootPath, status: "refreshed" | "error", paths, error? }]` 如实报告状态，`paths` 是路径**条数**。无索引时不刷新也不创建；刷新失败不改变已经成功的写操作结果，只记录 `error` 与日志。`whale_write_description` 不刷新，因为 description 不进文件 / 标签索引。界面收到当前位置的 `index:build` 完成事件后重新探测状态，无需切换位置即可使用后台建好的索引。
 - **审批弹窗不乐观消失**:作答先发 IPC 并等主进程确认(`mcpResolveApproval` 返回 `{ ok, settled }`)。`settled: true` 才关闭弹窗;请求已超时/被清空时关闭并提示"已超时";**IPC 失败时弹窗留在原地**并提示失败——此时客户端仍被阻塞,静默消失会让人误以为已答复,工具调用却要等到 60s 超时才失败。弹窗显示剩余秒数(每秒按渲染时的时钟重算,不用挂载时的快照——否则挂载后才到达的请求会先显示 61s),作答在途时两个按钮都禁用,避免重复提交;挂载时拉取队首补回 reload 前后的未决请求,拉取失败会报错而不是装作没有请求。
-- **配置容错**:`mcp-config.json` 读入后经 `normalizeMcpConfig()` 归一——非对象 JSON(`null` / 数组 / 标量)回退默认值并告警(此前会在 bootstrap 抛 TypeError),端口限定 1..65535 整数,token 过短/含空白则重新生成;损坏文件会带错误日志回退,不再静默换 token。写入走串行队列(`schedulePersist`/`persistNow`),后写的设置不会被先发起的落盘覆盖;落盘失败时 `persistNow` **重新抛错**,`mcp:*` 调用 reject 而不是返回一个只存在于内存的状态(旧行为只记日志:UI 显示已切换,重启后回退)。三个 setter(`setMcpEnabled` / `setMcpReadOnly` / `regenerateMcpToken`)落盘失败时按字段把缓存改回原值,内存状态与磁盘保持一致。
+- **配置容错**：`normalizeMcpConfig()` 将非对象 JSON（`null` / 数组 / 标量）归一为默认值并告警，端口限定为 1..65535 整数，过短或含空白的 token 会重新生成；损坏文件带错误日志回退。写入经 `schedulePersist` / `persistNow` 串行执行，防止后写设置被先发起的落盘覆盖。落盘失败会向上抛错，三个 setter（`setMcpEnabled` / `setMcpReadOnly` / `regenerateMcpToken`）按字段回滚缓存，保持内存与磁盘一致。
 
 ## 6. 外部客户端接入示例
 

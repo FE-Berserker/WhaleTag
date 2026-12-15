@@ -56,7 +56,7 @@ type ThumbKind = 'image' | 'svg' | 'video' | 'pdf' | 'font';
 - **主进程并发闸门**([src/main/concurrency.ts](../src/main/concurrency.ts) 的 `Semaphore`):`thumbnailSemaphore` 限制同时进行的缩略图编码数(sharp / ffmpeg / pdfjs),只包住编码那一段,后续写盘不持锁。`setFolderBackground` 的 sharp 读取/旋转/缩放/JPEG 编码也进入同一个 4 路信号量,异常经 `finally` 释放许可;目标 `wsb.jpg` 的小型原子写不持锁。
 - **ffmpeg 路径**:`ffmpegPath()` 取 `ffmpeg-static` 自带二进制,打包态把路径里的 `app.asar` 换成 `app.asar.unpacked`;缺失时返回 `null`,视频缩略图直接回退类型图标(不做 PATH 探测)。
 - **pdfjs 惰性**:PDF 缩略图用的 pdfjs-dist 经 `getPdfjs()`(`nodeRequire`)在首次 PDF 缩略图时才 load,不在启动顶层(见 [docs/01 §4](./01-architecture.md))。专用 utilityProcess 通过 `withPdfjsNodeRuntime()` 包裹首次 load:加载期间临时把 Electron 的 `process.type === 'utility'` 规范化为 `browser`,使 pdfjs 选择 Node canvas / image factories 而非 DOM factories;加载结束或抛错后立即恢复原 property descriptor。
-- **扫描版 PDF 需要 wasm 解码器**:`renderPdfThumb` 通过 `wasmUrl` 指向 `pdfjs-dist/wasm/`(普通路径 + 结尾 `/`),JPEG 2000 / JBIG2 / CCITT 传真图像由其中的模块解码。未设置时 pdfjs 丢弃图片但仍完成渲染,曾导致整页空白;2026-11-24 已修复,并由 [thumb-render.test.ts](../src/main/thumb-render.test.ts) 配合 [samples/pdf](../samples/pdf/) 的 JPEG 2000 / CCITT G4 样本覆盖。
+- **扫描版 PDF 需要 wasm 解码器**：`renderPdfThumb` 通过 `wasmUrl` 指向 `pdfjs-dist/wasm/`（普通路径 + 结尾 `/`），JPEG 2000 / JBIG2 / CCITT 传真图像由其中的模块解码；未设置时 pdfjs 会丢弃图片但仍完成渲染，可能产生空白页。[thumb-render.test.ts](../src/main/thumb-render.test.ts) 配合 [samples/pdf](../samples/pdf/) 的 JPEG 2000 / CCITT G4 样本覆盖此路径。
 
 ## 4. ThumbIcon 加载机制(前端)
 
@@ -121,6 +121,7 @@ type ThumbKind = 'image' | 'svg' | 'video' | 'pdf' | 'font';
 - 同类别内不同格式暂不细分(JS/Python/Go 都是青色 `Code`),如需字母角标则在 `FileTypeIcon.tsx` 叠加 `Typography`,不改 `file-icon.ts` 类别映射
 - 大文件保护不在缩略图管线(只有 video 首帧快)
 
-## 8. 架构审阅遗留(2026-07-18)
+## 8. CPU 与进程边界
 
-- ✅ **纯 JS CPU 已下沉 utilityProcess**(2026-07-18 修):pdf / font 渲染(pdfjs `page.render`、font canvas 光栅化)移入 `whale-thumb` utilityProcess(thumb-worker.ts,镜像 index-worker 三件套);image 走 sharp libuv 线程池、video 本来就是子进程,故留主进程。测试环境(ELECTRON_RUN_AS_NODE,`utilityProcess.fork` 不可用)下 host 进程内回退,直调同一套 thumb-render 函数。(ebook 封面提取原在此列,随 ebook-viewer 移除。)
+- PDF / font 的纯 JS 渲染（pdfjs `page.render`、font canvas 光栅化）在 `whale-thumb` utilityProcess（`thumb-worker.ts`）中执行；image 使用 sharp libuv 线程池，video 使用外部子进程。
+- 测试环境（`ELECTRON_RUN_AS_NODE`，`utilityProcess.fork` 不可用）在 host 进程内回退，直调同一套 `thumb-render` 函数。

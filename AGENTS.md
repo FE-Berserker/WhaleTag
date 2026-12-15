@@ -35,7 +35,7 @@ Whale：本地优先、离线、隐私安全的 Electron 文件管理与打标�
 
 - `src/main/`：Electron 主进程——FS IO、SQLite FTS5 索引（utilityProcess worker）、缩略图 worker、自定义协议（`whale-file://` 文件流、`whale-extension://` 扩展）、IPC handlers、原子写盘。
 - `src/renderer/`：React 渲染层——components、redux、domain（**纯前端域逻辑放这里**）、hooks、services、theme、locales（i18n 5 语言）。
-- `src/shared/`：main + renderer 双方引用的契约层（ipc-types、tags、extension-types 等类型与纯函数）。
+- `src/shared/`：main、renderer、extensions、mobile 共享的契约层（ipc-types、tags、extension-types 等类型与纯函数）。
 - `src/extensions/`：8 个内置扩展查看器/编辑器（双层 iframe 拓扑），由 `scripts/build-extensions.js` 独立构建。
 - `src/mobile/`：局域网只读访问的移动端页面（独立 webpack 入口与独立 i18n 字典），数据来自 `src/main/lan/` 的 HTTP 服务（docs/22）。
 - `src/main/lan/`、`src/main/mcp/`：局域网只读访问与本地 MCP 服务器两个默认关闭的可选子系统（docs/13、docs/21、docs/22）；改动必须保持只读 / 审批边界。
@@ -46,14 +46,14 @@ Whale：本地优先、离线、隐私安全的 Electron 文件管理与打标�
 1. **数据神圣**：任何 IO/删除操作 merge 优先于 wipe；错误必须上抛，绝不静默吞。
 2. 路径必须过 `fs.realpathSync` 校验才能进 `setAllowedRoots`（symlink 逃逸，plan.md §C.3）。
 3. 安全三件套不动摇：`contextIsolation: true`、`nodeIntegration: false`、`sandbox: true`；渲染层只经 `window.whale` 桥。
-4. 持久化写盘必须 `writeFileSync(.tmp) + renameSync` 原子落盘（redux-persist 的 close-fallback 不能丢数据）。
+4. 持久化写盘必须经异步 IPC + `atomicWriteText`（唯一临时文件、`datasync`、`rename`）原子落盘；不得新增 `sendSync`，窗口关闭前必须完成 `persistor.flush()`。
 5. 元数据只写 `.whale/` sidecar（JSON），**不改动用户文件名与文件夹结构**。
 
 ## 文档维护约定（docs-writer 重点）
 
 - 编号文档 `docs/0X-*.md` 只描述**当前代码行为**，不写历史变更；**改代码就同步改对应模块文档**。
-- **不动 plan.md**——它是纯导航页，明确"不做未来计划"；roadmap 落到对应 docs 的"已知取舍/遗留"章节。
-- 新增模块文档：头部加 `← 返回 [plan.md](../plan.md)`，并登记进 plan.md 索引表（这是唯一允许改 plan.md 的场景）。
+- `plan.md` 只做导航与跨模块原则，不写未来计划；索引摘要或原则与代码失配时也要同步校正，roadmap 落到对应 docs 的“已知取舍/遗留”章节。
+- 新增模块文档：头部加 `← 返回 [plan.md](../plan.md)`，并登记进 plan.md 索引表。
 - 跨文档引用格式：plan.md → `./docs/0X.md`；docs 互引 → `./0X.md`；docs 指源码 → `../src/...`。
 - 审计追踪类文档（docs/15、19、20）遵守"完成即压缩成 ✅ 1-2 行"的闭环约定。
 - `CHANGELOG.md`：Keep a Changelog 风格，**中文段落 + 英文段落成对**，按 Added/Fixed 分节；发版时补齐。**版本号要同时改 `package.json` 和 `release/app/package.json` 两处**。
@@ -70,7 +70,7 @@ Whale：本地优先、离线、隐私安全的 Electron 文件管理与打标�
 1. `unset ELECTRON_RUN_AS_NODE` 是 dev 启动硬约束。
 2. `autoMergeLevel1` reconciler 比较引用——返回新对象的纯函数会跳过 slice rehydration。
 3. 路径须过 `fs.realpathSync` 才能进 `setAllowedRoots`。
-4. `'system'` 主题模式绝不能直接流入 `createTheme.palette.mode`。
+4. `'system'` 与预设主题模式绝不能直接流入 `createTheme.palette.mode`。
 5. drawio/excalidraw 双层 iframe：扩展协议 + CSP + 协议注册三件套缺一不可。
 6. redux-persist 写盘必须 tmp+rename 原子操作。
 7. `better-sqlite3` 是 V8/ABI 绑定模块（不是 N-API）：`npm ci` 装的是纯 Node 版，Electron 加载会报 `NODE_MODULE_VERSION` 不匹配——跑 `npx electron-rebuild -f -o better-sqlite3`；`npm run dev` 与 `npm test` 开头会自动做这项检查（`scripts/check-native-abi.cjs`）。
