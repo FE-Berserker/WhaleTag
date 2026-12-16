@@ -10,11 +10,15 @@
  * - View toggle (Preview ↔ Source) — source uses textContent escape
  * - Print (window.print())
  * - Images toggle — re-sanitizes with `img` removed from allowlist
+ * - Remote images toggle (default OFF) — `<img>` pointing at the network and
+ *   remote `url()` / `@import` in CSS are replaced by placeholders; merely
+ *   opening a file never contacts the Internet (see remote-images.ts)
  *
  * State persisted to localStorage:
  * - html-viewer.manualZoom number [ZOOM_MIN, ZOOM_MAX]
  * - html-viewer.zoomMode 'manual' | 'fit-width'
  * - html-viewer.imagesEnabled 'true' | 'false'
+ * - html-viewer.remoteImages 'true' | 'false' (opt-in; absent = false)
  *
  * State NOT persisted:
  * - viewMode (always reset to 'preview' on fileContent)
@@ -44,6 +48,11 @@ import {
  ZOOM_MAX,
 } from './html-stats';
 import { resolveRelativeHref, resolveRelativeImageSrc } from './resolve-image-src';
+import {
+  blockRemoteImages,
+  isRemoteUrl,
+  relabelRemotePlaceholders,
+} from './remote-images';
 
 // --- DOM refs -------------------------------------------------------------
 const contentEl = document.getElementById('content') as HTMLDivElement;
@@ -54,6 +63,7 @@ const zoomInBtn = document.getElementById('zoom-in') as HTMLButtonElement;
 const viewToggleBtn = document.getElementById('view-toggle') as HTMLButtonElement;
 const printBtn = document.getElementById('print') as HTMLButtonElement;
 const imagesToggleBtn = document.getElementById('images-toggle') as HTMLButtonElement;
+const remoteToggleBtn = document.getElementById('remote-toggle') as HTMLButtonElement;
 
 const sizeEl = document.getElementById('status-size') as HTMLSpanElement;
 const tagsEl = document.getElementById('status-tags') as HTMLSpanElement;
@@ -85,9 +95,13 @@ interface Strings {
  sourceView: string;
  previewView: string;
  print: string;
- imagesOn: string;
- imagesOff: string;
- toggleImages: string;
+  imagesOn: string;
+  imagesOff: string;
+  toggleImages: string;
+  remoteImagesOn: string;
+  remoteImagesOff: string;
+  toggleRemoteImages: string;
+  remoteImageBlocked: string;
 }
 
 const I18N: Record<string, Strings> = {
@@ -105,9 +119,14 @@ const I18N: Record<string, Strings> = {
  sourceView: 'Source',
  previewView: 'Preview',
  print: 'Print',
- imagesOn: 'Images: On',
- imagesOff: 'Images: Off',
- toggleImages: 'Toggle images',
+    imagesOn: 'Images: On',
+    imagesOff: 'Images: Off',
+    toggleImages: 'Toggle images',
+    remoteImagesOn: 'Remote images: On',
+    remoteImagesOff: 'Remote images: Off',
+    toggleRemoteImages:
+      'Load images from the Internet. Off by default: opening a file never contacts remote servers.',
+    remoteImageBlocked: 'Remote image blocked:',
  },
  zh: {
  size: '大小',
@@ -123,9 +142,13 @@ const I18N: Record<string, Strings> = {
  sourceView: '源码',
  previewView: '预览',
  print: '打印',
- imagesOn: '图片: 开',
- imagesOff: '图片: 关',
- toggleImages: '切换图片',
+    imagesOn: '图片: 开',
+    imagesOff: '图片: 关',
+    toggleImages: '切换图片',
+    remoteImagesOn: '远程图片: 开',
+    remoteImagesOff: '远程图片: 关',
+    toggleRemoteImages: '加载来自互联网的图片。默认关闭:打开文件不会连接远程服务器。',
+    remoteImageBlocked: '已拦截远程图片:',
  },
 };
 
@@ -166,8 +189,11 @@ function applyLocale() {
  imagesToggleBtn.textContent = T.imagesOff;
  imagesToggleBtn.classList.add('active');
  }
- imagesToggleBtn.setAttribute('title', T.toggleImages);
- imagesToggleBtn.setAttribute('aria-label', T.toggleImages);
+  imagesToggleBtn.setAttribute('title', T.toggleImages);
+  imagesToggleBtn.setAttribute('aria-label', T.toggleImages);
+  updateRemoteToggleButton();
+  // Placeholders carry a translated label.
+  relabelRemotePlaceholders(contentEl, T.remoteImageBlocked);
  // Re-render zoom-level label (depends on locale-agnostic number formatting
  // but the label text itself may need re-application after locale change).
  updateZoomLevelLabel();
@@ -195,7 +221,9 @@ interface State {
  viewMode: ViewMode;
  zoomMode: ZoomMode;
  manualZoom: number;
- imagesEnabled: boolean;
+  imagesEnabled: boolean;
+  /** Opt-in: load `<img>` / CSS references that point at the network. */
+  remoteImagesEnabled: boolean;
  /** Cached counters computed once at fileContent. */
  tagCount: number;
  lineCount: number;
@@ -208,7 +236,8 @@ const state: State = {
  viewMode: 'preview',
  zoomMode: 'manual',
  manualZoom: 1,
- imagesEnabled: true,
+  imagesEnabled: true,
+  remoteImagesEnabled: false,
  tagCount: 0,
  lineCount: 0,
 };
@@ -231,10 +260,12 @@ function loadPersistedState() {
  if (zm === 'fit-width' || zm === 'manual') {
  state.zoomMode = zm;
  }
- const ie = prefs.getPref('imagesEnabled');
- if (ie === 'false') {
- state.imagesEnabled = false;
- }
+  const ie = prefs.getPref('imagesEnabled');
+  if (ie === 'false') {
+  state.imagesEnabled = false;
+  }
+  // Absent pref = off: the opt-in must be an explicit choice.
+  state.remoteImagesEnabled = prefs.getPref('remoteImages') === 'true';
 }
 
 function persistZoom() {
@@ -243,7 +274,24 @@ function persistZoom() {
 }
 
 function persistImages() {
- prefs.setPref('imagesEnabled', String(state.imagesEnabled));
+  prefs.setPref('imagesEnabled', String(state.imagesEnabled));
+}
+
+function persistRemoteImages() {
+  prefs.setPref('remoteImages', String(state.remoteImagesEnabled));
+}
+
+function updateRemoteToggleButton() {
+  remoteToggleBtn.textContent = state.remoteImagesEnabled
+    ? T.remoteImagesOn
+    : T.remoteImagesOff;
+  remoteToggleBtn.classList.toggle('active', !state.remoteImagesEnabled);
+  remoteToggleBtn.setAttribute('title', T.toggleRemoteImages);
+  remoteToggleBtn.setAttribute('aria-label', T.toggleRemoteImages);
+  remoteToggleBtn.setAttribute(
+    'aria-pressed',
+    state.remoteImagesEnabled ? 'true' : 'false'
+  );
 }
 
 // --- Style extraction -----------------------------------------------------
@@ -269,6 +317,26 @@ function stripRemoteCssRefs(css: string): string {
       /url\(\s*(['"]?)([^'")]*)\1\s*\)/gi,
       (match, _quote: string, target: string) =>
         /^\s*data:/i.test(target) ? match : 'none'
+    );
+}
+
+// Remote images ON but all images OFF: keep local references (they cannot be
+// routed through `whale-file://` from CSS and merely 404) and drop only the
+// network ones — the inline `style="background:url(https://…)"` case.
+function stripRemoteOnlyCssRefs(css: string): string {
+  return css
+    .replace(/@import[^;]*(;|$)/gi, (rule) => {
+      const target = rule
+        .replace(/^@import\s*/i, '')
+        .replace(/^url\(\s*/i, '')
+        .replace(/^['"]/, '')
+        .trim();
+      return isRemoteUrl(target) ? '' : rule;
+    })
+    .replace(
+      /url\(\s*(['"]?)([^'")]*)\1\s*\)/gi,
+      (match, _quote: string, target: string) =>
+        isRemoteUrl(target) ? 'none' : match
     );
 }
 
@@ -390,8 +458,14 @@ const TAGS_BASE: ReadonlyArray<string> = [
 ];
 
 function renderPreview(raw: string) {
- const { html, css } = extractStyles(raw);
- injectUserStyle(state.imagesEnabled ? css : stripRemoteCssRefs(css));
+  const { html, css } = extractStyles(raw);
+  // Remote images off (the default): the stylesheet must not fetch either —
+  // `background:url(https://tracker/…)` pings the network on render and
+  // `@import` pulls in arbitrary CSS. `data:` URLs are self-contained and stay.
+  const allowRemote = state.remoteImagesEnabled;
+  injectUserStyle(
+    state.imagesEnabled && allowRemote ? css : stripRemoteCssRefs(css)
+  );
 
  const allowedTags = state.imagesEnabled ? [...TAGS_BASE, 'img'] : TAGS_BASE;
  const clean = DOMPurify.sanitize(html, {
@@ -407,23 +481,31 @@ function renderPreview(raw: string) {
  // paths, URLs and `..` traversal are rejected by the resolver (the preview
  // must not become a way to read arbitrary files). Only when images are on:
  // the sanitizer already dropped every <img> when they are off.
- if (state.imagesEnabled && state.dirPath) {
- contentEl.querySelectorAll('img').forEach((img) => {
- const resolved = resolveRelativeImageSrc(img.getAttribute('src'), state.dirPath);
- if (resolved) img.setAttribute('src', resolved);
- });
- }
+  if (state.imagesEnabled && state.dirPath) {
+  contentEl.querySelectorAll('img').forEach((img) => {
+  const resolved = resolveRelativeImageSrc(img.getAttribute('src'), state.dirPath);
+  if (resolved) img.setAttribute('src', resolved);
+  });
+  }
+  // Remote images stay remote only by explicit choice; otherwise each one
+  // becomes a placeholder naming its host, and nothing is requested.
+  if (state.imagesEnabled && !allowRemote) {
+  blockRemoteImages(contentEl, T.remoteImageBlocked);
+  }
 
  // Inline styles survive sanitization (`style` is allow-listed) and
  // `style="background:url(https://tracker/…)"` still pings the network on
- // render even when remote images are disabled — the <img> tags are gone and
- // the user stylesheet is sanitized, but the attributes were not. Rewrite them
- // through the same remote-reference filter (`data:` URLs stay).
- if (!state.imagesEnabled) {
- contentEl.querySelectorAll('[style]').forEach((el) => {
- const style = el.getAttribute('style');
- if (!style) return;
- const stripped = stripRemoteCssRefs(style);
+  // render even when images are disabled — the <img> tags are gone and the
+  // user stylesheet is sanitized, but the attributes were not. Rewrite them
+  // through the same remote-reference filter (`data:` URLs stay).
+  if (!state.imagesEnabled || !allowRemote) {
+  contentEl.querySelectorAll('[style]').forEach((el) => {
+  const style = el.getAttribute('style');
+  if (!style) return;
+  // Local `url(./x.png)` is not rewritten (CSS cannot be routed through
+  // `whale-file://` here), so with remote images on every non-data reference
+  // is left as it was; with them off only network references are removed.
+  const stripped = allowRemote ? stripRemoteOnlyCssRefs(style) : stripRemoteCssRefs(style);
  if (stripped === style) return;
  if (stripped.trim()) el.setAttribute('style', stripped);
  else el.removeAttribute('style');
@@ -591,6 +673,17 @@ function onImagesToggleClick() {
  }
 }
 
+function onRemoteToggleClick() {
+  state.remoteImagesEnabled = !state.remoteImagesEnabled;
+  persistRemoteImages();
+  updateRemoteToggleButton();
+  // Re-render only matters in preview mode (source is just text).
+  if (state.viewMode === 'preview') {
+  renderPreview(state.raw);
+  scheduleFitWidthMeasure();
+  }
+}
+
 // --- Status bar -----------------------------------------------------------
 const numberFormatter = new Intl.NumberFormat();
 
@@ -701,7 +794,8 @@ function setupToolbar() {
  zoomLevelBtn.addEventListener('click', onZoomLevelClick);
  viewToggleBtn.addEventListener('click', onViewToggleClick);
  printBtn.addEventListener('click', onPrintClick);
- imagesToggleBtn.addEventListener('click', onImagesToggleClick);
+  imagesToggleBtn.addEventListener('click', onImagesToggleClick);
+  remoteToggleBtn.addEventListener('click', onRemoteToggleClick);
 }
 
 // --- Initial paint --------------------------------------------------------

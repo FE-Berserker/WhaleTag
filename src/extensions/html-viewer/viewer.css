@@ -120,7 +120,8 @@ body[data-theme='dark'] #toolbar .zoom-level.active {
   color: #86efac;
 }
 
-/* Active state for the images-toggle button when images are disabled. */
+/* Active state for the images-toggle button when images are disabled,
+   and for the remote-toggle button while remote images are off (default). */
 #toolbar .toolbar-btn.active {
   background: rgba(76, 175, 80, 0.15);
   border-color: rgba(76, 175, 80, 0.6);
@@ -232,6 +233,23 @@ body[data-theme='dark'] #status {
 .status-label {
   margin-right: 4px;
   opacity: 0.6;
+}
+
+/* =========================================================================
+ * Remote image placeholder — a network <img> replaced by index.ts while
+ * "Remote images" is off (the default). Names the host so the reader knows
+ * what was withheld; the full URL sits in `title`.
+ * ========================================================================= */
+#content .whale-remote-blocked {
+  display: inline-block;
+  margin: 0 0.25em;
+  padding: 0 0.5em;
+  border: 1px dashed currentColor;
+  border-radius: 3px;
+  font: 0.8em/1.6 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  opacity: 0.75;
+  cursor: help;
+  user-select: text;
 }
 
 /* =========================================================================
