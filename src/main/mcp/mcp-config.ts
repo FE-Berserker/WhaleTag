@@ -15,7 +15,7 @@ import { atomicWriteJson } from '../atomic-write';
  * `ipc-mcp.ts`; nothing else touches the file.
  *
  * At-rest token: the bearer token grants read access to every configured
- * location (and, with approval, writes), so the file never stores it in clear
+ * location (and writes, unless read-only mode is on), so the file never stores it in clear
  * text when Electron's OS-backed `safeStorage` can encrypt. The persisted
  * document carries either `tokenEncrypted` (`tokenStorage: "safeStorage"`) or
  * — on machines without a usable keyring — a plaintext `token`

@@ -135,40 +135,6 @@ describe('fs-write concurrent copies/moves to one destination', () => {
   });
 });
 
-describe('fs-write approval-free directory move constraint', () => {
-  it('rejects files and directory links without moving them', async () => {
-    const scratch = await fsp.mkdtemp(path.join(os.tmpdir(), 'whale-fs-write-'));
-    const root = await fsp.realpath(scratch);
-    setAllowedRoots([root]);
-    try {
-      const file = path.join(root, 'source.txt');
-      const fileDest = path.join(root, 'moved.txt');
-      await fsp.writeFile(file, 'KEEP', 'utf8');
-      await assert.rejects(
-        moveEntry(file, fileDest, { requireRealDirectory: true }),
-        /Approval-free move requires a real directory/
-      );
-      assert.equal(await fsp.readFile(file, 'utf8'), 'KEEP');
-      assert.equal(existsSync(fileDest), false);
-
-      const target = path.join(root, 'actual-folder');
-      const link = path.join(root, 'folder-link');
-      const linkDest = path.join(root, 'moved-link');
-      await fsp.mkdir(target);
-      await fsp.symlink(target, link, process.platform === 'win32' ? 'junction' : 'dir');
-      await assert.rejects(
-        moveEntry(link, linkDest, { requireRealDirectory: true }),
-        /Approval-free move requires a real directory/
-      );
-      assert.equal((await fsp.lstat(link)).isSymbolicLink(), true);
-      assert.equal(existsSync(linkDest), false);
-    } finally {
-      setAllowedRoots([]);
-      await fsp.rm(scratch, { recursive: true, force: true });
-    }
-  });
-});
-
 /**
  * `fs.cp` walks its own output when a folder is copied into its subtree, and
  * the cross-device move fallback removes the source it is copying from. The

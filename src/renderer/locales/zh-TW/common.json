@@ -650,7 +650,7 @@
   "lanQrCode": "區域網路配對 QR 碼",
   "mcpSettingsHint": "讓外部 AI 客戶端（Claude Desktop、ZCode 等）透過 WhaleTag 搜尋、讀取、打標與打包你的檔案。",
   "mcpEnable": "啟用本機 MCP 伺服器",
-  "mcpEnableHint": "僅監聽 127.0.0.1。外部客戶端必須攜帶下方存取權杖；檔案操作會在本視窗請求你的核准。",
+  "mcpEnableHint": "僅監聽 127.0.0.1。外部客戶端必須攜帶下方存取權杖；刪除檔案和新增位置會在本視窗請求你的核准。",
   "mcpReadOnly": "唯讀模式",
   "mcpReadOnlyHint": "拒絕所有寫入請求（打標、描述、檔案操作）；搜尋與讀取不受影響。",
   "mcpEndpoint": "服務位址",

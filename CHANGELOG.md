@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **MCP 文件操作免审批,仅删除保留审批**:`whale_move_files`(含普通文件、链接与混合批次)/ `whale_copy_files` / `whale_create_folder` / `whale_create_text_file` / `whale_zip_files` 不再弹审批,只做写前校验:只读模式与只读位置仍拒绝,源与目标都必须在已配置的位置内,禁止覆盖与禁止移入自身等守卫不变,越界在动手前报错。`whale_delete_files`(回收站)仍始终需要用户批准;`whale_add_location` 因为决定了免审批写入能落在哪些目录,同样保留审批。`moveEntry` 去掉只为区分审批路径而存在的 `requireRealDirectory` 选项。
+  **MCP file operations run without approval; only deletion keeps it**: `whale_move_files` (including regular files, links and mixed batches), `whale_copy_files`, `whale_create_folder`, `whale_create_text_file` and `whale_zip_files` no longer prompt; they validate first and run — read-only mode and read-only locations still refuse, both ends must sit inside configured locations, the no-overwrite and own-subtree guards are unchanged, and out-of-bounds targets fail before anything is written. `whale_delete_files` (recycle bin) still always requires the user's approval, and `whale_add_location` keeps its approval because it decides which directories approval-free writes can reach. `moveEntry` drops the `requireRealDirectory` option that only existed to tell the two approval paths apart.
+
 ### Fixed
 
 - **MCP 审批不再藏在主窗口里**:写操作审批现在显示 Windows 右下角原生系统通知,主窗口最小化、未聚焦或关闭但应用仍运行时也能看到;通知直接提供“拒绝 / 允许”,正文不含完整路径,点击正文才打开路径详情,避免锁屏和通知中心历史泄露,也不再自动弹出置顶窗口。应用内弹窗继续保留,任一界面作答都会同步关闭其余界面。手动消除通知、投递失败与 60 秒超时默认拒绝;系统通知不可用时回退应用内审批。

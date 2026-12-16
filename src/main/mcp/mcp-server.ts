@@ -75,8 +75,10 @@ async function doStartListening(): Promise<void> {
       'whale_smart_tag_catalog before semantic tagging to learn canonical ' +
       'workflow, quadrant, rating, date, period and geo values. Metadata edits ' +
       '(tags, descriptions) are the preferred way to organize — they never touch ' +
-      'user files. File operations and adding locations require explicit user ' +
-      'approval in a desktop notification or the app window.',
+      'user files. Moving, copying, zipping and creating files or folders runs ' +
+      'without approval inside configured locations (nothing ever overwrites); ' +
+      'deleting files and adding locations require explicit user approval in a ' +
+      'desktop notification or the app window.',
   });
   try {
     const server = await new Promise<http.Server>((resolve, reject) => {

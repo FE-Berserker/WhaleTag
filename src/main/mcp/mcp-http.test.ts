@@ -402,17 +402,29 @@ describe('mcp http core (official client SDK)', () => {
     }
   });
 
-  it('refuses mutating tools while a session is unapproved (deny path)', async () => {
-    const { client } = await connectClient();
-    const res = await client.callTool({
-      name: 'whale_create_folder',
-      arguments: { path: path.join(TMP_USER_DATA, 'should-not-exist') },
-    });
-    // No live window → the approval gate fail-closes → the tool reports an
-    // error result instead of creating anything.
-    assert.equal(res.isError, true);
-    assert.equal(fs.existsSync(path.join(TMP_USER_DATA, 'should-not-exist')), false);
-    await client.close();
+  it('refuses a deletion while no approval surface is live (deny path)', async () => {
+    // Deletion is the file operation that still needs approval. With writes
+    // enabled and no approval surface bound, the gate fail-closes: the tool
+    // reports an error result instead of trashing anything.
+    const config = await import('./mcp-config');
+    const previousReadOnly = config.loadMcpConfig().readOnly;
+    await config.setMcpReadOnly(false);
+    const target = path.join(STARTUP_ROOT, 'should-survive.txt');
+    fs.writeFileSync(target, 'keep', 'utf8');
+    try {
+      const { client } = await connectClient();
+      const res = await client.callTool({
+        name: 'whale_delete_files',
+        arguments: { paths: [target] },
+      });
+      assert.equal(res.isError, true);
+      assert.match(textOf(res), /the user denied this operation/);
+      assert.equal(fs.readFileSync(target, 'utf8'), 'keep');
+      await client.close();
+    } finally {
+      fs.rmSync(target, { force: true });
+      await config.setMcpReadOnly(previousReadOnly);
+    }
   });
 });
 
@@ -712,12 +724,15 @@ describe('mcp tool guards (location roots, read-only, read caps)', () => {
 
 /**
  * The rest of the tool surface: read tools that never touch the index worker,
- * sidecar-only writes, the approval-free directory-move exception, and the
- * APPROVAL-ALLOW path for every other file operation. Before this suite the
- * only approval test was the deny path, so an approval gate that silently
- * allowed everything would have passed.
+ * sidecar-only writes, the APPROVAL-FREE file operations (move / copy / zip /
+ * create — they must not touch the approval queue, yet still honour read-only
+ * mode and location confinement) and the APPROVAL-ALLOW path for the two
+ * tools that stay gated (delete, add location). Before this suite the only
+ * approval test was the deny path, so an approval gate that silently allowed
+ * everything — or an approval-free tool that quietly skipped its fences —
+ * would have passed.
  */
-describe('mcp tool surface (approval allow path)', () => {
+describe('mcp tool surface (file operations and approval allow path)', () => {
   let ROOT = '';
   let config: typeof import('./mcp-config');
   let approval: typeof import('./mcp-approval');
@@ -737,16 +752,12 @@ describe('mcp tool surface (approval allow path)', () => {
     queueMicrotask(() => locationRequests.completeLocationRequest(req.reqId));
   }
 
-  before(async () => {
-    ROOT = await fs.promises.realpath(
-      await fs.promises.mkdtemp(path.join(os.tmpdir(), 'whale-mcp-tools-'))
-    );
-    setAllowedRoots([ROOT]);
-    config = await import('./mcp-config');
-    await config.setMcpReadOnly(false);
-    approval = await import('./mcp-approval');
-    // Auto-approve the visible request on the next microtask, the way the
-    // dialog answers it. The approve() path then runs for real.
+  /**
+   * Stand-in approval surface: records what the dialog would show, then
+   * allows it on the next microtask the way the dialog answers. The approve()
+   * path then runs for real.
+   */
+  function bindAutoApprovingSurface(): void {
     approval.bindApprovalTransport({
       broadcast: (req) => {
         if (req.tool === 'whale_add_location') locationApprovalCount += 1;
@@ -755,6 +766,17 @@ describe('mcp tool surface (approval allow path)', () => {
       },
       hasWindows: () => true,
     });
+  }
+
+  before(async () => {
+    ROOT = await fs.promises.realpath(
+      await fs.promises.mkdtemp(path.join(os.tmpdir(), 'whale-mcp-tools-'))
+    );
+    setAllowedRoots([ROOT]);
+    config = await import('./mcp-config');
+    await config.setMcpReadOnly(false);
+    approval = await import('./mcp-approval');
+    bindAutoApprovingSurface();
     locationRequests = await import('./mcp-location-requests');
     // Electron-free stand-in for Root.tsx: the real renderer test separately
     // covers dispatch + persistor.flush(). Here emulate the resulting root
@@ -1102,8 +1124,14 @@ describe('mcp tool surface (approval allow path)', () => {
     await client.close();
   });
 
-  it('creates a folder after approval', async () => {
+  // ---- approval-free file operations ---------------------------------------
+  // Only whale_delete_files still goes through approve(). Everything below
+  // must run WITHOUT touching the approval queue, while still honouring
+  // read-only mode and allowed-roots confinement — the two fences that remain.
+
+  it('creates a folder without approval', async () => {
     const target = path.join(ROOT, 'created-folder');
+    const approvalsBefore = shownApprovals.length;
     const { client } = await connectClient();
     const res = await client.callTool({
       name: 'whale_create_folder',
@@ -1111,44 +1139,35 @@ describe('mcp tool surface (approval allow path)', () => {
     });
     assert.notEqual(res.isError, true);
     assert.equal(fs.statSync(target).isDirectory(), true);
+    assert.equal(shownApprovals.length, approvalsBefore, 'creating a folder never asks');
     await client.close();
   });
 
   it('shows the approval dialog text without control or bidi-override characters', async () => {
     const { client } = await connectClient();
     shownApprovals.length = 0;
-    // What the dialog shows is what the user approves. A client-supplied name
-    // must not be able to reorder or truncate that text.
+    // What the dialog shows is what the user approves. A client-supplied path
+    // must not be able to reorder or truncate that text. The dialog text is
+    // built from the argument alone, so the path needs no file on disk (NTFS
+    // would refuse the control character anyway).
     const target = path.join(ROOT, 'in\u0001voice\u202Egpj.exe');
     await client.callTool({
-      name: 'whale_create_folder',
-      arguments: { path: target },
+      name: 'whale_delete_files',
+      arguments: { paths: [target] },
     });
-    assert.equal(shownApprovals.length, 1);
-    assert.equal(shownApprovals[0].tool, 'whale_create_folder');
+    assert.equal(shownApprovals.length, 1, 'deletion always asks');
+    assert.equal(shownApprovals[0].tool, 'whale_delete_files');
     const shown = [shownApprovals[0].summary, ...shownApprovals[0].details].join(' | ');
     // eslint-disable-next-line no-control-regex -- the pattern is the point: no control character may survive
     assert.ok(!/[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/.test(shown), shown);
     assert.ok(shown.includes('in\uFFFDvoice\uFFFDgpj.exe'), 'unsafe characters become visible placeholders');
-    shownApprovals.length = 0;
-    await client.callTool({
-      name: 'whale_create_text_file',
-      arguments: { path: path.join(ROOT, 'approve-report.md'), content: '# Report\n\nFirst lines.\n'.repeat(20) },
-    });
-    assert.equal(shownApprovals.length, 1);
-    assert.match(shownApprovals[0].details[1], /^Starts with: # Report First lines\. .*…$/);
-    shownApprovals.length = 0;
-    await client.callTool({
-      name: 'whale_create_text_file',
-      arguments: { path: path.join(ROOT, 'approve-empty.md'), content: '' },
-    });
-    assert.deepEqual(shownApprovals[0].details, [path.join(ROOT, 'approve-empty.md'), 'The file is empty']);
     await client.close();
   });
 
-  it('creates a text file after approval and refuses to overwrite it', async () => {
+  it('creates a text file without approval and refuses to overwrite it', async () => {
     const target = path.join(ROOT, 'report.md');
     const content = '# Report\n\n中文内容。';
+    const approvalsBefore = shownApprovals.length;
     const { client } = await connectClient();
     const created = await client.callTool({
       name: 'whale_create_text_file',
@@ -1166,14 +1185,16 @@ describe('mcp tool surface (approval allow path)', () => {
     });
     assert.equal(again.isError, true);
     assert.equal(await fs.promises.readFile(target, 'utf8'), content);
+    assert.equal(shownApprovals.length, approvalsBefore, 'creating a text file never asks');
     await client.close();
   });
 
-  it('copies files after approval', async () => {
+  it('copies files without approval', async () => {
     const dir = await fs.promises.mkdtemp(path.join(ROOT, 'copy-src-'));
     const source = path.join(dir, 'data.txt');
     await fs.promises.writeFile(source, 'COPY ME', 'utf8');
     const dest = await fs.promises.mkdtemp(path.join(ROOT, 'copy-dst-'));
+    const approvalsBefore = shownApprovals.length;
     const { client } = await connectClient();
     const res = await client.callTool({
       name: 'whale_copy_files',
@@ -1186,11 +1207,12 @@ describe('mcp tool surface (approval allow path)', () => {
       'COPY ME'
     );
     assert.equal(fs.existsSync(source), true, 'copy keeps the source');
+    assert.equal(shownApprovals.length, approvalsBefore, 'copying never asks');
     await fs.promises.rm(dir, { recursive: true, force: true });
     await client.close();
   });
 
-  it('moves directory-only batches without approval', async () => {
+  it('moves folders without approval', async () => {
     const dir = await fs.promises.mkdtemp(path.join(ROOT, 'move-folder-src-'));
     const source = path.join(dir, 'project');
     await fs.promises.mkdir(source);
@@ -1209,77 +1231,39 @@ describe('mcp tool surface (approval allow path)', () => {
       await fs.promises.readFile(path.join(dest, 'project', 'data.txt'), 'utf8'),
       'MOVE FOLDER'
     );
-    assert.equal(shownApprovals.length, approvalsBefore, 'directory moves do not open the approval queue');
+    assert.equal(shownApprovals.length, approvalsBefore, 'moving a folder never asks');
     await client.close();
   });
 
-  it('still refuses directory-only moves in read-only mode', async () => {
-    const dir = await fs.promises.mkdtemp(path.join(ROOT, 'move-folder-readonly-'));
-    const source = path.join(dir, 'project');
-    await fs.promises.mkdir(source);
-    const dest = await fs.promises.mkdtemp(path.join(ROOT, 'move-folder-readonly-dst-'));
-    const { client } = await connectClient();
-    await config.setMcpReadOnly(true);
-    try {
-      const res = await client.callTool({
-        name: 'whale_move_files',
-        arguments: { paths: [source], destDir: dest },
-      });
-      assert.equal(res.isError, true);
-      assert.match(textOf(res), /read-only mode/);
-      assert.equal(fs.statSync(source).isDirectory(), true);
-      assert.equal(fs.existsSync(path.join(dest, 'project')), false);
-    } finally {
-      await config.setMcpReadOnly(false);
-      await client.close();
-    }
-  });
-
-  it('keeps mixed file/folder moves approval-gated', async () => {
+  it('moves files, mixed batches and directory links without approval', async () => {
     const dir = await fs.promises.mkdtemp(path.join(ROOT, 'move-mixed-src-'));
     const folder = path.join(dir, 'project');
     await fs.promises.mkdir(folder);
     const source = path.join(dir, 'data.txt');
     await fs.promises.writeFile(source, 'MIXED BATCH', 'utf8');
+    const realFolder = path.join(dir, 'actual-folder');
+    const link = path.join(dir, 'project-link');
+    await fs.promises.mkdir(realFolder);
+    await fs.promises.symlink(realFolder, link, process.platform === 'win32' ? 'junction' : 'dir');
     const dest = await fs.promises.mkdtemp(path.join(ROOT, 'move-mixed-dst-'));
     const approvalsBefore = shownApprovals.length;
     const { client } = await connectClient();
     const res = await client.callTool({
       name: 'whale_move_files',
-      arguments: { paths: [folder, source], destDir: dest },
+      arguments: { paths: [folder, source, link], destDir: dest },
     });
     assert.notEqual(res.isError, true, textOf(res));
-    assert.equal(jsonOf<{ moved: number }>(res).moved, 2);
-    assert.equal(shownApprovals.length, approvalsBefore + 1);
-    assert.equal(shownApprovals.at(-1)?.tool, 'whale_move_files');
+    assert.equal(jsonOf<{ moved: number }>(res).moved, 3);
+    assert.equal(shownApprovals.length, approvalsBefore, 'no batch shape asks for approval');
     assert.equal(fs.existsSync(path.join(dest, 'project')), true);
     assert.equal(await fs.promises.readFile(path.join(dest, 'data.txt'), 'utf8'), 'MIXED BATCH');
-    await client.close();
-  });
-
-  it('keeps directory links approval-gated', async () => {
-    const dir = await fs.promises.mkdtemp(path.join(ROOT, 'move-link-src-'));
-    const target = path.join(dir, 'actual-folder');
-    const source = path.join(dir, 'project-link');
-    await fs.promises.mkdir(target);
-    await fs.promises.symlink(target, source, process.platform === 'win32' ? 'junction' : 'dir');
-    const dest = await fs.promises.mkdtemp(path.join(ROOT, 'move-link-dst-'));
-    const approvalsBefore = shownApprovals.length;
-    const { client } = await connectClient();
-    const res = await client.callTool({
-      name: 'whale_move_files',
-      arguments: { paths: [source], destDir: dest },
-    });
-    assert.notEqual(res.isError, true, textOf(res));
-    assert.equal(jsonOf<{ moved: number }>(res).moved, 1);
-    assert.equal(shownApprovals.length, approvalsBefore + 1);
-    assert.equal(shownApprovals.at(-1)?.tool, 'whale_move_files');
+    // The link moves as the link itself; it is never resolved into its target.
     assert.equal(fs.lstatSync(path.join(dest, 'project-link')).isSymbolicLink(), true);
-    assert.equal(fs.existsSync(source), false);
+    assert.equal(fs.existsSync(link), false);
     await client.close();
   });
 
-  it('keeps unverifiable move sources approval-gated', async () => {
+  it('reports a missing move source per entry without approval', async () => {
     const dir = await fs.promises.mkdtemp(path.join(ROOT, 'move-missing-src-'));
     const source = path.join(dir, 'missing');
     const dest = await fs.promises.mkdtemp(path.join(ROOT, 'move-missing-dst-'));
@@ -1289,39 +1273,97 @@ describe('mcp tool surface (approval allow path)', () => {
       name: 'whale_move_files',
       arguments: { paths: [source], destDir: dest },
     });
+    // Every entry failed, so the batch is an error result (batchResult).
     assert.equal(res.isError, true);
-    assert.equal(shownApprovals.length, approvalsBefore + 1);
-    assert.equal(shownApprovals.at(-1)?.tool, 'whale_move_files');
+    const parsed = jsonOf<{ moved: number; errors: { path: string }[] }>(res);
+    assert.equal(parsed.moved, 0);
+    assert.deepEqual(
+      parsed.errors.map((e) => e.path),
+      [source]
+    );
+    assert.equal(shownApprovals.length, approvalsBefore, 'a failing move never asks');
     assert.equal(fs.existsSync(path.join(dest, 'missing')), false);
     await client.close();
   });
 
-  it('moves files after approval', async () => {
-    const dir = await fs.promises.mkdtemp(path.join(ROOT, 'move-src-'));
+  it('still refuses every approval-free file operation in read-only mode', async () => {
+    const dir = await fs.promises.mkdtemp(path.join(ROOT, 'readonly-src-'));
     const source = path.join(dir, 'data.txt');
-    await fs.promises.writeFile(source, 'MOVE ME', 'utf8');
-    const dest = await fs.promises.mkdtemp(path.join(ROOT, 'move-dst-'));
+    await fs.promises.writeFile(source, 'KEEP', 'utf8');
+    const dest = await fs.promises.mkdtemp(path.join(ROOT, 'readonly-dst-'));
     const approvalsBefore = shownApprovals.length;
     const { client } = await connectClient();
-    const res = await client.callTool({
-      name: 'whale_move_files',
-      arguments: { paths: [source], destDir: dest },
-    });
-    assert.notEqual(res.isError, true);
-    assert.equal(jsonOf<{ moved: number }>(res).moved, 1);
-    assert.equal(shownApprovals.length, approvalsBefore + 1);
-    assert.equal(fs.existsSync(source), false);
-    assert.equal(
-      await fs.promises.readFile(path.join(dest, 'data.txt'), 'utf8'),
-      'MOVE ME'
-    );
-    await client.close();
+    await config.setMcpReadOnly(true);
+    try {
+      const calls = [
+        { name: 'whale_move_files', arguments: { paths: [source], destDir: dest } },
+        { name: 'whale_copy_files', arguments: { paths: [source], destDir: dest } },
+        { name: 'whale_create_folder', arguments: { path: path.join(dest, 'folder') } },
+        {
+          name: 'whale_create_text_file',
+          arguments: { path: path.join(dest, 'note.md'), content: 'x' },
+        },
+        {
+          name: 'whale_zip_files',
+          arguments: { paths: [source], zipPath: path.join(dest, 'bundle.zip') },
+        },
+      ];
+      for (const call of calls) {
+        const res = await client.callTool(call);
+        assert.equal(res.isError, true, `${call.name} is refused in read-only mode`);
+        assert.match(textOf(res), /read-only mode/);
+      }
+      assert.equal(await fs.promises.readFile(source, 'utf8'), 'KEEP', 'the source is untouched');
+      assert.deepEqual(fs.readdirSync(dest), [], 'nothing was written');
+      assert.equal(shownApprovals.length, approvalsBefore);
+    } finally {
+      await config.setMcpReadOnly(false);
+      await client.close();
+    }
   });
 
-  it('deletes files after approval (trash)', async () => {
+  it('still confines approval-free file operations to configured locations', async () => {
+    // Approval used to be a second line of defence for these tools; the
+    // allowed-roots fence is now the only one, so a destination outside every
+    // location must fail before anything is written.
+    const dir = await fs.promises.mkdtemp(path.join(ROOT, 'confine-src-'));
+    const source = path.join(dir, 'data.txt');
+    await fs.promises.writeFile(source, 'KEEP', 'utf8');
+    const outside = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'whale-mcp-outside-'));
+    const { client } = await connectClient();
+    try {
+      const calls = [
+        { name: 'whale_move_files', arguments: { paths: [source], destDir: outside } },
+        { name: 'whale_copy_files', arguments: { paths: [source], destDir: outside } },
+        { name: 'whale_create_folder', arguments: { path: path.join(outside, 'folder') } },
+        {
+          name: 'whale_create_text_file',
+          arguments: { path: path.join(outside, 'note.md'), content: 'x' },
+        },
+        {
+          name: 'whale_zip_files',
+          arguments: { paths: [source], zipPath: path.join(outside, 'bundle.zip') },
+        },
+      ];
+      for (const call of calls) {
+        const res = await client.callTool(call);
+        assert.equal(res.isError, true, `${call.name} refuses a path outside configured locations`);
+        assert.match(textOf(res), /outside any configured location/);
+      }
+      assert.equal(await fs.promises.readFile(source, 'utf8'), 'KEEP', 'the source is untouched');
+      assert.deepEqual(fs.readdirSync(outside), [], 'nothing was written outside');
+    } finally {
+      await client.close();
+      await fs.promises.rm(outside, { recursive: true, force: true });
+      await fs.promises.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('deletes files only after approval (trash)', async () => {
     const dir = await fs.promises.mkdtemp(path.join(ROOT, 'delete-'));
     const target = path.join(dir, 'trash-me.txt');
     await fs.promises.writeFile(target, 'bye', 'utf8');
+    const approvalsBefore = shownApprovals.length;
     const { client } = await connectClient();
     const res = await client.callTool({
       name: 'whale_delete_files',
@@ -1330,13 +1372,46 @@ describe('mcp tool surface (approval allow path)', () => {
     assert.notEqual(res.isError, true);
     assert.equal(jsonOf<{ deleted: number }>(res).deleted, 1);
     assert.equal(fs.existsSync(target), false);
+    assert.equal(shownApprovals.length, approvalsBefore + 1, 'deletion always asks');
+    assert.equal(shownApprovals.at(-1)?.tool, 'whale_delete_files');
+    assert.deepEqual(shownApprovals.at(-1)?.details, [target]);
     await client.close();
   });
 
-  it('zips files after approval', async () => {
+  it('keeps the file when the user denies a deletion', async () => {
+    const dir = await fs.promises.mkdtemp(path.join(ROOT, 'delete-denied-'));
+    const target = path.join(dir, 'keep-me.txt');
+    await fs.promises.writeFile(target, 'stay', 'utf8');
+    approval.bindApprovalTransport({
+      broadcast: (req) => {
+        queueMicrotask(() => approval.resolveApproval(req.reqId, false));
+      },
+      hasWindows: () => true,
+    });
+    const { client } = await connectClient();
+    try {
+      const res = await client.callTool({
+        name: 'whale_delete_files',
+        arguments: { paths: [target] },
+      });
+      assert.equal(res.isError, true);
+      assert.match(textOf(res), /the user denied this operation/);
+      assert.equal(
+        await fs.promises.readFile(target, 'utf8'),
+        'stay',
+        'a denied delete keeps the file'
+      );
+    } finally {
+      bindAutoApprovingSurface();
+      await client.close();
+    }
+  });
+
+  it('zips files without approval', async () => {
     const dir = await fs.promises.mkdtemp(path.join(ROOT, 'zip-'));
     await fs.promises.writeFile(path.join(dir, 'one.txt'), 'ONE', 'utf8');
     const archive = path.join(ROOT, 'bundle.zip');
+    const approvalsBefore = shownApprovals.length;
     const { client } = await connectClient();
     const res = await client.callTool({
       name: 'whale_zip_files',
@@ -1345,6 +1420,7 @@ describe('mcp tool surface (approval allow path)', () => {
     assert.notEqual(res.isError, true);
     assert.equal(fs.existsSync(archive), true);
     assert.ok(fs.statSync(archive).size > 0, 'the archive has content');
+    assert.equal(shownApprovals.length, approvalsBefore, 'zipping never asks');
     await client.close();
   });
 });

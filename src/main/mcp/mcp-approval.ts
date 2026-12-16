@@ -5,14 +5,15 @@ import type {
 } from '../../shared/mcp-types';
 
 /**
- * Approval gate for MCP write tools. Mutating operations performed by an
- * external AI client (move / copy / delete / zip / create) must be approved
- * by the user in a system notification or the in-app dialog before they run.
+ * Approval gate for the MCP tools that still need one: whale_delete_files
+ * and whale_add_location must be approved by the user in a system
+ * notification or the in-app dialog before they run. Every other file
+ * operation (move / copy / zip / create) is approval-free — it never destroys
+ * data and stays fenced to configured locations (see mcp-tools.ts).
  *
  * Fail-closed by design: the request auto-DENIES when no approval surface can
  * show the request, when the user doesn't answer within APPROVAL_TIMEOUT_MS,
- * or when the queue is full. Tag/description edits (sidecar-only) skip the
- * gate — they never touch user files.
+ * or when the queue is full.
  *
  * One request at a time (FIFO): each approval surface shows a single request,
  * so a second request would otherwise sit unseen while its 60 s clock ran down

@@ -29,7 +29,7 @@
 | [docs/18-auto-update.md](./docs/18-auto-update.md) | 应用自动更新(electron-updater + GitHub Releases) |
 | [docs/19-code-audit.md](./docs/19-code-audit.md) | 代码质量审计与改进清单(§F 例外追踪文档) |
 | [docs/20-relative-links.md](./docs/20-relative-links.md) | drawio/excalidraw 文件链接相对路径方案(§F 例外方案追踪) |
-| [docs/21-mcp.md](./docs/21-mcp.md) | 本地 MCP 服务器（默认关闭且只读）:外部 AI 经 Streamable HTTP + Bearer token 搜索/读取/整理;写操作按风险分级,部分免审批,其余需用户批准 |
+| [docs/21-mcp.md](./docs/21-mcp.md) | 本地 MCP 服务器（默认关闭且只读）:外部 AI 经 Streamable HTTP + Bearer token 搜索/读取/整理;写操作除删除与添加位置外免审批,删除与添加位置需用户批准 |
 | [docs/22-lan-access.md](./docs/22-lan-access.md) | 局域网只读访问（默认关闭 + 临时 token 配对）:手机/平板浏览/搜索/预览/下载,读取已有索引,不构建索引、缩略图或 `.whale` 缓存 |
 
 > 找不到某模块的现状?直接从对应 `docs/0X-*.md` 入口找,不必翻 git 历史。

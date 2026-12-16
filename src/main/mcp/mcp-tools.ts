@@ -56,9 +56,13 @@ import { canonicalPathKey, foldPath, isSameOrDescendantPath } from '../path-fold
  *   reading    — file text + sidecar metadata (read-only, no approval;
  *                this is the input side of "summarize my documents")
  *   organizing — tags & description (sidecar-only, auto-allowed: they never
- *                touch user files), directory-only moves (auto-allowed),
- *                adding locations and all other file operations
- *                move/copy/delete/zip/create (user approval, fail-closed).
+ *                touch user files); move / copy / zip / create folder /
+ *                create text file (auto-allowed: none of them destroys
+ *                data — nothing ever overwrites — and every path stays
+ *                fenced to configured locations and writable mode);
+ *                whale_delete_files and whale_add_location (user approval,
+ *                fail-closed): deletion is the one destructive operation,
+ *                and adding a location widens what every other tool touches.
  *
  * Every tool routes through the same main-process modules the renderer's IPC
  * uses — nothing re-implements FS logic here, so allowed-roots confinement,
@@ -187,8 +191,11 @@ function serializeLocationAddition<T>(operation: () => Promise<T>): Promise<T> {
 }
 
 /**
- * Mutating file ops gate: read-only check first, then the user approval
- * dialog. Resolves true only when the user explicitly allowed it.
+ * Approval gate for the two tools that still need it: whale_delete_files
+ * and whale_add_location. Read-only check first, then the user approval
+ * dialog; resolves only when the user explicitly allowed it. Every other
+ * file operation (move / copy / zip / create) goes through ensureWritable()
+ * plus the path fences instead — see "organizing" at the top of this file.
  *
  * The read-only state is re-checked AFTER the (up to 60 s) wait: turning
  * read-only on while a dialog is pending must stop the write, not be
@@ -1208,7 +1215,11 @@ export function registerMcpTools(server: McpServer): void {
   );
 
   // ---- organizing: file operations ----------------------------------------
-  // Directory-only moves are auto-allowed; every other write below is gated.
+  // Only deletion is approval-gated. Move / copy / zip / create never destroy
+  // data (nothing overwrites; delete goes to the recycle bin), so they run on
+  // ensureWritable() + the path fences alone: read-only mode and allowed-roots
+  // confinement are now the only gates, and each tool checks them BEFORE
+  // touching the filesystem.
 
   server.registerTool(
     'whale_move_files',
@@ -1217,8 +1228,7 @@ export function registerMcpTools(server: McpServer): void {
       description:
         'Move files/folders into a destination folder. Never overwrites (a name clash ' +
         'fails that entry). Sidecar metadata and thumbnails move along automatically. ' +
-        'Directory-only batches need no user approval; batches containing files, ' +
-        'links or unverifiable entries require user approval in the WhaleTag window.',
+        'Runs without user approval unless the server is read-only.',
       inputSchema: {
         paths: z.array(z.string()).min(1).max(200),
         destDir: z.string().describe('Destination directory (must be inside a configured location)'),
@@ -1226,32 +1236,10 @@ export function registerMcpTools(server: McpServer): void {
     },
     async ({ paths, destDir }) => {
       try {
-        // Validate BEFORE asking the user — never spend a 60s approval
-        // window on a request that can't run anyway.
+        ensureWritable();
         for (const p of paths) {
           assertNotLocationRoot(p);
           assertBothEndsInside(p, path.join(destDir, path.basename(p)));
-        }
-        // A directory-only batch is the one deliberately approval-free file
-        // operation. lstat keeps symlinks/junctions on the approval-gated path:
-        // the entry being moved is the link itself, not a real directory tree.
-        // Missing/unreadable entries also stay gated; moveEntry reports their
-        // actual per-entry errors after approval instead of hiding them here.
-        const directoriesOnly = paths.every((p) => {
-          try {
-            return lstatSync(p).isDirectory();
-          } catch {
-            return false;
-          }
-        });
-        if (directoriesOnly) {
-          ensureWritable();
-        } else {
-          await approve(
-            'whale_move_files',
-            `Move ${paths.length} item${paths.length === 1 ? '' : 's'} to ${destDir}`,
-            shortList(paths)
-          );
         }
         const errors: { path: string; error: string }[] = [];
         let moved = 0;
@@ -1262,7 +1250,7 @@ export function registerMcpTools(server: McpServer): void {
           const source = casedPath(p);
           const target = path.join(destDir, path.basename(p));
           try {
-            await moveEntry(p, target, { requireRealDirectory: directoriesOnly });
+            await moveEntry(p, target);
             moved += 1;
             touched.push(source, casedPath(target));
           } catch (e) {
@@ -1283,7 +1271,8 @@ export function registerMcpTools(server: McpServer): void {
       title: 'Copy files',
       description:
         'Copy files/folders into a destination folder (recursive). Never overwrites. ' +
-        'Sidecar metadata and thumbnails are carried along. Requires user approval.',
+        'Sidecar metadata and thumbnails are carried along. ' +
+        'Runs without user approval unless the server is read-only.',
       inputSchema: {
         paths: z.array(z.string()).min(1).max(200),
         destDir: z.string(),
@@ -1291,15 +1280,11 @@ export function registerMcpTools(server: McpServer): void {
     },
     async ({ paths, destDir }) => {
       try {
+        ensureWritable();
         for (const p of paths) {
           assertNotLocationRoot(p);
           assertBothEndsInside(p, path.join(destDir, path.basename(p)));
         }
-        await approve(
-          'whale_copy_files',
-          `Copy ${paths.length} item${paths.length === 1 ? '' : 's'} to ${destDir}`,
-          shortList(paths)
-        );
         const errors: { path: string; error: string }[] = [];
         let copied = 0;
         const touched: string[] = [];
@@ -1325,13 +1310,14 @@ export function registerMcpTools(server: McpServer): void {
     'whale_create_folder',
     {
       title: 'Create a folder',
-      description: 'Create a folder (idempotent). Requires user approval.',
+      description:
+        'Create a folder (idempotent). Runs without user approval unless the server is read-only.',
       inputSchema: { path: z.string() },
     },
     async ({ path: dirPath }) => {
       try {
+        ensureWritable();
         assertWithinAllowedRoot(dirPath);
-        await approve('whale_create_folder', `Create folder ${dirPath}`, [dirPath]);
         await createDirectory(dirPath);
         const indexSync = await syncIndexAfterWrite([casedPath(dirPath)]);
         return ok({ created: dirPath, ...withIndexSync(indexSync) });
@@ -1389,7 +1375,7 @@ export function registerMcpTools(server: McpServer): void {
       title: 'Zip files',
       description:
         'Package files/folders into a zip archive (OS tool, no size limit). The archive ' +
-        'path must not exist yet. Requires user approval.',
+        'path must not exist yet. Runs without user approval unless the server is read-only.',
       inputSchema: {
         paths: z.array(z.string()).min(1).max(500),
         zipPath: z.string().describe('Absolute archive path to create (must not exist)'),
@@ -1397,13 +1383,9 @@ export function registerMcpTools(server: McpServer): void {
     },
     async ({ paths, zipPath }) => {
       try {
+        ensureWritable();
         for (const p of paths) assertWithinAllowedRoot(p);
         assertWithinAllowedRoot(zipPath);
-        await approve(
-          'whale_zip_files',
-          `Zip ${paths.length} item${paths.length === 1 ? '' : 's'} to ${zipPath}`,
-          shortList(paths)
-        );
         const archive = await zipEntries(paths, zipPath);
         const indexSync = await syncIndexAfterWrite([casedPath(zipPath)]);
         return ok({ archive, ...withIndexSync(indexSync) });
@@ -1419,7 +1401,7 @@ export function registerMcpTools(server: McpServer): void {
       title: 'Create a text file',
       description:
         'Create a UTF-8 text file (e.g. a Markdown report consolidating findings). ' +
-        'Refuses to overwrite an existing file. Requires user approval.',
+        'Refuses to overwrite an existing file. Runs without user approval unless the server is read-only.',
       inputSchema: {
         path: z.string(),
         content: z.string().max(1000000),
@@ -1427,18 +1409,8 @@ export function registerMcpTools(server: McpServer): void {
     },
     async ({ path: filePath, content }) => {
       try {
+        ensureWritable();
         assertWithinAllowedRoot(filePath);
-        // An approval is only informed when the user can see what gets
-        // written: show the beginning of the content (whitespace collapsed,
-        // the rest of approve() makes it safe to display).
-        const head = content.slice(0, 200).replace(/\s+/g, ' ').trim();
-        await approve(
-          'whale_create_text_file',
-          `Create file ${filePath} (${Buffer.byteLength(content, 'utf8')} bytes)`,
-          head
-            ? [filePath, `Starts with: ${head}${content.length > 200 ? '…' : ''}`]
-            : [filePath, 'The file is empty']
-        );
         await createTextFile(filePath, content);
         const indexSync = await syncIndexAfterWrite([casedPath(filePath)]);
         return ok({

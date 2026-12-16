@@ -665,7 +665,7 @@
   "lanQrCode": "QR code for LAN pairing",
   "mcpSettingsHint": "Let external AI clients (Claude Desktop, ZCode, …) search, read, tag and package your files through WhaleTag.",
   "mcpEnable": "Enable local MCP server",
-  "mcpEnableHint": "Listens on 127.0.0.1 only. External clients must send the access token below; file operations ask for your approval in this window.",
+  "mcpEnableHint": "Listens on 127.0.0.1 only. External clients must send the access token below; deleting files and adding locations ask for your approval in this window.",
   "mcpReadOnly": "Read-only mode",
   "mcpReadOnlyHint": "Refuse every write request (tags, descriptions, file operations). Search and reading still work.",
   "mcpEndpoint": "Endpoint",

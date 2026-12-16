@@ -101,8 +101,9 @@ by allowed roots. See [docs/01-architecture.md](docs/01-architecture.md) and
 
 The optional **Streamable HTTP MCP server** exposes opened locations to external AI
 clients. It is **disabled and read-only by default**, listens only on `127.0.0.1`, and
-requires a Bearer token. Keep read-only enabled unless writes are necessary; file-level
-changes and adding locations require approval in WhaleTag.
+requires a Bearer token. Keep read-only enabled unless writes are necessary; moving,
+copying, zipping and creating files runs without approval inside configured locations,
+while deleting files and adding locations require approval in WhaleTag.
 
 1. Open **Settings → MCP Server**, enable the server, and copy the actual endpoint and token.
 2. Add WhaleTag to a Streamable HTTP client such as ZCode or Claude Desktop:

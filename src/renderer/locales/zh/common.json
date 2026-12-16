@@ -650,7 +650,7 @@
   "lanQrCode": "局域网配对二维码",
   "mcpSettingsHint": "让外部 AI 客户端（Claude Desktop、ZCode 等）通过 WhaleTag 搜索、读取、打标和打包你的文件。",
   "mcpEnable": "启用本地 MCP 服务器",
-  "mcpEnableHint": "仅监听 127.0.0.1。外部客户端必须携带下方访问令牌；文件操作会在本窗口请求你的批准。",
+  "mcpEnableHint": "仅监听 127.0.0.1。外部客户端必须携带下方访问令牌；删除文件和添加位置会在本窗口请求你的批准。",
   "mcpReadOnly": "只读模式",
   "mcpReadOnlyHint": "拒绝所有写入请求（打标、描述、文件操作）；搜索与读取不受影响。",
   "mcpEndpoint": "服务地址",
