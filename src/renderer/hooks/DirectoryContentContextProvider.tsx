@@ -16,8 +16,8 @@ import {
   isListedEntryName,
   migrateViewMode,
   type ViewMode,
+  type SidecarMeta,
 } from '../../shared/whale-meta';
-import type { SidecarMeta } from '../../shared/whale-meta';
 import { compareNames } from '../../shared/name-collator';
 import { useTranslation } from 'react-i18next';
 import { notifyApp } from '-/services/app-notice';

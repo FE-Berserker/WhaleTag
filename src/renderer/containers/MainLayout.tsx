@@ -7,7 +7,7 @@ import {
   useRef,
   useState,
 } from 'react';
-import { useDispatch } from 'react-redux';
+import { useDispatch, useSelector } from 'react-redux';
 import { useTranslation } from 'react-i18next';
 import {
   Alert,
@@ -38,7 +38,6 @@ import { SettingsDialogProvider } from '-/components/SettingsDialogProvider';
 import McpApprovalDialog from '-/components/McpApprovalDialog';
 import { useResolvedThemeMode } from '-/theme/useResolvedThemeMode';
 import { useExtensionContext } from '-/hooks/ExtensionContextProvider';
-import { useSelector } from 'react-redux';
 import { RootState } from '-/reducers';
 
 function loadExtensionViewPanel() {

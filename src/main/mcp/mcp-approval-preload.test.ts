@@ -1,5 +1,4 @@
-import Module from 'node:module';
-import { createRequire } from 'node:module';
+import Module, { createRequire } from 'node:module';
 import { beforeEach, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import type { McpApprovalDesktopPayload } from '../../shared/mcp-types';

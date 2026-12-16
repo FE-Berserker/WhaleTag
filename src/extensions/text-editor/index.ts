@@ -1,5 +1,5 @@
 import './editor.css';
-import { EditorState, Extension, Compartment, Transaction } from '@codemirror/state';
+import { EditorState, type Extension, Compartment, Transaction } from '@codemirror/state';
 import {
  EditorView,
  keymap,

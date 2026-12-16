@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useDispatch, useSelector } from 'react-redux';
 import { useTranslation } from 'react-i18next';
-import { readableTextOn } from '../domain/tag-colors';
+import { getTagColor, readableTextOn } from '../domain/tag-colors';
 import {
   Box,
   Button,
@@ -21,7 +21,6 @@ import { ipcApi } from '-/services/ipc-api';
 import { waitForAllowedRoots } from '-/services/allowed-roots';
 import { useCurrentLocationContext } from '-/hooks/CurrentLocationContextProvider';
 import { joinPath } from '-/services/path-util';
-import { getTagColor } from '../domain/tag-colors';
 import { tagDisplayLabel } from '-/services/tag-display';
 import {
   buildPendingQuery,

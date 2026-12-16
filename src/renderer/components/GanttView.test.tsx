@@ -37,7 +37,11 @@ import { HTML5Backend } from 'react-dnd-html5-backend';
 import i18next from 'i18next';
 
 import GanttView from './GanttView';
-import GanttTimeline from './gantt/GanttTimeline';
+import GanttTimeline, {
+  computeRenderRange,
+  dayKeyFromClientX,
+  ROW_OVERSCAN,
+} from './gantt/GanttTimeline';
 import type { FileCellData } from './file-cell';
 import { NO_FOCUS } from './focus-store';
 import { CurrentLocationContext } from '../hooks/CurrentLocationContextProvider';
@@ -47,7 +51,7 @@ import { IOActionsContextProvider } from '../hooks/IOActionsContextProvider';
 import { PeriodTagDialogProvider } from './PeriodTagDialog';
 import type { DirEntry } from '../../shared/ipc-types';
 import type { WorkflowStage } from '../domain/workflow';
-import type { GanttChartRow } from '../domain/gantt';
+import { todayKey, type GanttChartRow, type GanttScale } from '../domain/gantt';
 
 function makeT(): FileCellData['t'] {
   return ((key: string): string => key) as FileCellData['t'];
@@ -690,9 +694,6 @@ describe('GanttView #9.5: double-click row opens the file', () => {
 //   2. The view's onDropEntry closure — invoked through the JSX path
 //      by rendering a synthetic FileCellData and asserting that
 //      `data.onSetEntryDateTag` is the exact sink the closure uses.
-import { dayKeyFromClientX } from './gantt/GanttTimeline';
-import { todayKey, type GanttScale } from '../domain/gantt';
-
 describe('GanttView #14: drop-to-schedule day math (dayKeyFromClientX)', () => {
   // Stub HTMLElement that mimics the scroller's getBoundingClientRect +
   // scrollLeft. We avoid jsdom layout by overriding both directly.
@@ -947,7 +948,6 @@ import { periodTagFromRange } from '../domain/gantt';
 // Virtualization math — see GanttTimeline's windowing helper. Unit
 // tested directly so the math is locked without standing up the full
 // DOM + jsdom + react-dnd pipeline.
-import { computeRenderRange, ROW_OVERSCAN } from './gantt/GanttTimeline';
 // ROW_HEIGHT is a constant inside GanttTimeline; mirror it here so
 // the test doesn't have to re-export the internal. The shared
 // helper takes rowHeight as a parameter so this duplication is

@@ -73,6 +73,30 @@ module.exports = [
   react.configs.flat.recommended,
   ...reactHooks.configs.recommended,
   importPlugin.configs.typescript,
+  // Only the rules: the flat preset's `languageOptions` (ecmaVersion 2018)
+  // and `plugins` must not override the parser block above. This is what
+  // actually switches the plugin on — `configs.typescript` carries settings
+  // only, so until 2026-12 no `import/*` rule ran at all. The rules:
+  // no-unresolved / named / namespace / default / export /
+  // no-named-as-default(+member) / no-duplicates.
+  { rules: importPlugin.flatConfigs.recommended.rules },
+  {
+    settings: {
+      // Resolve through the tsconfig path aliases (`-/…` in the renderer) so
+      // `no-unresolved` can tell an alias from a typo; everything else falls
+      // back to node resolution with the TS extensions.
+      'import/resolver': {
+        typescript: {
+          project: ['tsconfig.node.json', 'tsconfig.web.json'],
+          alwaysTryTypes: true,
+          noWarnOnMultipleProjects: true,
+        },
+        node: {
+          extensions: ['.ts', '.cts', '.mts', '.tsx', '.js', '.jsx', '.mjs', '.cjs'],
+        },
+      },
+    },
+  },
   prettier,
   {
     rules: {
@@ -93,6 +117,22 @@ module.exports = [
       // `const x = require()` is idiomatic in this CommonJS build (preload,
       // test rigs); v8 folded `no-var-requires` (off before) into this rule.
       '@typescript-eslint/no-require-imports': 'off',
+      // First run with the plugin on (2026-12): 38 findings, 36 of them the
+      // deliberate `import i18next from 'i18next'; i18next.use(...)` instance
+      // pattern in test rigs and i18n.ts, the other `opentype.parse` on
+      // opentype.js's default export — the documented usage of both. The
+      // import-site variant (`no-named-as-default`) stays on: it had none.
+      'import/no-named-as-default-member': 'off',
+      // Two blind spots of the resolvers, not of the code: style sheets are
+      // bundled by webpack; and `@modelcontextprotocol/sdk` maps `./*` to
+      // `./dist/esm/*.d.ts` for its `types` condition, so `…/server/mcp.js`
+      // resolves to a `.d.ts` that does not exist and unrs-resolver stops
+      // there (tsc and Node fall through to the `import`/`require` targets).
+      'import/no-unresolved': ['error', { ignore: ['\\.css$', '^@modelcontextprotocol/sdk/'] }],
+      // Measured on the first run (2026-12): zero cycles in the whole repo,
+      // so it goes straight in as an error — `--max-warnings 0` would make a
+      // warning just as blocking anyway.
+      'import/no-cycle': 'error',
     },
   },
   {

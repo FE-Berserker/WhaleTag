@@ -55,7 +55,7 @@ import {
   QUADRANT_VALUES,
   isQuadrantTag,
 } from '../../shared/smart-tags';
-import { isPeriodTag } from '../domain/calendar';
+import { isPeriodTag, todayIsoLocal } from '../domain/calendar';
 import { getTagColor } from '../domain/tag-colors';
 import { tagDisplayLabel } from '-/services/tag-display';
 import InlineTagInput from '-/components/InlineTagInput';
@@ -64,7 +64,6 @@ import {
   noTransitionMenuSlotProps,
   noTransitionMenuSlots,
 } from './MenuNoTransition';
-import { todayIsoLocal } from '../domain/calendar';
 
 /** Cursor-anchored right-click menu state (entry + click position). */
 export interface GanttEntryContext {
