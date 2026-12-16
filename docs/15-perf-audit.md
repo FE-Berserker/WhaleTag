@@ -150,7 +150,7 @@ GanttTimeline 预计算 `scheduledByPath`(保留每 path 首项,等同 Array.fin
 - ✅ **缩略图三次 IPC 合一 + 共享 IntersectionObserver**:见 [docs/06 §4](./06-thumbnails.md)。
 - ✅ **`FileList` 的时钟订阅按需开关**:只在 `date:` / `smart:*` 过滤激活时才订阅分钟 ticker(`useNowWhen`),其余过滤根本不订阅;`handleAddTag` 改读 `getNowSnapshot()`,不再把 `now` 经 cellData 传给每一行。
 - ✅ **ExtensionContext 拆成 actions / tabs 两个 context**:`DirectoryTree`、`FileList`、`FileListEntryContextMenu` 等只要动作的消费者不再随 tab 切换 / loading / error 重渲;`FileList` 自身包 `memo`(无 props),挡住 `MainLayout` 在 tab 切换时的重渲。
-- ✅ **灯箱图片经 `whale-file://` 取字节**:保留 Blob + object URL 的 LRU,但字节改由协议 `fetch` 流式返回([whale-file.ts](../src/renderer/services/whale-file.ts)),不再把整张图经 IPC 结构化克隆;协议 `Content-Type` 不可用时回退到按扩展名推断的 MIME。
+- ✅ **灯箱图片经 `whale-file://` 取字节**:保留 Blob + object URL 的 LRU,但字节改由协议 `fetch` 流式返回([whale-file.ts](../src/renderer/services/whale-file.ts)),不再把整张图经 IPC 结构化克隆;协议 `Content-Type` 不可用时回退到按扩展名推断的 MIME。图片仍按原分辨率解码(8× 缩放范围有意不降采样);相邻预加载按文件去重(同一张在途的读不重复发起,翻过去直接复用),关闭灯箱或切换目录时作废还没落地的加载并释放它已到的 Blob URL,`<img>` 用 `decoding="async"` 不让解码占住交互帧;HTTP 错误直接显示在灯箱里(`Could not read file (HTTP 404): name`),不再卡在加载态。
 - ✅ **启动语言在挂载前同步**:`redux-persist` 门控放行前就把 i18n 切到持久化的语言([configureStore.ts](../src/renderer/store/configureStore.ts)),首帧不再先渲染英文再切换。
 - ✅ **删除死代码 `FileSelectionContextProvider`**:唯一使用者是 `FileList` 写回去的 effect;选择集仍以 `useFileListSelection` 为准。`FolderViz.buildTree` 的子节点查找由线性 `find` 改为每节点 `Map`;`GalleryView` 的 `selected ?? new Set()` 改为模块级空集。
 - **评估保留**:列表 / 画廊各自自带的 `ResizeObserver`(与 react-window 的 `onResize` 并存,两个写入者宽度一致;注释写明是为属性托盘开合时列数即时更新而加,无 GUI 无法验证删除后 `onResize` 覆盖同一时机);网格卡片上的 MUI `Tooltip`(可访问性需要,替换成原生 `title` 是样式变更)。

@@ -75,7 +75,7 @@ src/extensions/
 
 图片编辑:`requestFileEmbed` / `requestFile` / `openLinkExternally` / `error`
 
-`requestFileEmbed` 可带 `requestId`:宿主把它登记为在途请求(60s 超时),生成完缩略图后在 `fileEmbed` 里原样回传;重复 id 直接拒绝。扩展侧只在 id 匹配时落位(无 id 回执仅在没有任何在途请求时接受,否则 warn 后丢弃),因此并发/迟到的回执不会互相顶掉坐标。`requestFile` 的 `requestId` 只用于宿主丢弃重放请求——它的"回答"是另开一个 tab,不回传 id。
+`requestFileEmbed` 可带 `requestId`:宿主把它登记为在途请求(60s 超时),生成完缩略图后在 `fileEmbed` 里原样回传;重复 id 直接拒绝。扩展侧只在 id 匹配时落位(无 id 回执仅在没有任何在途请求时接受,否则 warn 后丢弃),因此并发/迟到的回执不会互相顶掉坐标。`requestFile` 的 `requestId` 只用于宿主丢弃重放请求——它的"回答"是另开一个 tab,不回传 id。因此 image-viewer 的上一张 / 下一张**不做乐观更新**:它只发 `requestFile`,自己的位置只由宿主推来的 `siblings` / `fileContent` 移动——此前它先把 `currentPath` 指向邻居,自己变成后台标签页后却显示着旧图片、挂着邻居的序号,宿主把请求当重放丢掉时这个序号永远纠正不回来。
 
 `KNOWN_MESSAGE_TYPES` 与上面两个联合保持同步;曾经登记过的 `loadDefaultTextContent` / `editDocument` / `thumbnailGenerated` / `directoryDialogResult` 没有任何生产方或消费方,已从类型与运行时白名单删除。
 
@@ -128,10 +128,10 @@ CSP 不手抄在 8 份 `index.html` 里,而是由 [src/extensions/shared/csp-pol
 - 保存成功后 `ExtensionHost.handleSave` 调用 `markTabSavedContent(tabId, content)` 同步缓存与磁盘字节，避免标签重建后用过期内容覆盖新保存的数据。面板用 dirty 标签 id 串选择器判断固定集合，连续打字不会导致面板重复重渲染。
 - 编辑器脏状态经 `contentChangedInEditor` 上报;Save 触发 `parentSaveDocument` → `writeFileWithRevision`。脏状态按**标签 id**（`makeTabId(filePath, extensionId)`）存放，不按文件路径：同一文件可以同时用两个扩展打开（文本编辑器 + JSON 查看器），按路径存放时两个标签会互相清除 dirty/saving，关闭其一时看起来"没有未保存修改"而丢内容。关闭确认、保存后复查、fs.watch 刷新与 flush 统一经 `isTabDirty(editState, tabId)` 读取；`pickLruEvict` 同样接收 `dirtyTabIds` 并按 `tab.id` 跳过 dirty 标签，不能只改写入端而留下按路径查询的淘汰/监听逻辑。淘汰对象是除新标签与 dirty 标签之外 `lastAccessed` 最早的那个(真按访问时间,不按列表位置;时间戳相同时偏向更早打开的标签),激活标签只更新 `lastAccessed`、不重排列表。关窗前的 flush(`extension-save-flush.ts`)永不上抛,但不再把失败吞进 console:flush 自身的 rejection 与 5s 内未 ack 的标签都会 `notifyApp` 报"保存未完成、修改仍在标签里"
 - dirty 上报是**边沿触发**：text-editor 只在 `false→true` / `true→false` 时发 `contentChangedInEditor`；保存进行中继续敲键时补发一次 revision 快照，保证宿主看到的 revision 不落后，写盘回执（`savingFile`）仍能区分 stale 与当前。宿主用 `editState[tabId]?.dirty === true` 布尔派生 selector 订阅并跳过重复 dirty 报告（不 dispatch），标签栏拆成每个 tab 单独订阅 `dirty` 的按钮组件，打字不会让整条标签栏或宿主重渲染。状态栏查找计数在文档或查询变化后 debounce 200ms 重算，不再每键 `doc.toString()` + 全文正则
-- text / drawio / Excalidraw 的保存消息带内容 `revision`，宿主在 `savingFile` 回显实际写盘版本；旧回执不能清除写盘期间新产生的 dirty，stale 写盘即使已落盘也返回 false 并明确提示最新编辑仍未保存。并发保存会提示先等待当前写入；宿主报告成功后 provider 还会从 store 复查权威 dirty，仍有新编辑就取消关闭并恢复焦点。Excalidraw 每次完成写入都把比较基线推进到实际快照，再按当前 scene 重算 dirty，编辑后撤销回该快照也可正确变干净；缺省 revision 的旧扩展保留原行为。dirty 改为边沿触发后编辑器不再逐键上报 revision，宿主把 `parentSaveDocument` 携带的 revision 也纳入保存基线（取最大值），保存期间漏掉的中间 revision 不会让当前回执被误判为 stale
+- text / drawio / Excalidraw 的保存消息带内容 `revision`，宿主在 `savingFile` 回显实际写盘版本；旧回执不能清除写盘期间新产生的 dirty，stale 写盘即使已落盘也返回 false 并明确提示最新编辑仍未保存。写盘串行：写盘进行中又收到 `parentSaveDocument`（工具栏 Save 与关闭保存交叠、或扩展对两次 `requestSave` 各回一条）时不再拒绝第二条，而是排在当前写入之后依次落盘——被后一条取代的写入不报"已过期"，只由链上最后一条回执；关闭保存的等待者（`saveCurrent` 的调用方：关闭标签、批量刷新、关窗 flush）按标签存成集合而不是单槽，所有等待者都由链上最后一次写盘的结果一次性答复，并发调用不再互相顶掉、也不必再等满 15 秒超时；`requestSave` 在途时新等待者只入队不重复发请求，宿主卸载时把等待者按失败结清并停掉定时器；宿主报告成功后 provider 还会从 store 复查权威 dirty，仍有新编辑就取消关闭并恢复焦点。Excalidraw 每次完成写入都把比较基线推进到实际快照，再按当前 scene 重算 dirty，编辑后撤销回该快照也可正确变干净；缺省 revision 的旧扩展保留原行为。dirty 改为边沿触发后编辑器不再逐键上报 revision，宿主把 `parentSaveDocument` 携带的 revision 也纳入保存基线（取最大值），保存期间漏掉的中间 revision 不会让当前回执被误判为 stale
 - `fileContent` 用于真实文件切换/外部刷新，只读切换走独立 `setReadOnly`；text 同路径仍有未保存修改时不重灌旧磁盘内容，drawio 只读用 iframe `inert` 阻止继续编辑。text-editor 在同路径外部刷新（缓冲区干净、内容被替换）时也会重建 undo 历史：否则 Ctrl+Z 能撤回重载前的旧文本，下一次保存把过期内容写回刚被外部修改的文件。ExtensionHost 还记录最近一次成功写盘的内容：`fs.watch` 回读若与之逐字相同就跳过 `fileContent`，避免保存后重载编辑器（例如关掉刚插入的 Mermaid 预览）；不同内容的外部修改仍会刷新并立即作废旧自写快照（因此 B→C→B 的最后一次外部 B 不会被吞），切换文件或重试加载时也会清空这条记录；唯一的强制例外是 `fileContent.force`(revision 恢复):缓冲区再脏也重灌并清 dirty
 - 多标签记录所属 `locationId`，位置只读状态变化只同步该位置的标签，其他位置的后台标签保持原权限与对象身份；关闭前直接从 store 读取权威 dirty，不依赖 effect 镜像。后台脏标签的确认框会临时聚焦目标，取消、保存失败或保存/放弃成功关闭后都恢复此前活动标签（目标已关闭时自然不再选中它）。重命名走同一套关闭路径：改名成功后先关闭旧路径的标签再打开新路径，否则旧标签仍指向旧路径，之后再保存会把旧文件名写回磁盘（`ext:writeFile` 不校验目标是否仍存在），并留下新旧两个标签
-- 写盘异常、初始或请求后切换的只读状态、15 秒未收到保存响应都由 ExtensionHost 各通知一次；普通保存统一使用通用保存错误并附上具体原因，超时会明确较晚写盘仍可能完成，关闭/重试前需确认标签状态。provider 在已注册 handler 返回 false 时只恢复焦点，handler 缺失或保存成功后权威 dirty 仍为 true 时才发关闭专用通知，不再叠加 blocking alert 与 snackbar。工具栏 Save 与关闭保存交叠时可能保守地取消关闭并提示保存进行中，不会把未确认内容视为已保存
+- 写盘异常、初始或请求后切换的只读状态、15 秒未收到保存响应都由 ExtensionHost 各通知一次；普通保存统一使用通用保存错误并附上具体原因，超时会明确较晚写盘仍可能完成，关闭/重试前需确认标签状态。provider 在已注册 handler 返回 false 时只恢复焦点，handler 缺失或保存成功后权威 dirty 仍为 true 时才发关闭专用通知，不再叠加 blocking alert 与 snackbar。工具栏 Save 与关闭保存交叠时关闭保存会等到两次写入都落盘再答复，不会把未确认内容视为已保存
 - 外部刷新优先精确路径，只有大小写/分隔符归一化后唯一匹配才回退，大小写不同且结果有歧义时绝不重载错误标签；未保存编辑仍优先于磁盘重载
 - 编辑器保存前**自动备份**到 `.whale/revisions/<basename>/<timestamp>.<ext>`；文件名用单调毫秒时间戳(同毫秒的两次保存各留一份,不互相覆盖),列表按源文件自身扩展名还原时间戳(无扩展名文件不再被最后一个点截断)。备份与恢复按**字节**读写(`Buffer` + `atomicWriteBytes`,不经过 utf8 解码):GBK / 二进制文件若按 utf8 往返,非法序列会被替换成 U+FFFD,恢复时就把损坏内容写回原文件;清理遍历的根 / 子目录失败只 warn,不再让一个坏目录 reject 整批。
 - 启动清理 30 天前的旧 revision(`Root.tsx` 调 `cleanupRevisions(30)`)；IPC 只接受有限、非负的 number，非法或负天数会在任何删除发生前 reject
@@ -151,7 +151,7 @@ CSP 不手抄在 8 份 `index.html` 里,而是由 [src/extensions/shared/csp-pol
 | 扩展 | 引擎 | 关键功能 |
 |---|---|---|
 | json-viewer | 自研 | 折叠树 + Ctrl-F + Copy Pretty/Minified + Tree/Raw 切换 + 大文件保护(>50000 节点锁 Raw) + JSONPath 复制 |
-| html-viewer | DOMPurify（注入自身 document，非 iframe） | zoom + fit-width + 源码/预览 + 打印 + 图片开关 + 相对图片解析 + 状态栏 |
+| html-viewer | DOMPurify（注入自身 document，非 iframe） | zoom + fit-width + 源码/预览 + 打印 + 图片开关 + 远程图片开关（默认关） + 相对图片解析 + 状态栏 |
 | text-editor | CodeMirror 6 | 查找/替换 + 字体缩放 + Wrap + 状态栏 + 代码折叠(白名单语言) + **接管 txt/log/csv/tsv**(2026-07-06 合并自 text-viewer) |
 
 **text-viewer 已废弃**(2026-07-06):原来的 txt/log/csv/tsv 全部归 text-editor。CSV 不再出表格视图;log 大文件不再有 banner / 虚拟化(交给 CM 自管)。text-viewer 特有的 CSV 表格视图 + autoLink + Phase 4c 虚拟化随目录删除。CodeMirror 自己能撑住 100k+ 行的 buffer;但 100MB+ 纯文本 `.log` 没有 banner 防御,直接打开可能 OOM —— 真遇到大 log 请用 `openNative` 让系统应用打开。
@@ -163,6 +163,8 @@ CSP 不手抄在 8 份 `index.html` 里,而是由 [src/extensions/shared/csp-pol
 **解码器共用**:查看器读盘、`ext:writeFile` 的字节格式判定与全文索引抽取都走 [src/main/text-decode.ts](../src/main/text-decode.ts) 的 `decodeTextBuffer`(UTF-8 BOM → 合法 UTF-8 快路径 → jschardet + iconv-lite 兜底),所以查看器里看到的 GBK / Shift-JIS 文本与索引里的是同一份解码结果。
 
 **用户 CSS 不得绕过图片开关**:html-viewer 的图片开关同时约束 `<style>` 里的外链——关掉远程图片时,`url(https://…)`(background / cursor / `@font-face` 都会触发)与 `@import` 仍会发请求并拉取任意 CSS。现在 `stripRemoteCssRefs` 移除 `@import` 并把非 `data:` 的 `url()` 替成 `none`,开图片时才原样注入。DOMPurify 只管 HTML,管不到 `<style>` 文本,这是它之外必须单独做的一层。正文元素上的行内 `style` 走同一条清理:关图时对 sanitize 后的 `[style]` 元素逐个剥掉远程 `url()`/`@import`,local 声明(颜色、字号)保留。
+
+**远程图片默认不加载**:打开一个 HTML 文件不应连接互联网——保存下来的网页常带 `<img src="https://tracker…/pixel.gif?user=…">`、`url(https://…)` 与 `@import`, merely 预览就把"文件被打开、从哪打开、何时打开"发给了对方,与本地优先、离线、隐私的定位矛盾。工具栏新增 **"远程图片: 关 / 开"**(持久化偏好 `html-viewer.remoteImages`,缺省即关):关着时指向网络的 `<img>`(`http(s):`、协议相对 `//host/…`、`ftp:`、`file:` 等一切带 scheme 且非 `data:` / `blob:` 的引用;Windows 盘符路径 `C:\…` 仍视为本地)被换成写着主机名的占位块([remote-images.ts](../src/extensions/remote-images.ts) 的 `blockRemoteImages`,`title` 保留完整 URL、`alt` 作文字),不发起任何请求;`<style>` 与行内 `style` 里的远程 `url()` / `@import` 同样剥掉。文档相对的本地图片(`./pic.png` → `whale-file://`)不受影响。显式打开后恢复原行为。CSP 的 `img-src` 仍含 `https:`,只对这个开关服务。
 
 **用户 CSS 作用域**:`<style>` 挂在扩展页面 `document.head`,不作用域会命中工具栏与弹窗(`body{display:none}` 曾把整个 UI 一起干掉)。注入后按 `CSSStyleSheet.cssRules` 改写选择器:按 `,` 拆分,`html`/`body`/`:root` 映射为 `#content`、以其开头的选择器换前缀,其余统一前置 `#content `;`@media`/`@supports` 递归处理,非 `CSSStyleRule` 分组(如 `@keyframes`)原样跳过;访问 `cssRules` 被浏览器拒绝时保留未作用域文本而不是丢掉整张表。切到没有 `<style>` 的文档时注入空串会把 `#whale-user-style` 整条移除,上一份文档的样式不会跟着新文档继续生效。
 

@@ -44,7 +44,9 @@
 
 `assertNotOwnSubtree(sourcePath, destPath)` 另拒"把文件夹搬进 / 复制进自己":`dest` 落在 `source` 子树内直接抛(`fs:rename` / `fs:move` / `fs:copy`,MCP 的 `whale_move` / `whale_copy` 共用同一检查)。否则会先建目标目录再搬源,留下一半副本或无限递归;`a` → `A` 这种同条目大小写改名仍交给原有的"目标已存在"检查。
 
-**位置根本身不是条目**：[allowed-roots.ts](../src/main/allowed-roots.ts) 的 `assertNotLocationRoot` 拒绝把已配置的位置根当成待操作对象，IPC（`fs:delete` / `fs:rename` / `fs:move` / `fs:copy` / `sidecar:write`）与 MCP 工具共用这一检查——删除/移动/改名整块位置是界面从不提供的"整套工作区"动作，且根的 sidecar 会写到 `dirname(root)/.whale/`（边界外）。`fs:zipDirectory` 保持豁免：它把归档放在源的兄弟目录，正是"打包整个位置"的正常语义（见 [fs-write.ts](../src/main/services/fs-write.ts) 注释）。
+**`.whale` 元数据目录对所有文件操作关闭**：[meta-dir.ts](../src/main/meta-dir.ts) 的 `hasMetaDirSegment` 在 [fs-write.ts](../src/main/services/fs-write.ts) 的每个写入口（create / delete / rename / move / copy / import / zip，源与目标两端）做纯词法检查，在 `assertWithinAllowedRoot` 之前运行。列表、搜索与局域网都不显示该目录：把文件搬进去等于让它消失（同名 `index.db` 还会翻转 MCP 的索引判断），改名或删除目录本身则连同整目录标签与修订备份的唯一副本一起丢。此前只有读取侧拒绝该目录。`fs.cp` 统一传 `verbatimSymlinks: true`：默认行为会把树内的相对链接解析成指向**旧树**的绝对路径，跨盘移动后旧树随即被删，链接就断了。
+
+**位置根本身不是条目**：[allowed-roots.ts](../src/main/allowed-roots.ts) 的 `assertNotLocationRoot` 拒绝把已配置的位置根当成待操作对象，IPC（`fs:delete` / `fs:rename` / `fs:move` / `fs:copy` / `sidecar:write`）与 MCP 工具共用这一检查——删除/移动/改名整块位置是界面从不提供的"整套工作区"动作，且根的 sidecar 会写到 `dirname(root)/.whale/`（边界外）。`fs:rename` 与 `fs:move` 对**目标端**同样拒绝：位置仍已配置但目录暂时不在（盘未挂载、上级目录在应用外改名）时，"目标已存在"预检看不到任何东西，不拒绝就会把条目放到工作区路径本身。`fs:zipDirectory` 保持豁免：它把归档放在源的兄弟目录，正是"打包整个位置"的正常语义（见 [fs-write.ts](../src/main/services/fs-write.ts) 注释）。
 
 详见 [docs/02-file-io.md §6](./02-file-io.md)。
 
@@ -63,11 +65,15 @@
 - **fail-closed**:清单缺失/损坏 → `console.warn` 后用内置 baseline 继续服务;未知扩展 id 回退 baseline 且每 id 只 warn 一次(宁可白屏也不静默放行);能成为文档的响应(`text/html`,以及被直接导航时的 `image/svg+xml`,见 `isScriptableDocumentMime`)带该头,脚本 / 样式 / worker 响应不带(浏览器本就忽略,限制性策略还会掐断 worker 自己的 fetch)
 - 协议错误体不含本机路径:`resolveExtensionRequest` 的 500 只回错误码(`whale-extension realpath failed: EACCES`),Node 错误消息里的绝对安装路径不出主进程
 
+`whale-file://` 协议:
+
+- 每个响应都带 `X-Content-Type-Options: nosniff` 与文档策略 CSP `default-src 'none'; style-src 'unsafe-inline'; sandbox`([whale-file-headers.ts](../src/main/whale-file-headers.ts))。这个协议只为给 `<img>` / `<video>` / `fetch()` 喂字节,不该成为页面,而渲染层 CSP 不该是唯一的一道:前者阻止文本类型被内容嗅探提升成可脚本化的文档(`mimeForPath` 按扩展名标注 `text/html` 等类型,所以缺扩展名的图片仍是 `application/octet-stream`、照常嗅探成图片显示),后者只在响应被当作文档加载时生效——届时文档无 origin、无脚本、无表单。子资源加载忽略 `sandbox` 指令,Range 逻辑([protocol-range.ts](../src/main/protocol-range.ts))不受影响
+
 ## 4. 扩展 iframe 沙箱
 
 - `sandbox = 'allow-same-origin allow-scripts allow-modals allow-downloads'`
 - 主进程只接受 `event.source === iframe.contentWindow` **且 `event.origin === whale-extension://<extId>`** 的消息([extension-types.ts](../src/shared/extension-types.ts) `extensionOrigin`):frame 永远可以导航自己,而它的 WindowProxy 在导航后不变——只比 `source`,一个把自己重定向到远程站点的扩展仍能冒充自己向宿主发消息
-- 主进程 `will-frame-navigate`([frame-navigation.ts](../src/main/frame-navigation.ts))把子 frame 钉在 CSP `frame-src` 已允许的 scheme 上(`whale-extension:` / `about:` / `blob:` / `data:`),其它目标 `preventDefault`
+- 主进程 `will-frame-navigate`([frame-navigation.ts](../src/main/frame-navigation.ts))把子 frame 钉在 CSP `frame-src` 已允许的 scheme 上(`whale-extension:` / `about:` / `blob:`),其它目标 `preventDefault`。`data:` 已从 CSP `frame-src` 与这份列表一起移除:没有任何扩展需要 `data:` frame,它是 `frame-src` 里唯一一条与扩展协议无关的"任意内容"通道;两份列表分别由 `shell-csp.test.ts` 与 `frame-navigation.test.ts` 守住
 - 每个扩展 HTML 自带严格 CSP meta(`script-src 'self' whale-extension://*`,不内联 handler);`frame-ancestors` 不在 meta 里(该指令经 meta 被浏览器忽略且每次加载打 console error),只由协议响应头下发(含生效的 `frame-ancestors 'self' <app-origin>`,见 §3)
 
 ## 5. 数据层
@@ -86,6 +92,8 @@
 
 - 删除默认走 `shell.trashItem`(系统回收站),可恢复
 - 设置 `deleteToTrash: false`(redux-persist 设置项)才走 `fs.rm` 永久删除
+- 永久删除在主进程再过一道**原生确认**([permanent-delete.ts](../src/main/permanent-delete.ts)):应用内的确认框只是第一道,主进程不信任渲染层的"已确认"。`fs:delete` 在 `useTrash=false` 时没有有效授权就 `dialog.showMessageBox`(默认按钮与取消按钮都是 Cancel),取消抛 `DELETE_CANCELLED`、一个字节不动;授权按 `(sender, 规范化路径)` 记,5 分钟过期,用一次即焚,别的窗口、别的路径用不了。渲染层的应用内确认通过后先调 `fs:confirmPermanentDelete` 登记授权,随后的 `fs:delete` 才不再弹框。唯一会连问两次的情形是"移到回收站意外失败后回退永久删除"(原因写在应用内那一道,主进程那一道兜底)
+- Windows 上没有回收站的卷(UNC 共享、映射网络盘、U 盘 / SD 卡等可移动盘、光驱)上 `shell.trashItem` 会永久删除却照样报成功;主进程 `deletePath` 在这些卷上抛 `TRASH_UNAVAILABLE` 且不删除任何东西,渲染层删除前经 `fs:trashAvailable` 得知后不再弹应用内确认框,直接走上面那道原生"永久删除"确认(见 [docs/02](./02-file-io.md))。卷类型查询失败或未知时按"有回收站"处理,不缓存
 - toast 提供"打开回收站"按钮
 
 ## 8. 用户自定义 shell 命令(设置 → 命令)
@@ -146,9 +154,9 @@
 
 ## 13. 第三方依赖审计与残余告示
 
-- 直接补丁升级为 `electron@42.11.18`、`electron-builder@26.18.0`、`concurrently@9.2.5`、`rimraf@6.1.4`、`webpack-dev-server@5.2.7`，再执行不带 `--force` 的 `npm audit fix` 更新兼容的传递补丁。后续只对验证过的 Excalidraw 传递链增加窄 overrides。本机完整审计从 49 项（3 critical）降为 27 项、再降为 21 项（0 critical），`--omit=dev` 从 20 项降为 12 项、再降为 6 项（1 high / 3 moderate / 2 low，0 critical）；审计数量按受影响依赖节点计，不等于独立漏洞数量。
+- 直接补丁升级为 `electron@42.11.18`、`electron-builder@26.18.0`、`concurrently@9.2.5`、`rimraf@6.1.4`、`webpack-dev-server@5.2.7`，再执行不带 `--force` 的 `npm audit fix` 更新兼容的传递补丁。后续只对验证过的 Excalidraw 传递链增加窄 overrides。本机完整审计从 49 项（3 critical）降为 27 项、再降为 21 项（0 critical），`--omit=dev` 从 20 项降为 12 项、再降为 6 项（1 high / 3 moderate / 2 low，0 critical）；2026-12-16 为 8 项（1 high / 5 moderate / 2 low，0 critical）；同日修复前的 9 项里，`electron-updater` 内嵌的 `semver@7.8.5` 已用嵌套 override `"electron-updater": { "semver": "^7.8.6" }` 修掉（不顶替顶层 semver，避免波及 semver 5 / 6 的消费者）。审计数量按受影响依赖节点计，不等于独立漏洞数量。
 - **窄范围传递覆盖与实际共享面**：[package.json](../package.json) 只在 `chevrotain`、`@chevrotain/gast`、`@chevrotain/cst-dts-gen` 三条依赖边上声明 `lodash-es@4.18.1`，但 npm 析取后全树共享同一份 4.18.1，因此实际消费者还包括 `chevrotain-allstar` 和 Mermaid 的 `dagre-d3-es`，不能把它们排除在验证范围外。Excalidraw 直接使用的 `nanoid` 升到 3.3.20；mte 的 nanoid 显式保持 4.0.2，作为保留该 major 的护栏，而不是宣称 override 会阻止父配置传播。4.18.0 被上游标为坏版本，未采用。该组合先在隔离 lockfile 和完整 `npm ci` 中验证，再由主仓库 `npm ls`、ESM 加载与真实扩展冒烟复核。
-- 剩余运行时节点位于 Excalidraw 的 Mermaid 传递链与 ECharts 5：mte 的 `nanoid@4.0.2` 是剩余 high，完整修复需要跨 major；KaTeX 为 low，Mermaid 的剩余风险需要已有原型污染前提。`@excalidraw/excalidraw@0.18.1` 已是当前上游版本；不通过降级 Excalidraw、跨 major 覆盖 nanoid/KaTeX 或强升 Mermaid 适配器来制造“审计归零”。
+- 剩余运行时节点位于 Excalidraw 的 Mermaid 传递链与 ECharts 5：mte 的 `nanoid@4.0.2` 是剩余 high，完整修复需要跨 major；KaTeX 为 low，Mermaid 的剩余风险需要已有原型污染前提。`@excalidraw/excalidraw@0.18.1` 已是当前上游版本；不通过降级 Excalidraw、跨 major 覆盖 nanoid/KaTeX 或强升 Mermaid 适配器来制造“审计归零”。另外两条独立的 moderate / low：`i18next@^23` 的 deepExtend 原型链告示（修复版本 26.3.4，要连 `react-i18next` 一起跨 major）与 ECharts 5.6 的 XSS 告示（见下一条的 tooltip 缓解）。
 - **可达性边界**：mte 2.2.2 的发布代码没有引用其顶层 `@mermaid-js/parser@0.6.3` 声明；Mermaid 自身按需图类型使用另一套嵌套 parser。对覆盖后的实际共享消费者——chevrotain、gast、cst-dts-gen、chevrotain-allstar 与 dagre-d3-es——检查其 `lodash-es` 导入，未命中告示要求的危险 template/unset/omit/pullAt 调用，因此该覆盖属于深度防御，不宣称已修复已证明可远程利用的 high。上游 TTD/粘贴路径仍用 `import()` 条件执行；生产扩展现为每扩展独立 compiler、`dynamicImportMode='lazy'` 且 `splitChunks={chunks:'async'}`，代码进入随包本地 `<extId>/chunks/` 异步 chunk，不是从公网按需下载独立网络 chunk。真实 Excalidraw/Mermaid 冒烟负责验证这些 URL 与 CSP。
 - ECharts 6 的升级与 `echarts-wordcloud@2.1.0` 的 `^5.0.1` peer 和深路径注册方式不兼容，因此保留 `echarts@^5.6.0`。当前所有 HTML tooltip 的用户名称都在 sink 经 `escapeHtml`（§1 与 `escape-html.test.ts`），这是已知上游告示下的应用层缓解，不声称替代未来兼容升级。
 - 其余完整树节点来自 drawio-offline 的旧 electron-updater、electron-builder / typescript-eslint 的 minimatch、webpack-dev-server / sockjs 的 uuid 等开发或构建链。它们不进入运行时白名单；对构建配置受信、dev server 仅本机使用的当前模型，不采用跨 major 降级或强制 overrides。后续上游出现同线修复时再收敛。

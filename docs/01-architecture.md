@@ -60,7 +60,7 @@ folder/
 | 协议 | 用法 |
 |---|---|
 | `whale-extension://<ext-id>/...` | 沙箱扩展 iframe 资源;`registerSchemesAsPrivileged({standard, secure})` 在 `app.ready` **之前** 调用,否则 origin 是 opaque,`document.cookie` 抛 `SecurityError`。各扩展自己 meta CSP 治理,主进程 CSP **跳过** 该协议 |
-| `whale-file://<encoded-path>` | 支持 Range 的流式文件服务,渲染层 `<video>` / `<audio>` / `<img>` 直接用;Node stream 经 Web Stream `pull()` 驱动,慢消费者下只有有界预读,不整份入队 |
+| `whale-file://<encoded-path>` | 支持 Range 的流式文件服务,渲染层 `<video>` / `<audio>` / `<img>` 直接用;Node stream 经 Web Stream `pull()` 驱动,慢消费者下只有有界预读,不整份入队;每个响应带 `nosniff` 与文档沙箱 CSP,不会成为可脚本化的页面([docs/13 §3](./13-security.md)) |
 
 ## 4. 主进程入口
 
@@ -78,7 +78,7 @@ folder/
 
 - **所有 FS 操作** = `invoke('fs:*' | 'sidecar:*' | 'thumbnail:*' | ...)`
 - **主进程 → 渲染层事件**:`index:progress` / `fs:dirChanged` / `window:maximizeChange` / `app:update-*` / `app:request-flush`,preload 各自暴露 `onX(cb)` 返回 unsubscribe。**均为固定通道,不泛化整桥**
-- **redux-persist**:`persistRead/persistWrite/persistDelete` 异步 IPC(主进程 `writeFile(.tmp) + rename` + `datasync`;Chromium localStorage 异步 flush 在 OS 强杀 / 3s close-fallback 时会丢数据)。读失败上抛并暂停自动保存,写盘每会话保留一份 `.bak`;详见 [docs/02-file-io.md §8](./02-file-io.md)
+- **redux-persist**:`persistRead/persistWrite/persistDelete` 异步 IPC(主进程 `writeFile(.tmp) + rename` + `datasync`;Chromium localStorage 异步 flush 在 OS 强杀 / 3s close-fallback 时会丢数据)。读失败上抛并暂停自动保存,写盘每会话保留一份 `.bak`,从旧 localStorage 迁移成功后即删除旧 blob;详见 [docs/02-file-io.md §8](./02-file-io.md)
 
 ## 6. 状态管理
 
@@ -261,4 +261,3 @@ npm run build:extensions       # 重新生成 release/app/dist/extensions/<id>/
 - [crash-guard.test.ts](../src/main/crash-guard.test.ts) 覆盖 reload 预算递增 / 窗口边界（恰好 60 秒仍算窗口内）/ 超窗重置 / `clean-exit` 不动作、日志格式与追加、小阈值轮换与唯一备份、恰好阈值不轮换、rotation 失败仍保留当前记录并警告、POSIX 写前 0600 与 chmod 失败不追加、致命路径的调用顺序（`log → append → box → exit`）、日志与弹窗同时失败时仍然 `exit(1)`、`sanitizeErrorDetail` 的类型归一 / 控制字符 / 截断与主进程 detail/summary 脱敏。
 - [boot-guard.test.ts](../src/renderer/services/boot-guard.test.ts) 覆盖错误详情归一、滑动窗口限流与窗口回填、覆盖层的标题/详情/Reload/幂等与移除、`error` 与 `unhandledrejection` 的就绪前上报+遮罩、`markReady` 后只上报不遮罩、看门狗超时触发、就绪后不触发、`dispose` 后静默。
 - [main.test.ts](../src/main/main.test.ts):权限只绑定当前主窗口与预期顶层/frame origin;主界面/json-viewer 剪贴板写、image-viewer fullscreen 放行,其余及异常 fail closed。
-

@@ -12,7 +12,7 @@ Whale：本地优先、离线、隐私安全的 Electron 文件管理与打标�
 | 命令 | 作用 | 备注 |
 |---|---|---|
 | `npm run dev` | 开发模式（webpack watch + electronmon） | 环境残留 `ELECTRON_RUN_AS_NODE` 会让 Electron 退化成 Node，见 plan.md §C.1 |
-| `npm run lint` | ESLint 全量（flat config `eslint.config.js`，ESLint 9） | 非测试源码开了 type-aware 规则（`no-floating-promises` / `no-misused-promises` / `unbound-method`）：即发即弃的 Promise 要 `void` 并补 `.catch`，脱离接收者传递的方法要改成函数属性 |
+| `npm run lint` | ESLint 全量（flat config `eslint.config.js`，ESLint 9） | 非测试源码开了 type-aware 规则（`no-floating-promises` / `no-misused-promises` / `unbound-method`）：即发即弃的 Promise 要 `void` 并补 `.catch`，脱离接收者传递的方法要改成函数属性。`eslint-plugin-import` 的 recommended 规则 + `import/no-cycle`（error）已开，解析器同时认 `tsconfig.node.json` / `tsconfig.web.json`：同一模块只 import 一次、不引成环、renderer 不引 main |
 | `npm run type-check` | `tsc -p tsconfig.node.json && tsc -p tsconfig.web.json` | **注意脚本名是 `type-check` 不是 `typecheck`**；根 `tsconfig.json` 只服务 ts-node / ts-loader / IDE，**不在** `npm run type-check` 里 |
 | `npm test` | 全量测试（默认并行，约 1 分钟） | `pretest` 自动先跑 type-check；`WHALE_TEST_CONCURRENCY=1` 或 `npm run test:serial` 强制串行；测试失败先看是类型错还是断言错 |
 | `npm run check` | `lint` + 全量 `test`（提交前一条命令） | CI 的 Windows 门禁跑的就是这两步 + `build` |
@@ -28,7 +28,7 @@ Whale：本地优先、离线、隐私安全的 Electron 文件管理与打标�
 - 框架：Node 内建 `node:test`（`import { describe, it } from 'node:test'`），断言用 `node:assert/strict`，经 Electron `--test` 执行。
 - **共置**：测试文件 `foo.test.ts` 放在被测文件旁边，不集中建 tests/ 目录。
 - **自动发现 + 并行**：`scripts/run-tests.cjs` 扫描 `src/` 与 `scripts/` 下所有 `*.test.ts(x)`，新增测试文件**无需登记清单**（旧的手工清单曾漏 8 个文件，勿走回头路）。runner 默认 `--test-concurrency = min(6, ceil(cpu/2))`，4 分钟无输出即树杀并自动改串行重跑（30 分钟硬上限）；测试之间不要共享进程级状态（端口用 `listen(0)`，临时目录用 `mkdtemp`）。
-- 现状 227 个测试文件（2026-12），覆盖 main/renderer/shared/extensions/mobile/scripts 六层；具体 suites / tests 数以 `npm test` 输出为准。
+- 现状 239 个测试文件（2026-12），覆盖 main/renderer/shared/extensions/mobile/scripts 六层；具体 suites / tests 数以 `npm test` 输出为准。
 - **renderer 测试**：jsdom 在 `before` 里用 `globalJsdom()` 创建的测试文件，必须在其后**动态** `await import('@testing-library/react')`（静态 import 会让 react-dom 在 DOM 出现前加载，按键事件走 IE8 兼容分支并报 `attachEvent is not a function`）。
 
 ## 目录职责

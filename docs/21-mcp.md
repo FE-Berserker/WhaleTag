@@ -39,7 +39,7 @@
 
 **读取(归纳的输入)**:`whale_read_text`(编码自适应读文本,offset/limit 分页)、`whale_extract_text`(单文件抽取:经 `fulltext:extract` RPC 在 index worker 里调 `fulltext.ts` 的 `extractText`(pdfjs 解析不占主进程;主进程侧勿直接 import `fulltext.ts`,会连带 `index-db.ts` 触发 worker 守卫),支持 PDF/HTML/文本类;**office 不支持**;PDF 超过 128 MiB(常量在 `fulltext-limits.ts`)直接报错,不再整文件读进内存)、`whale_get_meta`(≤200 路径批量读 sidecar)。
 
-**位置(需审批)**:`whale_add_location`(绝对路径指向已存在目录,`realpath` 规范化;允许自定义名称与位置只读标记,名称中的控制字符与 bidi 控制符会被替换,避免伪造审批文案)。用户批准后先等待 `known-roots.json` 授权记录落盘,再由渲染层走标准 `addLocation` → 从 dispatch 后的 Redux 最新状态同步 allowed roots → `persistor.flush()`,确认后才返回 `persisted: true`;不需要退出或重启 WhaleTag。任一步失败会撤销刚添加的位置并重新同步、落盘,避免重试产生同路径重复项。同一规范化 root 重复添加是幂等操作,不再次弹审批,也不改名称或只读设置。文件/标签工具在确认后即可使用;**此工具不构建搜索索引**(新位置此时还没有 `.whale/index.db`),结果的 `indexing.triggered` 为 `false` 并带提示:下一步调 `whale_build_index` 建文件/标签索引,需要正文搜索再调 `whale_build_fulltext`,实际状态以 `whale_roots` 为准。客户端不需要请用户去界面点按钮——只读模式除外,那两个构建工具在只读模式下被拒绝(§4.5)。
+**位置(需审批)**:`whale_add_location`(绝对路径指向已存在目录;UNC / 设备路径(`\\`、`\\?\`、`\\.\` 开头)若不在已配置位置内则在 `realpath` **之前**拒绝——解析 UNC 会让 Windows 在用户看到审批之前就发起 SMB 认证(NetNTLMv2 哈希可被收集),回给客户端的错误文案还能被当作内网探针;其余路径 `realpath` 规范化;允许自定义名称与位置只读标记,名称中的控制字符与 bidi 控制符会被替换,避免伪造审批文案)。用户批准后先等待 `known-roots.json` 授权记录落盘,再由渲染层走标准 `addLocation` → 从 dispatch 后的 Redux 最新状态同步 allowed roots → `persistor.flush()`,确认后才返回 `persisted: true`;不需要退出或重启 WhaleTag。任一步失败会撤销刚添加的位置并重新同步、落盘,避免重试产生同路径重复项。同一规范化 root 重复添加是幂等操作,不再次弹审批,也不改名称或只读设置。文件/标签工具在确认后即可使用;**此工具不构建搜索索引**(新位置此时还没有 `.whale/index.db`),结果的 `indexing.triggered` 为 `false` 并带提示:下一步调 `whale_build_index` 建文件/标签索引,需要正文搜索再调 `whale_build_fulltext`,实际状态以 `whale_roots` 为准。客户端不需要请用户去界面点按钮——只读模式除外,那两个构建工具在只读模式下被拒绝(§4.5)。
 
 **整理——元数据级(免审批,不碰用户文件)**:`whale_apply_tags`(加/移标签,`updateFileTags` 加锁合并,写入前经 `normalizeSmartTags` 规范化)、`whale_write_description`(写 sidecar description——**归纳结果的推荐落点**,可搜索、UI 可见)。打标会让所在位置已有的文件/标签索引在返回前定向刷新,新标签立刻可搜(见 §5「写后即刷新」)。
 
@@ -50,7 +50,7 @@
 - **动态日期与周期**:目录列出 `today` / `now` / `nextWeek` 等 UI 别名对应的 `YYYYMMDD`、`YYYYMM`、`YYYYMMDDTHHMM` 等存储形式,以及 `YYYYMMDD-YYYYMMDD` 周期格式。`whale_apply_tags` **不解析 UI 别名**,例如必须写 `5star` 而不是 `star5`、写 `in-progress` 而不是 `workflowInProgress`;动态日期需先计算成规范存储值。
 - **地图**:`geo:<latitude>,<longitude>` 是 WGS-84 十进制坐标,纬度 −90…90、经度 −180…180,不属于互斥族,sidecar 中可并存多个坐标标签;Mapique 只显示首个有效坐标,地图 / EXIF 界面编辑会把旧坐标替换为单个新值。若要通过 MCP 改变地图显示点,应在添加新 `geo:` 标签的同一次 `whale_apply_tags` 调用中移除旧 `geo:` 标签。不同智能标签族可以共存;除上述自定义工作流限制外,受支持的互斥族由 `normalizeSmartTags` 保留新值并淘汰旧值。
 
-**整理——文件级(免审批)**:`whale_move_files` / `whale_copy_files` / `whale_create_folder` / `whale_zip_files` / `whale_create_text_file`(报告落盘,拒绝覆盖)不弹审批:它们都不会移除已有数据,且仍受 allowedRoots(移动 / 复制的源与目标两端都必须在位置内)、位置 root、只读模式、只读位置、禁止覆盖与禁止移入自身等守卫约束,越界在动手之前就报错。唯一例外是 `whale_delete_files`(仅回收站,不提供永久删除):它是唯一会移除用户数据的文件级操作,**始终需要审批**——无可用审批界面、超时或拒绝都视为拒绝。对这些工具来说 allowedRoots 围栏是唯一的边界:客户端只能在被配置为位置(且未标只读)的目录里写,所以位置的范围就是 MCP 写入的范围。
+**整理——文件级(免审批)**:`whale_move_files` / `whale_copy_files` / `whale_create_folder` / `whale_zip_files` / `whale_create_text_file`(报告落盘,拒绝覆盖)不弹审批:它们都不会移除已有数据,且仍受 allowedRoots(移动 / 复制的源与目标两端都必须在位置内)、位置 root、只读模式、只读位置、禁止覆盖与禁止移入自身等守卫约束,越界在动手之前就报错。唯一例外是 `whale_delete_files`(仅回收站,不提供永久删除):它是唯一会移除用户数据的文件级操作,**始终需要审批**——无可用审批界面、超时或拒绝都视为拒绝。它也受主进程回收站守卫约束:在 Windows 上没有回收站的卷(UNC 共享、映射网络盘、可移动盘、光驱)上报 `TRASH_UNAVAILABLE` 且不删除任何东西(见 [docs/02](./02-file-io.md)),MCP 不提供永久删除作为退路。对这些工具来说 allowedRoots 围栏是唯一的边界:客户端只能在被配置为位置(且未标只读)的目录里写,所以位置的范围就是 MCP 写入的范围。
 
 ## 4. 安全模型(与 docs/13 §11 对应)
 

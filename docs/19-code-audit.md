@@ -157,6 +157,17 @@ DirectoryTree 的 `ctxMenu` 增 `isDirectory`（文件行不再出现「新建�
 ### P1-45. 边界加固：词法闸门与只读位置（2026-11-24）✅
 新增 `assertLexicallyWithinAllowedRoot`：先做纯 `path.resolve` + 前缀判断再 `realpath`，位置之外的路径（含会触发 SMB / NTLM 认证的 UNC 路径）不再被触碰；`shell:revealPath` / `revealAndSelect` 此前零校验，现已补上（[docs/13](./13-security.md) §2）。只读位置不再被数据迁移写入：日期标签迁移跳过只读根、不写标记文件、不重建离线或已删除的根目录，经纬度迁移只做内存换算。同批：rename / move / copy 的自身子树守卫（MCP 的 move / copy 同受限）、zip 源名 `-` 前缀的 `./` 转义、MCP 审批文本的控制字符 / 双向覆盖字符归一化、`canonicalPathKey` 统一目录锁与原子写的键（junction / 符号链接别名不再开出第二条写队列）。
 
+### P1-46. 第 46 轮全仓审阅：审批前不碰 UNC、无回收站卷上的删除、`.whale` 闸门、打包竞态（2026-12-16）✅
+**主进程写入边界**：`whale_add_location` 的顺序是 `ensureWritable → realpath → stat → approve`，agent 给的 UNC / WebDAV / 设备路径会在用户看到审批框之前就触发 SMB 认证（NetNTLMv2 可被收集），失败时 `e.message` 原样回给客户端还能当内网探针——现在 `realpath` 之前就拒绝 `\\`、`//`、`\\?\`、`\\.\` 前缀（[mcp-tools.ts](../src/main/mcp/mcp-tools.ts)），错误文本经 `sanitizeErrorDetail` 脱敏。`deletePath` 在没有 Recycle Bin 的卷（Windows 网络共享、U 盘 / 可移动盘、光盘；`shell.trashItem` 在那里**不报错、永久删除并 resolve**）上改为先抛 `TRASH_UNAVAILABLE`（[trash.ts](../src/shared/trash.ts)），任何东西都不碰：卷类型由新模块 [trash-support.ts](../src/main/services/trash-support.ts) 用一次 CIM 查询（`Win32_LogicalDisk.DeviceType` 2 / 4 / 5 拒绝，3 / 6 放行；0 / 1 与查询失败一律**放行且不缓存**——查询失败若当成「没有回收站」，那台机器上的每次删除都会变成真删），按盘符缓存，UNC 直接拒绝，非 Windows 恒为 `true`。渲染层删除确认改为先问新 IPC `fs:trashAvailable`（[ipc/fs-write.ts](../src/main/ipc/fs-write.ts)）：没有回收站时直接弹「永久删除」确认（`confirmDeleteTrashUnavailable` / `confirmDeleteManyNoTrash`，5 语言），不再先承诺「移到回收站」再失败；侧栏目录树（[DirectoryTree.tsx](../src/renderer/components/DirectoryTree.tsx)）、列表批量删除（[useListCommands.ts](../src/renderer/hooks/useListCommands.ts)）与看板（[KanbanView.tsx](../src/renderer/components/KanbanView.tsx)）三处同一口径；MCP 的 `whale_delete_files` 把该拒绝作为错误回给客户端。
+
+**`.whale` 闸门下沉到 services 层**：[fs-write.ts](../src/main/services/fs-write.ts) 的 `assertNotMetaDirPath` 在 delete / rename / move / copy / import 的**源与目标两端**做词法检查（`hasMetaDirSegment`）。此前只有 IPC 层拦渲染层：MCP 可以把文件搬进 `<root>\.whale\`（列表、搜索、LAN 都不显示，同名 `index.db` 还会翻转 `fileIndexExists`），删除或改名 `.whale` 本身会让整目录标签与修订备份的唯一副本一起消失。`whale_add_location` 同样拒绝 sidecar 目录。
+
+**打包 / 移动**：`zipEntries` 的「目标已存在」检查此前在 `withLock` 之外——打包最长 120 s，期间用户创建的同名文件会被发布时的 `rename` 静默替换；检查移入锁内，发布改为 `COPYFILE_EXCL`（`ArchiveNameTakenError`）。`renameEntry` 补 `assertNotLocationRoot(newPath)`（与 `moveEntry` 对齐）。跨盘移动的三处 `fsp.cp` 加 `verbatimSymlinks: true`，树内相对链接不再变成指向旧树的绝对路径。
+
+**渲染层 / 扩展**：html-viewer 默认不加载远程图片（新模块 [remote-images.ts](../src/extensions/html-viewer/remote-images.ts)：关着时网络 `<img>` 换成写主机名的占位块、CSS 远程引用剥掉；工具栏「远程图片: 关 / 开」持久化，默认关）——见 [docs/07](./07-extensions.md)。透视视图（日历 / 甘特 / 看板 / Mapique / 知识图谱 / 矩阵）各自包一层 [PerspectiveErrorBoundary](../src/renderer/components/file-list/PerspectiveErrorBoundary.tsx)（带「返回列表」），此前只有扩展面板有局部边界，任一视图渲染抛错整个应用退到根边界。ExtensionHost 的保存回执从单槽改为等待队列（`saveWaitersRef`）：并发 `requestSave` 每个调用方都收到回执，卸载时统一 settle 并清定时器，此前先到的调用方等满 15 s 被判失败（实际已保存）。text-editor 的 `Extension` 改为 type-only import（prosemirror-state 只导出这个类型，原写法把它当值导入，只是从未在运行时取用）。
+
+**验证**：`npm run lint` 0 warning、`npm run type-check` 通过、`npm test` exit 0 —— `tests 2882 / suites 668 / pass 2878 / fail 0 / skipped 4`（78.3 s；审阅基线 2839 / 656 → 本轮 +43 用例 / +12 suite，多出的 1 个 skip 是 trash-support 的非 Windows 分支）：新增 trash-support.test.ts（卷类型语义、失败 / 未知不缓存、UNC 不查询）、remote-images.test.ts（占位块、CSS 剥离、本地图片不受影响、往返切换）、PerspectiveErrorBoundary.test.tsx，以及 fs-write / ipc / mcp-http / DirectoryTree / ExtensionHost 的回归用例。
+
 ---
 
 ## 🟡 P2 — 类型逃逸
@@ -270,6 +281,30 @@ FileList 的 visible 标签过滤抽为 `file-list-filter.ts` 纯函数（6 条�
 - main source map：用户选择「加 hidden-source-map 并在打包时排除 `*.map`」→ [webpack.config.main.prod.ts](../.erb/configs/webpack.config.main.prod.ts) `devtool: false` → `'hidden-source-map'`；[builder.json](../resources/builder.json) 的 `files` 在 `dist/**/*` 之后加 `!**/*.map`（否则 4.81 MB 的 map 会被打进安装包）。实测 `release/app/dist/main/main.js.map` 存在、`main.js` 无 `sourceMappingURL`；`main.js` 仍被 Terser 压成 8 行（**minify 是用户明确选择保留的**，不属遗留）。dev 构建仍用 `inline-source-map`。
 - 验证：`npm run check`（lint + `pretest` type-check + 全量 test）exit 0 —— `tests 2781 / suites 650 / pass 2778 / fail 0 / skipped 3`（80.2 s）；单文件层面 dir-watcher 省 9.0 s，整套 85.6 → 80.2 s 的 −5.4 s 里其余是 run-to-run 噪声。构建侧另跑 `clean && clean:cache` → 冷 45.8 s / 热 11.8 s 并全量比对产物 MD5（见上）。
 
+### P3-17. 第 46 轮工程收口：依赖钉版、peer 校验、import 规则、文档漂移（2026-12-16）✅
+
+- 依赖：`@eslint/js` 从 `^10.0.1` 钉到 `^9.39.5`（此前 ESLint 9 跑在为 10 写的 `js` 包上，靠 `.npmrc` 的 `legacy-peer-deps=true` 遮住 ERESOLVE）；**`.npmrc` 删除**，`npm ci` 恢复严格 peer 校验（`npm install` 不带 `--legacy-peer-deps` 通过）；`eslint-plugin-import` 的声明从 `^2.28.1` 改为 lock 实际解析的 `^2.32.0`；overrides 新增 `"electron-updater": { "semver": "^7.8.6" }`，`npm audit --omit=dev` 9 → 8（剩 1 high / 5 moderate / 2 low：echarts、i18next、katex、mermaid、两个 @excalidraw 包、nanoid，都要跨大版本升级，不在本轮），残留表见 [docs/13 §13](./13-security.md)。
+- lint：`eslint-plugin-import` 此前只展开了 `configs.typescript`（只有 settings、零规则）。现在展开 `configs.recommended.rules`（不取它的 languageOptions——ecmaVersion 2018 会覆盖 2022）并接入 `eslint-import-resolver-typescript`（`project: [tsconfig.node.json, tsconfig.web.json]`，`-/` 别名与两套 tsconfig 都能解析）。首轮 7 errors / 63 warnings，修完 0：`import/named` 1（text-editor 的 `Extension` 是 type-only 导出）、`import/no-duplicates` 25（合并重复 import：三个 EntryMenu、TaskReminder、MainLayout、DirectoryContentContextProvider 与 5 个测试文件）。有意关闭 `import/no-named-as-default-member`（36 条是测试与 i18n.ts 故意的 `import i18next from 'i18next'; i18next.use()` 模式，其余是 `opentype.parse`）；`import/no-unresolved` 忽略 `\.css$` 与 `^@modelcontextprotocol/sdk/`（SDK 的 exports `"./*"` 把 `types` 映射到不存在的 `.d.ts`，unrs-resolver 不像 tsc / Node 那样落到 import / require 条件）；**`import/no-cycle` 直接以 error 开启**——实测全仓 0 环。renderer 引 main、扩展引 renderer 内部、devDependency 流进运行时从此有人管。
+- 文档漂移：本篇「待拆文件」清单的行数按 `22348a0` 之后的现状刷新；[AGENTS.md](../AGENTS.md) 的测试文件数 227 → 237。
+
+### P3-18. 第 47 轮：安全纵深与状态健壮性（2026-12-16）✅
+
+- `whale-file://` 响应头（[whale-file-headers.ts](../src/main/whale-file-headers.ts)）：每个响应带 `X-Content-Type-Options: nosniff` 与文档策略 CSP（`default-src 'none'; style-src 'unsafe-inline'; sandbox`）——协议只给 `<img>` / `<video>` / `fetch()` 喂字节，但渲染层 CSP 不该是唯一阻止位置内一个 HTML / SVG 文件以应用 scheme 跑成文档的东西；`nosniff` 只拦文本类型被嗅探成文档，缺扩展名的图片（`application/octet-stream`）照常显示。CSP `frame-src` 与 `will-frame-navigate` 白名单一起删掉 `data:`（[shell-csp.ts](../src/shared/shell-csp.ts)、[frame-navigation.ts](../src/main/frame-navigation.ts)），没有扩展需要 `data:` frame。
+- 永久删除的主进程原生确认（[permanent-delete.ts](../src/main/permanent-delete.ts)）：此前 `deleteToTrash: false` 或无回收站卷上的「永久删除」只有渲染层应用内 confirm，主进程 `fs:delete` 对任何 `useTrash=false` 调用照删不误。现在主进程自己弹 `dialog.showMessageBox`（默认与取消按钮都是 Cancel），授权按 `(sender, 规范化路径)` 记、5 分钟过期、用一次即焚；取消抛 `DELETE_CANCELLED`。应用内 confirm 通过后先 `fs:confirmPermanentDelete` 登记，用户仍只看到一道框（唯一例外：移到回收站意外失败后的回退，应用内那一道说明原因、主进程那一道兜底）。删掉不再引用的 `confirmDeleteManyNoTrash`（5 语言）。
+- 打包不跟随越界链接（[fs-write.ts](../src/main/services/fs-write.ts) `assertNoEscapingLinks`）：`Compress-Archive` / `zip -r` 会把符号链接 / junction 指向的内容打进归档，而 `assertWithinAllowedRoot` 只看链接自身的路径——树内链接指向位置之外（或指回自己的文件夹树）时，打包在外部工具启动前整体拒绝。
+- 设置恢复清洗（[appearance.ts](../src/renderer/reducers/settings/appearance.ts) `migrateAppearance` + [supported-languages.ts](../src/renderer/supported-languages.ts)）：redux-persist 恢复出的 `language` 不在清单内回退默认、`tagColors` 只丢不可用条目；`SET_LANGUAGE` 载荷过 `isSupportedLanguage`。语言清单的单一来源同时喂 `i18n.ts` 资源表、i18next `supportedLngs` 与设置类型。
+- redux-persist 旧 localStorage blob：迁移写盘成功后 `removeItem`（[storage.ts](../src/renderer/store/storage.ts)）——留着它，「一次性」迁移会在文件日后单独丢失时再跑一遍，把设置退回迁移那天。
+- image-viewer 上一张 / 下一张不再乐观更新 `currentPath`（[index.ts](../src/extensions/image-viewer/index.ts)）：`requestFile` 的回答是另开一个 tab，本 iframe 变成后台页却挂着邻居的序号，且宿主把请求当重放丢弃时永远纠正不回来。
+- 验证：`npm run lint` 0 warning、`npm run type-check` 通过、`npm test` 2904 个用例（671 个 suite，2900 通过、0 失败、4 个跳过——全部是只在 POSIX 上有意义的 mode bits / 路径拼写用例，与本轮无关）。
+
+### P3-19. 第 48 轮：灯箱加载竞态、正文索引签名、worker 等待与失败态（2026-12-16）✅
+
+- 灯箱加载竞态（[MediaLightbox.tsx](../src/renderer/components/MediaLightbox.tsx)）：相邻预加载里同一个文件被重复读；快速翻页或关闭时，先发起的加载晚到会盖掉当前图片、把已切走的槽位重写一遍，关闭后才到的预加载结果没人释放；HTTP 404 只在控制台打一行、界面停在加载态。现在预加载按文件去重（在途的读复用）、每次加载与关闭各带会话号，过期结果直接释放不落地；`whale-file.ts` 的 `fetchWhaleFileBlob` 对非 2xx 抛带状态码的错误，灯箱原样显示。图片仍按原分辨率解码（8× 缩放范围有意不降采样），`<img>` 改 `decoding="async"`。测试见 `MediaLightbox.load.test.tsx`。
+- 正文索引的 size 签名（[index-db.ts](../src/main/index-db.ts) / [fulltext.ts](../src/main/fulltext.ts)）：增量重建只比 mtime，同一 mtime 刻度内被改写（截短、替换）的文件永远不会重抽。新增 `fulltext_sig` 表与 `fulltextPrior` 的 `{ mtime, size }` 签名，两者都未变才跳过；旧行无签名时只信 mtime，不强制全量重抽（[docs/04](./04-search-index.md)）。
+- 索引 worker 等待（[index-worker-host.ts](../src/main/index-worker-host.ts)）：spawn 后 worker 在报 `ready` 之前就退出时，挂着的请求此前要白等满 10 s 的 `READY_TIMEOUT_MS` 才拒绝；现在 `exit` 立刻结清等待，下一次请求重新拉起。
+- dir-watcher 失败态（[dir-watcher.ts](../src/main/dir-watcher.ts)）：从配置里移除的全文根不再保留失败计数——此前重新添加该位置会立刻报 `error` 并沿用旧的退避。
+- 验证：`npm run lint` 0 warning、`npm run type-check` 通过、`npm test` 2914 个用例（673 个 suite，2910 通过、0 失败、4 个跳过——全部是只在 POSIX 上有意义的 mode bits / 路径拼写用例，与本轮无关）。
+
 ## ⬜ 待办 — 2026-12-07 全仓审阅（部分已实施）
 
 > 本轮审阅基线：`npm run lint` 0 warning、`npm run type-check` 干净、`npm test` 2777 个测试 2774 通过 / 0 失败 / 3 跳过（103 s）。**2026-12-07 已实施 13 条**（第一轮 7 条压成 P3-14：死代码 2、日期收口、docs/01 漂移、CI 并发、runtime-audit、@cfworker/json-schema；第二轮 3 条压成 P3-15：审批闸门测试、overrides 死配置、递归上限单一来源；第三轮 3 条压成 P3-16：dir-watcher 测试地板时间、webpack 持久缓存、main source map），并从本节移走；下面每条**尚未实施**，做完一项就按本篇惯例压成 1–2 行 ✅ 并从本节移走。性能类另见 [docs/15](./15-perf-audit.md)「2026-12-07 审阅待办」。
@@ -282,9 +317,11 @@ FileList 的 visible 标签过滤抽为 `file-list-filter.ts` 纯函数（6 条�
 
 - ⬜ **`UI_Design/` 约 3.5 MB 设计稿入库无引用**〔已复核〕：`git ls-files UI_Design` 19 个文件合计 3,598,148 B（≈ 3513.8 KB）——`Whale_UI.pen` 811.3 KB、`Whale_Page.pen` 139.7 KB、`exports/` 13 张 PNG + 2 个 HTML ≈ 1819.0 KB、`images/` 2 张 PNG ≈ 744.0 KB。仓库内只有 `eslint.config.js:43,47` 提到 `UI_Design/` 与 `samples/`（作为 lint 忽略目录）；`git check-ignore UI_Design/Whale_UI.pen` 无输出，即 `.gitignore` **并未**忽略它。建议 `exports/` 与 `images/` 移出 + gitignore，或走 LFS。
 
+- ⬜ **`watch:extensions` 接入 dev 之前要先改产物替换方式**〔已复核〕（2026-12-16）：[build-extensions.js](../scripts/build-extensions.js) 的每次重建先清空整个 `dist/extensions`，重建期间 `registry.json` 短暂缺失——正在运行的 `npm run dev` 会在这段时间里读不到任何扩展。改成「每个扩展写进临时目录再 rename、`registry.json` 最后原子替换」之后，才能把 `watch:extensions` 接进 `dev` 脚本。
+
 ### 超大组件（可维护性）
 
-- ⬜ **六个超大文件待拆**〔待复核〕：[MapiqueView.tsx](../src/renderer/components/MapiqueView.tsx) 1122 行（选择模型 `:220-423`、地理标记批处理 `:476-870`、导出 `:587-635`）、[GanttView.tsx](../src/renderer/components/GanttView.tsx) 994（派生数据 `:170-235`、导出 / 截图 `:235-296`、右键菜单 `:296-410`）、[EntryContextMenu.tsx](../src/renderer/components/EntryContextMenu.tsx) 994（一个文件两个组件：`:185` `EntryContextMenu` 的 props 接口 `:73-175` 约 40 个平铺 prop、`:187-230` 解构 43 个；`:864` `TagChipContextMenu`；约 45 个 MenuItem）、[ExtensionHost.tsx](../src/renderer/components/ExtensionHost.tsx) 973（12 个 useEffect）、[PropertiesTray.tsx](../src/renderer/components/PropertiesTray.tsx) 964（单选 `:666-759` 与多选 `:864-954` 的快加行逐字重复）、[useListCommands.ts](../src/renderer/hooks/useListCommands.ts) 845（`:157-427` 10 个纯函数混在 hooks 文件，hook 从 `:428` 起）。本篇 P3-3 已做过一轮低风险拆分，P3-6 line 199 记的「`MapiqueView` 与 `FileList` 的拆分仍不在本篇范围」仍然成立。
+- ⬜ **超大文件待拆（2026-12-16 刷新行数）**〔已复核〕：`22348a0` 已拆过三个——[EntryContextMenu.tsx](../src/renderer/components/EntryContextMenu.tsx) 994 → 377、[PropertiesTray.tsx](../src/renderer/components/PropertiesTray.tsx) 964 → 766、[useListCommands.ts](../src/renderer/hooks/useListCommands.ts) 845 → 565。仍待拆：[MapiqueView.tsx](../src/renderer/components/MapiqueView.tsx) 1123 行（选择模型、地理标记批处理、导出）、[ExtensionHost.tsx](../src/renderer/components/ExtensionHost.tsx) 1027、[GanttView.tsx](../src/renderer/components/GanttView.tsx) 994（派生数据、导出 / 截图、右键菜单）。本篇 P3-3 已做过一轮低风险拆分，P3-6 line 199 记的「`MapiqueView` 与 `FileList` 的拆分仍不在本篇范围」仍然成立。
 
 ---
 

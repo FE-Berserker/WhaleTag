@@ -28,8 +28,8 @@
 | 重命名 | `fs:rename` → 写 new `wsm.json`/sidecar + delete 旧 |
 | 移动 | `fs:move` 优先 rename;**跨卷 EXDEV** 回退 `fsp.cp(recursive) + fsp.rm`(确保不静默失败) |
 | 复制 | `fs:copy` 二进制复制;sidecar 单独 follow-up 写 |
-| 删除 | 默认走 **`shell.trashItem`**(系统回收站);设置 `deleteToTrash: false` 走 `fs.rm` 永久删除;toast 附"打开回收站"按钮 |
-| 打包 | `zipEntries` → Windows 用 PowerShell `Compress-Archive`,其余平台用 `zip -r`。三种外部进程统一 `timeout=120s`、`killSignal=SIGKILL`、`maxBuffer=1MiB`,超时/失败直接上抛,不再让主进程永久等待或无限收集输出。OS 工具先写目标旁唯一 `.tmp-….zip` staging,完整成功后 `rename` 到最终路径;失败清理 staging,不留下阻断同名重试的半个 ZIP,超时/输出上限错误不回显整段 argv 与源路径。POSIX 从**所有源的最近公共父目录**执行(`commonParentDir`),多选跨目录时条目仍保留相对路径;`zip` 未安装时退回 `python3` + 内置 `zipfile` 脚本,布局相同(空目录不入包),fallback 失败保留简洁底层 detail;目标已存在则拒绝,不覆盖 |
+| 删除 | 默认走 **`shell.trashItem`**(系统回收站);设置 `deleteToTrash: false` 走 `fs.rm` 永久删除;toast 附"打开回收站"按钮。**没有回收站的卷**先拒绝再删除:[trash-support.ts](../src/main/services/trash-support.ts) 用 `Get-CimInstance Win32_LogicalDisk` 按盘符缓存 DriveType,UNC 路径、映射网络盘(4)、可移动盘(2)与光驱(5)上 `shell.trashItem` 会**永久删除却照样报成功**,所以 `deletePath(…, true)` 在这些卷上抛 `TRASH_UNAVAILABLE`、一个字节都不动;查询失败或类型未知按"有"处理且不缓存(把"有"误判成"无"会让每次删除都变成真永久删除)。渲染层删除前先问 `fs:trashAvailable(paths)`,确认框按实际能力选文案。永久删除(`useTrash=false`)在主进程再过一道原生确认([permanent-delete.ts](../src/main/permanent-delete.ts),见 [docs/13 §7](./13-security.md)):应用内确认通过后先 `fs:confirmPermanentDelete` 登记,`fs:delete` 才不再弹框;没有回收站的卷上不再弹应用内框,直接由主进程弹原生"永久删除"确认。MCP 的 `whale_delete_files` 同样只回收站,这类卷上直接报错。非 Windows 平台恒视为可用 |
+| 打包 | `zipEntries` → Windows 用 PowerShell `Compress-Archive`,其余平台用 `zip -r`。三种外部进程统一 `timeout=120s`、`killSignal=SIGKILL`、`maxBuffer=1MiB`,超时/失败直接上抛,不再让主进程永久等待或无限收集输出。OS 工具先写目标旁唯一 `.tmp-….zip` staging,完整成功后以**不覆盖**方式发布到最终路径(`copyFile` + `COPYFILE_EXCL`,而不是会静默替换既有文件的 `rename`:存在性预检发生在 OS 工具启动之前、最长 120 秒前,期间新出现的同名文件不能被盖掉;撞名时多选打包报"已存在",整文件夹打包自动改用下一个空闲名,复制中途失败连同半成品一起清理),失败清理 staging,不留下阻断同名重试的半个 ZIP,超时/输出上限错误不回显整段 argv 与源路径。POSIX 从**所有源的最近公共父目录**执行(`commonParentDir`),多选跨目录时条目仍保留相对路径;`zip` 未安装时退回 `python3` + 内置 `zipfile` 脚本,布局相同(空目录不入包),fallback 失败保留简洁底层 detail;目标已存在则拒绝,不覆盖。**不跟随越界链接**:`Compress-Archive` / `zip -r` 都会把符号链接 / junction 指向的内容打进归档,而 `assertWithinAllowedRoot` 只校验链接自身的路径——打包前 [fs-write.ts](../src/main/services/fs-write.ts) 的 `assertNoEscapingLinks` 递归遍历全部源(`lstat`,不解析链接),链接目标在位置之外、或指回自己的文件夹树(会让遍历无限展开)时整个打包在外部工具启动前拒绝;指向位置内的链接与悬空链接照常处理 |
 | 新建 | `createTextFile` / `createDirectory` —— **不覆盖已有**(不可变偏好);文本创建用 `writeFile(..., { flag: 'wx' })` 原子拒绝已存在目标,不靠 `existsSync` 预检查 |
 | 打开 | 优先内置扩展(dispatch 选 `selectExtension`);无匹配走 `shell.openPath`;程序 / 脚本 / 安装包 / 快捷方式(exe、bat、cmd、msi、ps1、js、lnk、url…,按扩展名 + Windows `PATHEXT` + 尾随点空格 / ADS 伪装判定,见 [executable-launch.ts](../src/main/executable-launch.ts))先弹原生确认框,取消则不打开 |
 | 从外部拖入 | `importExternalFiles(files, destDir)`:preload 用 `webUtils.getPathForFile` 取真实拖入项的路径,页面不能传字符串源路径;目标目录过 `assertWithinAllowedRoot`,同名不覆盖(`force: false`) |
@@ -119,6 +119,8 @@ atomicWriteText(path, data, { mode? }) / atomicWriteJson(path, value, { mode? })
 **位置**：`%APPDATA%/WhaleTag/persist/whale-root.json`。redux-persist 的 root key = `whale-root`（[configureStore.ts](../src/renderer/store/configureStore.ts)），文件名由 `persistDir() + sanitize(key) + '.json'` 拼出，特殊字符替换为 `_`。
 
 **为什么走主进程异步 IO**：localStorage 由 Chromium 异步 flush，OS 强杀或 close-fallback 可能丢掉最后的写入；同步 `sendSync` 又会同时阻塞 renderer 与主进程。当前链路使用 async `invoke` + async fs，`setItem` resolve 时字节已落盘。rehydration 由 `PersistGate` 管理，退出时必须完成 flush 握手。
+
+**旧 localStorage 迁移是一次性的**：`storage.getItem` 在持久化文件不存在时才回退读 localStorage 里的旧 blob；文件写盘成功后同一处紧接着 `removeItem` 旧键（[storage.ts](../src/renderer/store/storage.ts)）。旧 blob 留着不会"多一份备份"——只会在文件日后单独丢失时让迁移再跑一遍，把设置退回迁移那一天；每会话写盘保留的 `.bak` 才是回退点。
 
 **调用链**：renderer `storage.getItem/setItem` → `window.whale.persistRead / persistWrite` → `ipcRenderer.invoke('persist:read' / 'write')` → main `persistRead / persistWrite`。
 
