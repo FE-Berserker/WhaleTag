@@ -120,6 +120,16 @@ const SCHEMA = `
   CREATE VIRTUAL TABLE IF NOT EXISTS fulltext_fts USING fts5(
     path, name, mtime UNINDEXED, content
   );
+  -- P3-20: what each fulltext row was built from, besides its mtime. mtime
+  -- alone misses "rewritten in place with the mtime kept" (tools that
+  -- preserve timestamps, a same-millisecond overwrite), after which the
+  -- incremental rebuild kept serving the stale text. A plain table beside
+  -- the virtual one: FTS5 tables cannot be ALTERed to gain a column. Every
+  -- row is written and removed in the same transaction as its fulltext row.
+  CREATE TABLE IF NOT EXISTS fulltext_sig (
+    path TEXT PRIMARY KEY,
+    size INTEGER NOT NULL
+  );
   -- P3-4: cache of EXIF GPS extraction results so reopening a directory
   -- doesn't re-decode every image. Keyed by absolute path. status is "ok"
   -- (file has GPS) or "none" (no GPS data, definitively — i.e. a
@@ -155,7 +165,18 @@ interface FulltextRecord {
   path: string;
   name: string;
   mtime: number;
+  /** Source file size in bytes — second half of the unchanged-file check. */
+  size: number;
   content: string;
+}
+
+/** What an existing fulltext row was built from. `size` is null for rows that
+ *  predate the signature table: they are trusted on their mtime alone (a
+ *  forced re-extraction of every indexed file after an upgrade would be a
+ *  silent full rebuild). */
+export interface FulltextSignature {
+  mtime: number;
+  size: number | null;
 }
 
 const openDbs = new Map<string, DB>();
@@ -764,20 +785,23 @@ export function distinctTagsReadOnly(rootPath: string): string[] | null {
   }
 }
 
-/** Prior fulltext mtimes (path → mtime) for incremental rebuild.
- *  Only the mtime is needed to detect unchanged files; their content stays in
+/** Prior fulltext signatures (path → { mtime, size }) for incremental rebuild.
+ *  Only those are needed to detect unchanged files; their content stays in
  *  the DB untouched and is NEVER loaded into JS memory. (Previously this
  *  selected `content` too, pulling every indexed document body — up to
  *  MAX_TEXT_PER_FILE each — into one synchronous Map, which froze the main
  *  process on large corpora.) */
-export function fulltextPrior(rootPath: string): Map<string, number> {
+export function fulltextPrior(rootPath: string): Map<string, FulltextSignature> {
   if (!existsSync(dbPath(rootPath))) return new Map();
   const db = getDb(rootPath);
   const rows = db
-    .prepare('SELECT path, mtime FROM fulltext_fts')
-    .all() as { path: string; mtime: number }[];
-  const m = new Map<string, number>();
-  for (const r of rows) m.set(r.path, r.mtime);
+    .prepare(
+      `SELECT f.path AS path, f.mtime AS mtime, s.size AS size
+         FROM fulltext_fts f LEFT JOIN fulltext_sig s ON s.path = f.path`
+    )
+    .all() as { path: string; mtime: number; size: number | null }[];
+  const m = new Map<string, FulltextSignature>();
+  for (const r of rows) m.set(r.path, { mtime: r.mtime, size: r.size });
   return m;
 }
 
@@ -802,10 +826,13 @@ export async function insertFulltext(
   // the same transaction keeps exactly one row per path; the DELETE filters on
   // `path`, which FTS5 supports even without a unique index.
   const del = db.prepare('DELETE FROM fulltext_fts WHERE path = ?');
+  // P3-20: the signature row travels with its fulltext row (same transaction).
+  const sig = db.prepare('INSERT OR REPLACE INTO fulltext_sig(path, size) VALUES (?, ?)');
   const insBatch = db.transaction((recs: FulltextRecord[]) => {
     for (const r of recs) {
       del.run(r.path);
       ins.run(r.path, r.name, r.mtime, r.content);
+      sig.run(r.path, r.size);
     }
   });
   for (let i = 0; i < records.length; i += INGEST_BATCH) {
@@ -826,8 +853,12 @@ export async function deleteFulltextPaths(
   if (paths.length === 0) return;
   const db = getDb(rootPath);
   const del = db.prepare('DELETE FROM fulltext_fts WHERE path = ?');
+  const delSig = db.prepare('DELETE FROM fulltext_sig WHERE path = ?');
   const delBatch = db.transaction((ps: string[]) => {
-    for (const p of ps) del.run(p);
+    for (const p of ps) {
+      del.run(p);
+      delSig.run(p);
+    }
   });
   for (let i = 0; i < paths.length; i += INGEST_BATCH) {
     delBatch(paths.slice(i, i + INGEST_BATCH));

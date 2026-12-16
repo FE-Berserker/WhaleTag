@@ -68,6 +68,12 @@ const STDERR_TAG = '[whale-index] ';
 
 let child: UtilityProcess | null = null;
 let spawnPromise: Promise<void> | null = null;
+/**
+ * P3-21: settles the spawn wait of the worker that is booting right now
+ * (normally from `ready`; also from its `exit`). `killIndexWorker` and the
+ * `'exit'` handler call it so nobody keeps waiting for a worker that is gone.
+ */
+let settleSpawn: (() => void) | null = null;
 const pending = new Map<string, Pending>();
 const subscribers = new Set<(ev: IndexWorkerEvent) => void>();
 
@@ -78,13 +84,15 @@ const subscribers = new Set<(ev: IndexWorkerEvent) => void>();
  * Resolves once the child has either emitted `{ kind: 'ready' }` (preferred)
  * or fired the `'spawn'` event (fallback). If neither fires within
  * `READY_TIMEOUT_MS`, we proceed optimistically — per-op errors will
- * surface via the request/response cycle.
+ * surface via the request/response cycle. Rejects at once when the child
+ * exits before any of that (P3-21: the wait used to run to the timeout and
+ * then only report "index worker not running", hiding the real cause).
  */
 async function ensureSpawn(): Promise<void> {
   if (child) return;
   if (spawnPromise) return spawnPromise;
 
-  spawnPromise = new Promise<void>((resolve) => {
+  spawnPromise = new Promise<void>((resolve, reject) => {
     const entry = resolveIndexWorkerEntryPath();
     const c = utilityProcess.fork(entry, [], {
       serviceName: SERVICE_NAME,
@@ -105,8 +113,13 @@ async function ensureSpawn(): Promise<void> {
     const finish = (): void => {
       if (resolved) return;
       resolved = true;
+      clearTimeout(readyTimer);
+      if (settleSpawn === finish) settleSpawn = null;
       resolve();
     };
+    settleSpawn = finish;
+    const readyTimer = setTimeout(finish, READY_TIMEOUT_MS);
+    readyTimer.unref?.();
 
     c.on('message', (raw: unknown) => {
       const msg = raw as IndexWorkerMessage;
@@ -151,6 +164,13 @@ async function ensureSpawn(): Promise<void> {
       rejectAllPending(pending, e);
       child = null;
       spawnPromise = null;
+      // Died while still booting: settle the wait now, with the cause.
+      if (!resolved) {
+        resolved = true;
+        clearTimeout(readyTimer);
+        if (settleSpawn === finish) settleSpawn = null;
+        reject(e);
+      }
       // Don't auto-respawn — next request() will lazy-spawn fresh.
     });
 
@@ -166,8 +186,6 @@ async function ensureSpawn(): Promise<void> {
 
     // 'spawn' is a strong fallback — it fires once Node has started.
     c.once('spawn', () => finish());
-
-    setTimeout(finish, READY_TIMEOUT_MS).unref?.();
   });
 
   try {
@@ -283,6 +301,8 @@ export function killIndexWorker(): void {
   } catch {
     // Already dead — ignore.
   }
+  // A boot that never finished must not hold its callers until the timer.
+  settleSpawn?.();
   child = null;
   spawnPromise = null;
 }

@@ -985,6 +985,43 @@ describe('dir-watcher index settle hook', () => {
       syncWatchedRoots([]);
     }
   });
+
+  it('a full-text root removed from the config takes its failure history with it', async () => {
+    _setRetryBaseDelayForTest(60_000);
+    syncWatchedRoots([root]);
+    setFulltextRoots([root]);
+    failFulltextBuilds = true;
+    const warn = console.warn;
+    console.warn = () => undefined;
+    try {
+      await fsp.writeFile(path.join(root, 'drop-fulltext-failure.txt'), 'x');
+      await waitFor(
+        () => indexSyncState(root, 'fulltext') === 'error',
+        'the full-text failure to be reported',
+        8000
+      );
+
+      // Off the config and straight back on: the root is owed nothing yet,
+      // so it must not report the old failure, nor resume at its back-off.
+      setFulltextRoots([]);
+      setFulltextRoots([root]);
+      assert.equal(indexSyncState(root, 'fulltext'), 'idle');
+
+      // With the worker healthy again, one change goes through the plain
+      // debounce — not the stale minute-long retry the failure had armed.
+      failFulltextBuilds = false;
+      fulltextBuilds = 0;
+      await fsp.writeFile(path.join(root, 'drop-fulltext-failure-2.txt'), 'x');
+      await waitFor(() => fulltextBuilds === 1, 'the fresh rebuild to run', 8000);
+      await waitFor(() => indexSyncState(root, 'fulltext') === 'idle', 'the root to go quiet', 8000);
+    } finally {
+      failFulltextBuilds = false;
+      console.warn = warn;
+      _setRetryBaseDelayForTest(1_500);
+      setFulltextRoots([]);
+      syncWatchedRoots([]);
+    }
+  });
 });
 
 /**

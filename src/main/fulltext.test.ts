@@ -4,6 +4,7 @@ import path from 'path';
 import os from 'os';
 import { promises as fsp } from 'fs';
 import iconv from 'iconv-lite';
+import Database from 'better-sqlite3';
 
 import {
   buildFulltextIndex,
@@ -382,6 +383,59 @@ describe('fulltext buildFulltextIndex (SQLite + FTS5)', () => {
       const second = await buildFulltextIndex(root);
       assert.equal(second.count, first.count);
       assert.deepEqual(names(await searchFulltext(root, 'needle')), ['a.txt']);
+    } finally {
+      await cleanup(root);
+    }
+  });
+
+  it('re-extracts a file that was rewritten with its mtime kept (the size signature catches it)', async () => {
+    const root = await tmpRoot();
+    try {
+      const file = await write(root, 'a.txt', 'needle old content');
+      // A fixed stamp, applied before the first build so the row records it.
+      const stamp = new Date('2026-01-02T03:04:05.000Z');
+      await fsp.utimes(file, stamp, stamp);
+      assert.equal((await buildFulltextIndex(root)).count, 1);
+
+      // Rewritten in place with the mtime restored to exactly what the row
+      // recorded — a tool that preserves timestamps, or a same-millisecond
+      // overwrite. Only the size differs.
+      await write(root, 'a.txt', 'precious new wording');
+      await fsp.utimes(file, stamp, stamp);
+      assert.equal((await buildFulltextIndex(root)).count, 1);
+      assert.deepEqual(await searchFulltext(root, 'old'), []);
+      assert.deepEqual(names(await searchFulltext(root, 'precious')), ['a.txt']);
+    } finally {
+      await cleanup(root);
+    }
+  });
+
+  it('trusts rows indexed before the size signature existed on their mtime alone (no silent full rebuild after upgrade)', async () => {
+    const root = await tmpRoot();
+    try {
+      const old = await write(root, 'old.txt', 'actual words');
+      await write(root, 'new.txt', 'fresh words');
+      assert.equal((await buildFulltextIndex(root)).count, 2);
+
+      // Rewind old.txt's row to what an earlier version left: the right
+      // mtime, no signature, and content that no longer matches the file.
+      const { mtimeMs } = await fsp.stat(old);
+      indexDb.closeDb(root);
+      const raw = new Database(path.join(root, '.whale', 'index.db'));
+      try {
+        raw.prepare("DELETE FROM fulltext_fts WHERE path = 'old.txt'").run();
+        raw.prepare("DELETE FROM fulltext_sig WHERE path = 'old.txt'").run();
+        raw
+          .prepare(
+            "INSERT INTO fulltext_fts(path, name, mtime, content) VALUES ('old.txt', 'old.txt', ?, 'legacybody')"
+          )
+          .run(mtimeMs);
+      } finally {
+        raw.close();
+      }
+
+      assert.equal((await buildFulltextIndex(root)).count, 2);
+      assert.deepEqual(names(await searchFulltext(root, 'legacybody')), ['old.txt']);
     } finally {
       await cleanup(root);
     }

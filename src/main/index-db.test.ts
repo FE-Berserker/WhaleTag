@@ -142,6 +142,7 @@ describe('index-db (SQLite + FTS5 trigram)', () => {
           path: row.path,
           name: row.name,
           mtime: index,
+          size: index,
           content: 'shared needle 目标关键词',
         }))
       );
@@ -235,13 +236,14 @@ describe('index-db (SQLite + FTS5 trigram)', () => {
           path: `${prefix}/${String(index).padStart(3, '0')}.md`,
           name: `${index}.md`,
           mtime: index,
+          size: index,
           content,
         }));
       await insertFulltext(root, [
         ...textRows('ranked-outside', 101, 'shared needle'),
-        { path: 'target/ranked-target-with-a-deliberately-much-longer-name.md', name: 'ranked-target-with-a-deliberately-much-longer-name.md', mtime: 1, content: 'shared needle' },
+        { path: 'target/ranked-target-with-a-deliberately-much-longer-name.md', name: 'ranked-target-with-a-deliberately-much-longer-name.md', mtime: 1, size: 1, content: 'shared needle' },
         ...textRows('cjk-outside', 101, '包含目标关键词'),
-        { path: 'target/cjk.md', name: 'cjk.md', mtime: 1, content: '包含目标关键词' },
+        { path: 'target/cjk.md', name: 'cjk.md', mtime: 1, size: 1, content: '包含目标关键词' },
       ]);
       assert.equal(
         queryFulltext(root, 'needle').some((hit) => hit.name === 'ranked-target-with-a-deliberately-much-longer-name.md'),
@@ -723,7 +725,7 @@ describe('index-db (SQLite + FTS5 trigram)', () => {
     try {
       await setup(root);
       await insertFulltext(root, [
-        { path: 'notes.md', name: 'notes.md', mtime: 1, content: 'the quick brown fox jumps' },
+        { path: 'notes.md', name: 'notes.md', mtime: 1, size: 1, content: 'the quick brown fox jumps' },
       ]);
       markFulltextInitialized(root);
       assert.ok(hasFulltext(root));
@@ -749,9 +751,10 @@ describe('index-db (SQLite + FTS5 trigram)', () => {
           path: 'cn.md',
           name: 'cn.md',
           mtime: 1,
+          size: 1,
           content: '你好，世界。这是一个 GBK 编码的测试文件，用于验证全文检索。',
         },
-        { path: 'en.md', name: 'en.md', mtime: 2, content: 'nothing to see here' },
+        { path: 'en.md', name: 'en.md', mtime: 2, size: 1, content: 'nothing to see here' },
       ]);
       const q = (text: string) => queryFulltext(root, text);
       const hit = q('全文检索');
@@ -777,7 +780,7 @@ describe('index-db (SQLite + FTS5 trigram)', () => {
     try {
       await setup(root);
       await insertFulltext(root, [
-        { path: 'a.md', name: 'a.md', mtime: 1, content: '设计模式与代码重构' },
+        { path: 'a.md', name: 'a.md', mtime: 1, size: 1, content: '设计模式与代码重构' },
       ]);
       assert.equal(queryFulltext(root, '设计').length, 1);
       assert.equal(queryFulltext(root, '代码重构').length, 1);
@@ -795,8 +798,8 @@ describe('index-db (SQLite + FTS5 trigram)', () => {
     try {
       await setup(root);
       await insertFulltext(root, [
-        { path: 'a.md', name: 'a.md', mtime: 1, content: '设计 Design 模式 Patterns 中文版' },
-        { path: 'b.md', name: 'b.md', mtime: 2, content: 'axb 中文' },
+        { path: 'a.md', name: 'a.md', mtime: 1, size: 1, content: '设计 Design 模式 Patterns 中文版' },
+        { path: 'b.md', name: 'b.md', mtime: 2, size: 1, content: 'axb 中文' },
       ]);
       const hit = queryFulltext(root, 'design 模式');
       assert.equal(hit.length, 1);
@@ -820,6 +823,7 @@ describe('index-db (SQLite + FTS5 trigram)', () => {
           path: 'long.md',
           name: 'long.md',
           mtime: 1,
+          size: 1,
           content: `${filler}目标关键词\n\n${'尾巴'.repeat(100)}`,
         },
       ]);
@@ -860,26 +864,27 @@ describe('index-db (SQLite + FTS5 trigram)', () => {
     }
   });
 
-  it('incremental fulltext: insert / delete-by-path / prior-mtime-only (unchanged rows survive)', async () => {
+  it('incremental fulltext: insert / delete-by-path / prior-signature-only (unchanged rows survive)', async () => {
     const root = await tmpRoot();
     try {
       await setup(root);
       // Seed three rows through the production incremental path.
       await insertFulltext(root, [
-        { path: 'a.md', name: 'a.md', mtime: 10, content: 'alpha bravo' },
-        { path: 'b.md', name: 'b.md', mtime: 20, content: 'bravo charlie' },
-        { path: 'c.md', name: 'c.md', mtime: 30, content: 'charlie delta' },
+        { path: 'a.md', name: 'a.md', mtime: 10, size: 11, content: 'alpha bravo' },
+        { path: 'b.md', name: 'b.md', mtime: 20, size: 13, content: 'bravo charlie' },
+        { path: 'c.md', name: 'c.md', mtime: 30, size: 12, content: 'charlie delta' },
       ]);
 
-      // fulltextPrior returns mtime ONLY (no document bodies in memory).
+      // fulltextPrior returns the signature ONLY (no document bodies in memory).
       const prior = fulltextPrior(root);
       assert.equal(prior.size, 3);
-      assert.equal(prior.get('b.md'), 20);
-      assert.equal(typeof prior.get('a.md'), 'number');
+      assert.deepEqual(prior.get('b.md'), { mtime: 20, size: 13 });
+      assert.equal(prior.get('a.md')?.mtime, 10);
+      assert.equal('content' in (prior.get('a.md') ?? {}), false);
 
       // insertFulltext adds WITHOUT wiping existing rows.
       await insertFulltext(root, [
-        { path: 'd.md', name: 'd.md', mtime: 40, content: 'delta echo' },
+        { path: 'd.md', name: 'd.md', mtime: 40, size: 10, content: 'delta echo' },
       ]);
       assert.equal(queryFulltext(root, 'bravo').length, 2); // a.md + b.md still there
 
@@ -898,13 +903,51 @@ describe('index-db (SQLite + FTS5 trigram)', () => {
     const root = await tmpRoot();
     try {
       await setup(root);
-      const rec = { path: 'dup.md', name: 'dup.md', mtime: 1, content: 'one two' };
+      const rec = { path: 'dup.md', name: 'dup.md', mtime: 1, size: 7, content: 'one two' };
       await insertFulltext(root, [rec]);
       // The same path arriving again (a re-run that skipped its delete step)
       // must not leave two rows behind; both would match queries.
       await insertFulltext(root, [{ ...rec, mtime: 2, content: 'three four' }]);
       assert.equal(queryFulltext(root, 'three').length, 1);
       assert.equal(queryFulltext(root, 'one').length, 0);
+    } finally {
+      closeDb(root);
+      await fsp.rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('the size signature travels with its fulltext row and is absent for rows that predate it', async () => {
+    const root = await tmpRoot();
+    try {
+      await setup(root);
+      const rec = { path: 'sig.md', name: 'sig.md', mtime: 5, size: 100, content: 'one' };
+      await insertFulltext(root, [rec]);
+      assert.deepEqual(fulltextPrior(root).get('sig.md'), { mtime: 5, size: 100 });
+
+      // Rewritten in place at the very same mtime: the signature follows.
+      await insertFulltext(root, [{ ...rec, size: 120, content: 'one two' }]);
+      assert.deepEqual(fulltextPrior(root).get('sig.md'), { mtime: 5, size: 120 });
+
+      // Removed with its row — a leftover signature would vouch for the next
+      // file that happens to get this path.
+      await deleteFulltextPaths(root, ['sig.md']);
+      assert.equal(fulltextPrior(root).get('sig.md'), undefined);
+
+      // A row indexed before the signature table existed (no signature row):
+      // still listed, with no size, so the rebuild trusts it on mtime alone.
+      closeDb(root);
+      const raw = new Database(path.join(root, '.whale', 'index.db'));
+      try {
+        raw
+          .prepare(
+            "INSERT INTO fulltext_fts(path, name, mtime, content) VALUES ('old.md', 'old.md', 1, 'legacy body')"
+          )
+          .run();
+      } finally {
+        raw.close();
+      }
+      assert.deepEqual(fulltextPrior(root).get('old.md'), { mtime: 1, size: null });
+      assert.equal(queryFulltext(root, 'legacy').length, 1);
     } finally {
       closeDb(root);
       await fsp.rm(root, { recursive: true, force: true });

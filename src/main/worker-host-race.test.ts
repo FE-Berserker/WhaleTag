@@ -49,6 +49,8 @@ interface HostModule {
 interface HostRig {
   send: () => Promise<unknown>;
   pending: () => Map<string, Pending> | null;
+  child: FakeUtilityProcess;
+  forks: () => number;
 }
 
 const cleanups: Array<() => void> = [];
@@ -57,7 +59,16 @@ afterEach(() => {
   for (const cleanup of cleanups.splice(0).reverse()) cleanup();
 });
 
-function createHostRig(kind: HostKind, onPost: PostBehavior): HostRig {
+interface RigOptions {
+  /**
+   * `'spawn'` (default): `fork` reports the Node-side spawn event on the next
+   * microtask, the host's fallback "worker is up" signal. `'exit'`: nothing
+   * is reported, so the test decides when (and how) the boot ends.
+   */
+  boot?: 'spawn' | 'exit';
+}
+
+function createHostRig(kind: HostKind, onPost: PostBehavior, options: RigOptions = {}): HostRig {
   const hostSpec = kind === 'index' ? './index-worker-host' : './thumb-worker-host';
   const hostPath = require_.resolve(hostSpec);
   const electronPath = require_.resolve('electron');
@@ -67,6 +78,7 @@ function createHostRig(kind: HostKind, onPost: PostBehavior): HostRig {
   const protocol = require_('./worker-protocol') as typeof import('./worker-protocol');
   const originalNewRequest = protocol.newRequest;
   let pendingMap: Map<string, Pending> | null = null;
+  let forks = 0;
 
   (protocol as { newRequest: unknown }).newRequest = (
     pending: Map<string, Pending>
@@ -82,7 +94,8 @@ function createHostRig(kind: HostKind, onPost: PostBehavior): HostRig {
   const electronStub = {
     utilityProcess: {
       fork: () => {
-        queueMicrotask(() => child.emit('spawn'));
+        forks += 1;
+        if (options.boot !== 'exit') queueMicrotask(() => child.emit('spawn'));
         return child;
       },
     },
@@ -133,8 +146,28 @@ function createHostRig(kind: HostKind, onPost: PostBehavior): HostRig {
         ? host.request!('index:status', { rootPath: 'C:\\race' })
         : host.thumbRequest!('thumb:pdf', { srcPath: 'C:\\race.pdf' }),
     pending: () => pendingMap,
+    child,
+    forks: () => forks,
   };
 }
+
+describe('index worker host spawn wait', () => {
+  it('rejects at once with the cause when the worker exits before it is ready', async () => {
+    const rig = createHostRig('index', () => undefined, { boot: 'exit' });
+    const sending = rig.send();
+    // Neither `ready` nor the `spawn` event ever comes: the worker dies while
+    // booting. The wait must end here, not at the 10 s ready timeout.
+    rig.child.emit('exit', 3);
+    await assert.rejects(sending, /index worker exited unexpectedly \(code=3\)/);
+    assert.equal(rig.forks(), 1);
+
+    // The next request lazy-spawns a fresh worker rather than reusing the
+    // settled wait. Its outcome is not this test's subject; keep it handled.
+    const again = rig.send();
+    again.catch(() => undefined);
+    assert.equal(rig.forks(), 2);
+  });
+});
 
 for (const kind of ['index', 'thumb'] as const) {
   describe(`${kind} worker host postMessage races`, () => {

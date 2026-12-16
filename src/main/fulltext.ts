@@ -97,6 +97,8 @@ interface FulltextRecord {
   name: string;
   /** Source file mtime in ms — lets rebuilds reuse unchanged files (incremental). */
   mtime: number;
+  /** Source file size in bytes — the second half of the unchanged-file check. */
+  size: number;
   content: string;
 }
 
@@ -465,8 +467,14 @@ export async function buildFulltextIndex(
         const rel = toRel(rootPath, full);
 
         // Unchanged: leave its DB row untouched (skip content read + re-insert).
-        const prevMtime = prior.get(rel);
-        if (prevMtime !== undefined && prevMtime === stat.mtimeMs) {
+        // mtime AND size must match; a row without a stored size (indexed
+        // before the signature existed) is trusted on its mtime alone.
+        const prev = prior.get(rel);
+        if (
+          prev !== undefined &&
+          prev.mtime === stat.mtimeMs &&
+          (prev.size === null || prev.size === stat.size)
+        ) {
           seen.add(rel);
           count += 1;
           // docs/04 §10 progress (extract phase); worker throttles the events.
@@ -485,7 +493,13 @@ export async function buildFulltextIndex(
           return;
         }
         if (!extracted.text) return; // no extractable text → not indexed
-        upserts.push({ path: rel, name, mtime: stat.mtimeMs, content: extracted.text });
+        upserts.push({
+          path: rel,
+          name,
+          mtime: stat.mtimeMs,
+          size: stat.size,
+          content: extracted.text,
+        });
         seen.add(rel);
         count += 1;
         onProgress?.(count);

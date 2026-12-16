@@ -587,6 +587,12 @@ export function setFulltextRoots(paths: string[]): void {
   for (const fp of [...fulltextDirty]) {
     if (!fulltextRoots.has(fp)) fulltextDirty.delete(fp);
   }
+  // P3-22: a removed root takes its failure history with it. Left behind, a
+  // root that failed once reported 'error' again the moment it was re-added
+  // (before any build had run) and resumed at its old backoff level.
+  for (const fp of [...fulltextFailures.keys()]) {
+    if (!fulltextRoots.has(fp)) fulltextFailures.delete(fp);
+  }
   // Dropping a root cancels the rebuild its waiters were sitting out.
   for (const [rootPath, w] of watches) resolveSettled(rootPath, w);
 }
@@ -961,6 +967,7 @@ export function closeAllWatchers(): void {
   for (const timer of fulltextTimers.values()) clearTimeout(timer);
   fulltextTimers.clear();
   fulltextDirty.clear();
+  fulltextFailures.clear();
 }
 
 /** Test hooks: current watch count + whether a root is watched. */
