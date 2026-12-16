@@ -6,25 +6,29 @@ import zh from '-/locales/zh/common.json';
 import zhTW from '-/locales/zh-TW/common.json';
 import ja from '-/locales/ja/common.json';
 import ko from '-/locales/ko/common.json';
+import { SUPPORTED_LANGUAGES, type SupportedLanguage } from './supported-languages';
 
-export const SUPPORTED_LANGUAGES = ['en', 'zh', 'zh-TW', 'ja', 'ko'] as const;
-export type SupportedLanguage = (typeof SUPPORTED_LANGUAGES)[number];
+export { SUPPORTED_LANGUAGES, type SupportedLanguage };
 
 /**
  * i18next setup with the `common` namespace bundled inline (no HTTP backend
- * needed for a desktop app). To add a language: create locales/<lng>/common.json
- * and register it below + in SUPPORTED_LANGUAGES. Plural forms follow
- * i18next v4 suffixes (`_one`/`_other`/...); ja/ko/zh* only need `_other`.
- * scripts/check-locales.test.ts enforces key parity with `en`.
+ * needed for a desktop app). To add a language: create locales/<lng>/common.json,
+ * register it below + list the code in supported-languages.ts. Plural forms
+ * follow i18next v4 suffixes (`_one`/`_other`/...); ja/ko/zh* only need
+ * `_other`. scripts/check-locales.test.ts enforces key parity with `en`.
  */
+// `satisfies` fails to compile when a listed language has no bundle.
+const RESOURCES = {
+  en: { common: en },
+  zh: { common: zh },
+  'zh-TW': { common: zhTW },
+  ja: { common: ja },
+  ko: { common: ko },
+} satisfies Record<SupportedLanguage, { common: unknown }>;
+
 void i18n.use(initReactI18next).init({
-  resources: {
-    en: { common: en },
-    zh: { common: zh },
-    'zh-TW': { common: zhTW },
-    ja: { common: ja },
-    ko: { common: ko },
-  },
+  resources: RESOURCES,
+  supportedLngs: [...SUPPORTED_LANGUAGES],
   lng: 'en',
   fallbackLng: 'en',
   defaultNS: 'common',

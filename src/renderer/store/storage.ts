@@ -24,7 +24,8 @@
  *  - Failures are reported to the registered handler (one user-visible notice
  *    + pause on read failure) and logged, so nothing is silently swallowed.
  *  - The legacy localStorage migration is still here, but it now logs
- *    when it actually moves bytes (so a one-time migration is visible).
+ *    when it actually moves bytes (so a one-time migration is visible) and
+ *    drops the blob once the copy is on disk, so it stays one-time.
  */
 
 import type { Storage } from 'redux-persist';
@@ -83,7 +84,14 @@ const mainProcessStorage: Storage = {
       // JSON file does not exist yet but localStorage still has the redux-
       // persist blob, copy it over so existing users do not lose settings.
       if (typeof localStorage !== 'undefined') {
-        const legacy = localStorage.getItem(key);
+        let legacy: string | null = null;
+        try {
+          legacy = localStorage.getItem(key);
+        } catch (e) {
+          // A sealed quota or a disabled storage must not fail the read: the
+          // file is simply absent, so redux-persist sees a first run.
+          console.warn('[persist-storage-adapter] could not read localStorage for', key, e);
+        }
         if (legacy !== null) {
           console.warn(
             '[persist-storage-adapter] migrating legacy localStorage blob for',
@@ -91,6 +99,22 @@ const mainProcessStorage: Storage = {
           );
           try {
             await window.whale.persistWrite(key, legacy);
+            // The file is now the only copy. Leaving the blob behind means the
+            // "one-time" migration runs again whenever the file goes missing
+            // on its own (a fresh profile directory restored over, a partial
+            // backup) and quietly puts every setting back to the day of the
+            // migration. A failed write keeps it, so the next read retries.
+            try {
+              localStorage.removeItem(key);
+            } catch (e) {
+              // Nothing is lost either way: the file is written, the stale
+              // blob just survives until the storage becomes writable again.
+              console.error(
+                '[persist-storage-adapter] failed to drop the migrated localStorage blob for',
+                key,
+                e
+              );
+            }
           } catch (e) {
             // The legacy blob is still the user's real state; use it for this
             // session even if the migration write failed (the next persist

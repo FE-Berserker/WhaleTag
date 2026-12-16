@@ -11,7 +11,10 @@ interface FakeWhale {
 
 const globalScope = globalThis as unknown as {
   window?: { whale: FakeWhale };
-  localStorage?: { getItem: (key: string) => string | null };
+  localStorage?: {
+    getItem: (key: string) => string | null;
+    removeItem: (key: string) => void;
+  };
 };
 
 let failures: { kind: string; error: unknown }[] = [];
@@ -94,6 +97,7 @@ describe('renderer persist storage adapter', () => {
   });
 
   it('keeps the legacy localStorage blob when migrating it fails', async () => {
+    const removed: string[] = [];
     installWhale(
       noopWhale({
         persistRead: async () => null,
@@ -102,13 +106,72 @@ describe('renderer persist storage adapter', () => {
         },
       })
     );
-    globalScope.localStorage = { getItem: () => '{"legacy":1}' };
+    globalScope.localStorage = {
+      getItem: () => '{"legacy":1}',
+      removeItem: (key) => {
+        removed.push(key);
+      },
+    };
 
     // The legacy blob is still the user's real state: a failed migration must
-    // not turn into a null (which redux-persist would treat as first run).
+    // not turn into a null (which redux-persist would treat as first run), and
+    // the blob stays so the next read can retry the copy.
     assert.equal(await storage.getItem('whale-root'), '{"legacy":1}');
     assert.equal(failures.length, 1);
     assert.equal(failures[0].kind, 'write');
+    assert.deepEqual(removed, []);
+  });
+
+  it('drops the legacy localStorage blob once the migrated copy is on disk', async () => {
+    const removed: string[] = [];
+    const written: { key: string; value: string }[] = [];
+    installWhale(
+      noopWhale({
+        persistRead: async () => null,
+        persistWrite: async (key, value) => {
+          written.push({ key, value });
+        },
+      })
+    );
+    globalScope.localStorage = {
+      getItem: () => '{"legacy":1}',
+      removeItem: (key) => {
+        removed.push(key);
+      },
+    };
+
+    assert.equal(await storage.getItem('whale-root'), '{"legacy":1}');
+    assert.deepEqual(written, [{ key: 'whale-root', value: '{"legacy":1}' }]);
+    // Otherwise a settings file that later goes missing would make this
+    // "one-time" migration run again and resurrect the years-old settings.
+    assert.deepEqual(removed, ['whale-root']);
+    assert.deepEqual(failures, []);
+  });
+
+  it('a localStorage that cannot drop the blob does not fail the read or report a persist failure', async () => {
+    installWhale(noopWhale({ persistRead: async () => null }));
+    globalScope.localStorage = {
+      getItem: () => '{"legacy":1}',
+      removeItem: () => {
+        throw new Error('QuotaExceededError');
+      },
+    };
+
+    assert.equal(await storage.getItem('whale-root'), '{"legacy":1}');
+    assert.deepEqual(failures, []);
+  });
+
+  it('a localStorage that cannot be read is treated as no legacy blob (first run)', async () => {
+    installWhale(noopWhale({ persistRead: async () => null }));
+    globalScope.localStorage = {
+      getItem: () => {
+        throw new Error('SecurityError');
+      },
+      removeItem: () => {},
+    };
+
+    assert.equal(await storage.getItem('whale-root'), null);
+    assert.deepEqual(failures, []);
   });
 
   it('throws without reportFailure when window.whale is unavailable', async () => {

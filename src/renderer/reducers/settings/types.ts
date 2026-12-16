@@ -1,4 +1,4 @@
-import type { SupportedLanguage } from '-/i18n';
+import type { SupportedLanguage } from '../../supported-languages';
 import type { ViewMode } from '../../../shared/whale-meta';
 import type { TagShape } from '../../domain/tag-colors';
 import type { KeyAction } from '../../domain/keybindings';

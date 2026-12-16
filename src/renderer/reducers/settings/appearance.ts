@@ -1,4 +1,5 @@
 import type { AnyAction } from 'redux';
+import { isSupportedLanguage } from '../../supported-languages';
 import { DEFAULT_PRESET_ID } from '-/theme/presets';
 import { isThemeMode } from '-/theme/mode';
 import { TAG_COLOR_CLEARED } from '-/domain/tag-colors';
@@ -277,6 +278,32 @@ function isValidColumnWidths(value: unknown): value is Record<string, number> {
   );
 }
 
+/** True when a persisted `tagColors` value is a plain map of tag → string
+ *  (a hex color, or the `TAG_COLOR_CLEARED` marker). */
+function isValidTagColors(value: unknown): value is Record<string, string> {
+  return (
+    typeof value === 'object' &&
+    value !== null &&
+    !Array.isArray(value) &&
+    Object.values(value).every((color) => typeof color === 'string')
+  );
+}
+
+/** Keeps the usable entries of a corrupt map (hand-edited / truncated
+ *  store) instead of discarding the user's whole color assignment. A value
+ *  that is not a string would flow straight into `getTagColor` and from there
+ *  into a MUI `color`; dropping it lets the tag be auto-colored again. */
+function sanitizeTagColors(value: unknown): Record<string, string> {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    return {};
+  }
+  const out: Record<string, string> = {};
+  for (const [tag, color] of Object.entries(value)) {
+    if (tag !== '' && typeof color === 'string') out[tag] = color;
+  }
+  return out;
+}
+
 export function migrateAppearance<T extends AppearanceFields>(base: T): T {
   let next = base;
   // Theme presets: old persisted state has no themePreset field; default to
@@ -288,7 +315,16 @@ export function migrateAppearance<T extends AppearanceFields>(base: T): T {
   if (next.themePreset === undefined)
     next = { ...next, themePreset: DEFAULT_PRESET_ID };
   if (next.tagColors === undefined) next = { ...next, tagColors: {} };
+  else if (!isValidTagColors(next.tagColors)) {
+    next = { ...next, tagColors: sanitizeTagColors(next.tagColors) };
+  }
+  // A language code that is not shipped any more (or never was) must not
+  // reach i18next: with no matching bundle every string would render as the
+  // raw key, and the settings dialog would show no selected language.
   if (next.language === undefined) next = { ...next, language: 'en' };
+  else if (!isSupportedLanguage(next.language)) {
+    next = { ...next, language: appearanceInitial.language };
+  }
   if (next.fontSize === undefined) next = { ...next, fontSize: 13 };
   if (next.listRowDensity === undefined)
     next = { ...next, listRowDensity: 'normal' };
@@ -352,6 +388,9 @@ export function reduceAppearance<T extends AppearanceFields>(
         tagColors: { ...state.tagColors, ...action.payload },
       };
     case SET_LANGUAGE:
+      // Guarded like the migration: a code without a bundle renders every
+      // string as its raw key.
+      if (!isSupportedLanguage(action.payload)) return state;
       return { ...state, language: action.payload };
     case SET_FONT_SIZE:
       return { ...state, fontSize: action.payload };

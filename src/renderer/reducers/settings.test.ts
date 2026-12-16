@@ -13,10 +13,12 @@ import settingsReducer, {
   setGalleryShowTags,
   setTagColor,
   setTagColors,
+  setLanguage,
   MAX_VIEW_DEPTH,
   MIN_VIEW_DEPTH,
 } from './settings';
 import type { SettingsState } from './settings';
+import { migrateAppearance } from './settings/appearance';
 import { DEFAULT_KEYBINDINGS } from '../domain/keybindings';
 
 describe('settings.viewDepth constants', () => {
@@ -505,5 +507,67 @@ describe('settings.tagColors', () => {
     const cleared = settingsReducer(initialState, setTagColor('trip', null));
     const next = settingsReducer(cleared, setTagColors({ trip: '#3b82f6' }));
     assert.equal(next.tagColors.trip, '#3b82f6');
+  });
+});
+
+describe('settings.migrateAppearance (rehydration guards)', () => {
+  it('keeps a valid tagColors map by reference', () => {
+    const tagColors = { trip: '#22c55e', cleared: '' };
+    const migrated = migrateAppearance({
+      ...initialState,
+      tagColors,
+    } as unknown as Parameters<typeof migrateAppearance>[0]);
+    assert.equal(migrated.tagColors, tagColors, 'no copy when nothing is wrong');
+  });
+
+  it('drops only the unusable entries of a corrupt tagColors map', () => {
+    // A non-string value would flow through getTagColor straight into a MUI
+    // `color`; dropping the entry lets the tag be auto-colored again while the
+    // user's other assignments survive.
+    const migrated = migrateAppearance({
+      ...initialState,
+      tagColors: {
+        trip: '#22c55e',
+        broken: 42 as unknown as string,
+        worse: { hex: '#fff' } as unknown as string,
+        '': '#000000',
+      },
+    } as unknown as Parameters<typeof migrateAppearance>[0]);
+    assert.deepEqual(migrated.tagColors, { trip: '#22c55e' });
+  });
+
+  it('replaces a tagColors value that is not a map', () => {
+    const asArray = migrateAppearance({
+      ...initialState,
+      tagColors: ['#22c55e'] as unknown as Record<string, string>,
+    } as unknown as Parameters<typeof migrateAppearance>[0]);
+    assert.deepEqual(asArray.tagColors, {});
+    const asString = migrateAppearance({
+      ...initialState,
+      tagColors: 'red' as unknown as Record<string, string>,
+    } as unknown as Parameters<typeof migrateAppearance>[0]);
+    assert.deepEqual(asString.tagColors, {});
+  });
+
+  it('falls back to the default language for a code without a bundle', () => {
+    // Without this guard every string renders as its raw i18n key.
+    const migrated = migrateAppearance({
+      ...initialState,
+      language: 'fr' as never,
+    } as unknown as Parameters<typeof migrateAppearance>[0]);
+    assert.equal(migrated.language, initialState.language);
+    const shipped = migrateAppearance({
+      ...initialState,
+      language: 'ja',
+    } as unknown as Parameters<typeof migrateAppearance>[0]);
+    assert.equal(shipped.language, 'ja');
+  });
+
+  it('ignores a SET_LANGUAGE action carrying an unsupported code', () => {
+    const next = settingsReducer(
+      initialState,
+      setLanguage('fr' as unknown as Parameters<typeof setLanguage>[0]),
+    );
+    assert.equal(next, initialState, 'state is returned untouched');
   });
 });
