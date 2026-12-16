@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   Button,
@@ -14,15 +14,29 @@ import GppMaybeIcon from '@mui/icons-material/GppMaybe';
 import { ipcApi } from '-/services/ipc-api';
 import { notifyApp } from '-/services/app-notice';
 import { errorMessage } from '-/services/errors';
-import type { McpApprovalRequest } from '../../shared/mcp-types';
+import type {
+  McpApprovalRequest,
+  McpApprovalSettlement,
+} from '../../shared/mcp-types';
+
+/** Merge a possibly stale IPC snapshot without resurrecting settled requests. */
+function mergePendingRequests(
+  previous: McpApprovalRequest[],
+  pending: McpApprovalRequest[],
+  settled: ReadonlyMap<string, McpApprovalSettlement['reason']>
+): McpApprovalRequest[] {
+  const seen = new Set(previous.map((request) => request.reqId));
+  return [...previous, ...pending.filter((request) => !seen.has(request.reqId))]
+    .filter((request) => !settled.has(request.reqId));
+}
 
 /**
  * Write-operation approval for the local MCP server (docs/21). When an
  * external AI client calls a mutating tool (move / copy / delete / zip /
- * create), main pushes `mcp:approvalRequest` and blocks the tool call until
- * the user answers here. Fail-closed: timeout / no dialog / deny all count
- * as denial on the main side, so this component only ever sends explicit
- * answers.
+ * create), main presents a native system notification and pushes
+ * `mcp:approvalRequest` here. The tool call remains blocked until either
+ * notification actions, its optional detail window, or this dialog answers. Fail-closed: timeout / no dialog / deny all count as denial
+ * on the main side, so this component only ever sends explicit answers.
  *
  * Mounted once in MainLayout. On mount it also pulls the pending queue so a
  * window reload mid-approval can still answer (requests auto-deny after 60s).
@@ -34,26 +48,52 @@ export default function McpApprovalDialog() {
   const { t } = useTranslation();
   const [requests, setRequests] = useState<McpApprovalRequest[]>([]);
   const [answering, setAnswering] = useState<string | null>(null);
+  const inFlightAnswers = useRef(
+    new Map<string, { settledByEvent: boolean }>()
+  );
+  // Bounded history: either mount or error recovery may return a snapshot
+  // captured before a notification/detail answer settled the request.
+  const settledRequests = useRef(
+    new Map<string, McpApprovalSettlement['reason']>()
+  );
 
   useEffect(() => {
     const unsubscribe = ipcApi.onMcpApprovalRequest((req) => {
+      settledRequests.current.delete(req.reqId);
       setRequests((prev) =>
         prev.some((r) => r.reqId === req.reqId) ? prev : [...prev, req]
       );
+    });
+    const unsubscribeSettled = ipcApi.onMcpApprovalSettled((settlement) => {
+      const { reqId, reason } = settlement;
+      const inFlight = inFlightAnswers.current.get(reqId);
+      // Only an answer from another surface explains a lost IPC race. A
+      // timeout/cancellation must still tell the user their click was denied.
+      if (inFlight && reason === 'answer') inFlight.settledByEvent = true;
+      const history = settledRequests.current;
+      history.delete(reqId);
+      history.set(reqId, reason);
+      if (history.size > 64) {
+        const oldest = history.keys().next().value;
+        if (oldest) history.delete(oldest);
+      }
+      setRequests((prev) => prev.filter((r) => r.reqId !== reqId));
     });
     // Adopt any requests that were already pending before this mount.
     void ipcApi
       .mcpPendingApprovals()
       .then((pending) => {
-        setRequests((prev) => {
-          const seen = new Set(prev.map((r) => r.reqId));
-          return [...prev, ...pending.filter((r) => !seen.has(r.reqId))];
-        });
+        setRequests((prev) =>
+          mergePendingRequests(prev, pending, settledRequests.current)
+        );
       })
       .catch((error) => {
         notifyApp(t('operationFailed', { message: errorMessage(error) }));
       });
-    return unsubscribe;
+    return () => {
+      unsubscribe();
+      unsubscribeSettled();
+    };
     // `t` only formats the one-off error notice; re-subscribing on language
     // change would drop a live push.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -88,13 +128,15 @@ export default function McpApprovalDialog() {
   const answer = (allowed: boolean) => {
     if (answering) return;
     setAnswering(req.reqId);
+    const outcome = { settledByEvent: false };
+    inFlightAnswers.current.set(req.reqId, outcome);
     ipcApi
       .mcpResolveApproval(req.reqId, allowed)
       .then((result) => {
         setRequests((prev) => prev.filter((r) => r.reqId !== req.reqId));
-        if (!result.settled) {
-          // Main already dropped it (timeout / deny-all); the click answered a
-          // ghost, so say so instead of silently closing.
+        if (!result.settled && !outcome.settledByEvent) {
+          // No settlement event accompanied this stale answer, so main already
+          // dropped it (usually timeout). A desktop answer is not an expiry.
           notifyApp(t('mcpApproveExpired'));
         }
       })
@@ -104,10 +146,17 @@ export default function McpApprovalDialog() {
         notifyApp(t('mcpApproveFailed', { message: errorMessage(error) }));
         void ipcApi
           .mcpPendingApprovals()
-          .then((pending) => setRequests(pending))
+          .then((pending) => {
+            setRequests((prev) =>
+              mergePendingRequests(prev, pending, settledRequests.current)
+            );
+          })
           .catch(() => undefined);
       })
-      .finally(() => setAnswering(null));
+      .finally(() => {
+        inFlightAnswers.current.delete(req.reqId);
+        setAnswering(null);
+      });
   };
 
   return (

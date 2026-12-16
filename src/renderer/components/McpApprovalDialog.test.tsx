@@ -3,11 +3,19 @@ import globalJsdom from 'global-jsdom';
 import { after, afterEach, before, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'module';
-import { act, cleanup, fireEvent, render, waitFor } from '@testing-library/react';
 import i18next from 'i18next';
 import { I18nextProvider, initReactI18next } from 'react-i18next';
 
-import type { McpApprovalRequest } from '../../shared/mcp-types';
+import type {
+  McpApprovalRequest,
+  McpApprovalSettlement,
+} from '../../shared/mcp-types';
+
+let act: typeof import('@testing-library/react').act;
+let cleanup: typeof import('@testing-library/react').cleanup;
+let fireEvent: typeof import('@testing-library/react').fireEvent;
+let render: typeof import('@testing-library/react').render;
+let waitFor: typeof import('@testing-library/react').waitFor;
 
 const require_ = createRequire(__filename);
 const savedModules = new Map<string, NodeJS.Module | undefined>();
@@ -15,6 +23,14 @@ let cleanupDom: (() => void) | undefined;
 let Dialog: typeof import('./McpApprovalDialog').default;
 
 let pushApproval: (req: McpApprovalRequest) => void = () => undefined;
+let deliverSettlement: (settlement: McpApprovalSettlement) => void = () =>
+  undefined;
+function settleApproval(
+  reqId: string,
+  reason: McpApprovalSettlement['reason'] = 'answer'
+): void {
+  deliverSettlement({ reqId, reason });
+}
 let pendingImpl: () => Promise<McpApprovalRequest[]> = async () => [];
 let resolveImpl: (
   reqId: string,
@@ -62,6 +78,9 @@ function renderDialog() {
 
 before(async () => {
   cleanupDom = globalJsdom();
+  ({ act, cleanup, fireEvent, render, waitFor } = await import(
+    '@testing-library/react'
+  ));
   await i18next.use(initReactI18next).init({
     lng: 'en',
     fallbackLng: 'en',
@@ -86,6 +105,10 @@ before(async () => {
     ipcApi: {
       onMcpApprovalRequest: (cb: (req: McpApprovalRequest) => void) => {
         pushApproval = cb;
+        return () => undefined;
+      },
+      onMcpApprovalSettled: (cb: (settlement: McpApprovalSettlement) => void) => {
+        deliverSettlement = cb;
         return () => undefined;
       },
       mcpPendingApprovals: () => {
@@ -136,6 +159,46 @@ describe('McpApprovalDialog', () => {
 
     await waitFor(() => {
       assert.ok(document.body.textContent?.includes('Delete 1 item'));
+    });
+  });
+
+  it('removes the in-app request when the desktop window settles it', async () => {
+    renderDialog();
+    await act(async () => {
+      pushApproval(request({ reqId: 'r-desktop', summary: 'Delete from desktop' }));
+    });
+    await waitFor(() => {
+      assert.ok(document.body.textContent?.includes('Delete from desktop'));
+    });
+
+    await act(async () => {
+      settleApproval('r-desktop');
+    });
+    await waitFor(() => {
+      assert.equal(document.body.textContent?.includes('Delete from desktop'), false);
+    });
+    assert.deepEqual(resolveCalls, []);
+  });
+
+  it('does not resurrect a request settled while the mount snapshot is in flight', async () => {
+    const stale = request({ reqId: 'r-stale', summary: 'Stale desktop request' });
+    let resolveSnapshot: (value: McpApprovalRequest[]) => void = () => undefined;
+    pendingImpl = () =>
+      new Promise((resolve) => {
+        resolveSnapshot = resolve;
+      });
+    renderDialog();
+
+    await act(async () => {
+      pushApproval(stale);
+      settleApproval(stale.reqId);
+      // The main-process response was captured before the settlement and only
+      // arrives now. It must not put the already-answered request back.
+      resolveSnapshot([stale]);
+    });
+
+    await waitFor(() => {
+      assert.equal(document.body.textContent?.includes('Stale desktop request'), false);
     });
   });
 
@@ -212,6 +275,86 @@ describe('McpApprovalDialog', () => {
       );
     });
     assert.ok(!document.body.textContent?.includes('Move 2 items'));
+  });
+
+  it('does not call a desktop settlement an expiry while an answer is in flight', async () => {
+    pendingImpl = async () => [request({ reqId: 'r-race' })];
+    let release: (value: { ok: true; settled: boolean }) => void = () => undefined;
+    resolveImpl = () =>
+      new Promise((resolve) => {
+        release = resolve;
+      });
+    renderDialog();
+    await waitFor(() => assert.ok(document.body.textContent?.includes('Deny')));
+
+    fireEvent.click(
+      Array.from(document.querySelectorAll('button')).find((b) =>
+        b.textContent?.includes('Deny')
+      ) as HTMLButtonElement
+    );
+    await waitFor(() => assert.deepEqual(resolveCalls, [['r-race', false]]));
+    await act(async () => {
+      settleApproval('r-race');
+      release({ ok: true, settled: false });
+    });
+
+    await waitFor(() => assert.ok(!document.body.textContent?.includes('Move 2 items')));
+    assert.equal(notices.some((n) => n.message.includes('already expired')), false);
+  });
+
+  it('still reports expiry when a timeout wins the answer race', async () => {
+    pendingImpl = async () => [request({ reqId: 'r-timeout-race' })];
+    let release: (value: { ok: true; settled: boolean }) => void = () => undefined;
+    resolveImpl = () =>
+      new Promise((resolve) => {
+        release = resolve;
+      });
+    renderDialog();
+    await waitFor(() => assert.ok(document.body.textContent?.includes('Deny')));
+    fireEvent.click(
+      Array.from(document.querySelectorAll('button')).find((b) =>
+        b.textContent?.includes('Deny')
+      ) as HTMLButtonElement
+    );
+    await waitFor(() =>
+      assert.deepEqual(resolveCalls, [['r-timeout-race', false]])
+    );
+    await act(async () => {
+      settleApproval('r-timeout-race', 'timeout');
+      release({ ok: true, settled: false });
+    });
+    await waitFor(() =>
+      assert.ok(notices.some((n) => n.message.includes('already expired')))
+    );
+  });
+
+  it('does not resurrect a request settled during error-path refetch', async () => {
+    const stale = request({ reqId: 'r-refetch', summary: 'Stale refetch' });
+    let snapshotCalls = 0;
+    const refetches: Array<(value: McpApprovalRequest[]) => void> = [];
+    pendingImpl = () => {
+      snapshotCalls += 1;
+      if (snapshotCalls === 1) return Promise.resolve([stale]);
+      return new Promise((resolve) => refetches.push(resolve));
+    };
+    resolveImpl = async () => {
+      throw new Error('ipc exploded');
+    };
+    renderDialog();
+    await waitFor(() => assert.ok(document.body.textContent?.includes('Deny')));
+    fireEvent.click(
+      Array.from(document.querySelectorAll('button')).find((b) =>
+        b.textContent?.includes('Deny')
+      ) as HTMLButtonElement
+    );
+    await waitFor(() => assert.equal(refetches.length, 1));
+    await act(async () => {
+      settleApproval(stale.reqId);
+      refetches[0]([stale]);
+    });
+    await waitFor(() =>
+      assert.equal(document.body.textContent?.includes('Stale refetch'), false)
+    );
   });
 
   it('disables both answers while one is in flight', async () => {

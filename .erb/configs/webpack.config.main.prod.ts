@@ -29,6 +29,12 @@ export default merge(createBase({ cacheName: 'main-prod' }), {
   entry: {
     main: path.resolve(SRC_PATH, 'main', 'main.ts'),
     preload: path.resolve(SRC_PATH, 'main', 'preload.ts'),
+    'mcp-approval-preload': path.resolve(
+      SRC_PATH,
+      'main',
+      'mcp',
+      'mcp-approval-preload.ts'
+    ),
     // P0-2: utilityProcess entry that owns <root>/.whale/index.db.
     // Externalized (better-sqlite3 / pdfjs-dist / sharp) just like main.js
     // so the worker can load native bindings from asar-unpacked.

@@ -1,20 +1,23 @@
 import { randomUUID } from 'crypto';
-import type { McpApprovalRequest } from '../../shared/mcp-types';
+import type {
+  McpApprovalRequest,
+  McpApprovalSettlement,
+} from '../../shared/mcp-types';
 
 /**
  * Approval gate for MCP write tools. Mutating operations performed by an
  * external AI client (move / copy / delete / zip / create) must be approved
- * by the user in a renderer dialog before they run.
+ * by the user in a system notification or the in-app dialog before they run.
  *
- * Fail-closed by design: the request auto-DENIES when no live window can
- * show the dialog, when the user doesn't answer within APPROVAL_TIMEOUT_MS,
+ * Fail-closed by design: the request auto-DENIES when no approval surface can
+ * show the request, when the user doesn't answer within APPROVAL_TIMEOUT_MS,
  * or when the queue is full. Tag/description edits (sidecar-only) skip the
  * gate — they never touch user files.
  *
- * One dialog at a time (FIFO): the renderer shows a single modal, so a second
- * request would otherwise sit unseen while its 60 s clock ran down and then
- * auto-deny for a dialog the user never saw. Only the head of the queue is
- * broadcast and timed; the next request starts its clock when it is shown.
+ * One request at a time (FIFO): each approval surface shows a single request,
+ * so a second request would otherwise sit unseen while its 60 s clock ran down
+ * and then auto-deny for a request the user never saw. Only the head of the
+ * queue is broadcast and timed; the next request starts its clock when shown.
  */
 
 export const APPROVAL_TIMEOUT_MS = 60_000;
@@ -26,17 +29,39 @@ export const APPROVAL_TIMEOUT_MS = 60_000;
  */
 export const MAX_PENDING_APPROVALS = 8;
 
-/** Injected by mcp-server.ts at init: broadcast to every live window. */
+/** Injected by mcp-server.ts at init: broadcast to every live app window. */
 let broadcast: ((req: McpApprovalRequest) => void) | null = null;
-/** Injected by mcp-server.ts: are there live windows to ask? */
+/** Native system toast; selecting its body may open the detail window. */
+let present:
+  | ((
+      req: McpApprovalRequest,
+      onAnswer: (reqId: string, allowed?: boolean) => void
+    ) => void)
+  | null = null;
+let canPresent: () => boolean = () => false;
+let dismiss: ((reqId: string) => void) | null = null;
+/** Remove the in-app copy when a notification or detail window answers. */
+let notifySettled: ((settlement: McpApprovalSettlement) => void) | null = null;
+/** Injected by mcp-server.ts: is the in-app approval surface available? */
 let hasWindows: () => boolean = () => false;
 
 export function bindApprovalTransport(opts: {
   broadcast: (req: McpApprovalRequest) => void;
   hasWindows: () => boolean;
+  present?: (
+    req: McpApprovalRequest,
+    onAnswer: (reqId: string, allowed?: boolean) => void
+  ) => void;
+  canPresent?: () => boolean;
+  dismiss?: (reqId: string) => void;
+  notifySettled?: (settlement: McpApprovalSettlement) => void;
 }): void {
   broadcast = opts.broadcast;
   hasWindows = opts.hasWindows;
+  present = opts.present ?? null;
+  canPresent = opts.canPresent ?? (() => Boolean(opts.present));
+  dismiss = opts.dismiss ?? null;
+  notifySettled = opts.notifySettled ?? null;
 }
 
 interface PendingApproval {
@@ -50,17 +75,54 @@ interface PendingApproval {
 /** FIFO: `queue[0]` is the request currently on screen (if any). */
 const queue: PendingApproval[] = [];
 
+/** Check without allowing an unavailable OS notification API to break reads. */
+function notificationAvailable(): boolean {
+  try {
+    return present !== null && canPresent();
+  } catch {
+    return false;
+  }
+}
+
 /** Put a queued entry on screen: stamp its expiry, start its clock, push it. */
 function activate(entry: PendingApproval): void {
   entry.req.expiresAt = Date.now() + entry.timeoutMs;
-  entry.timer = setTimeout(() => settle(entry, false), entry.timeoutMs);
+  entry.timer = setTimeout(
+    () => settle(entry, false, 'timeout'),
+    entry.timeoutMs
+  );
   try {
+    if (notificationAvailable()) {
+      present?.(entry.req, (reqId, allowed) =>
+        resolveApproval(reqId, allowed === true)
+      );
+    }
+    // A test double may close the window synchronously. Do not broadcast a
+    // request which that close already denied.
+    if (queue[0] !== entry) return;
     broadcast?.(entry.req);
   } catch (error) {
-    // A destroyed window can throw on send; fail closed instead of leaving a
-    // request that no dialog will ever show.
-    console.error('[mcp] approval broadcast failed:', error);
-    settle(entry, false);
+    // A destroyed window can throw on send or creation; fail closed instead
+    // of leaving a request that no approval surface will ever show.
+    console.error('[mcp] approval presentation failed:', error);
+    settle(entry, false, 'cancelled');
+  }
+}
+
+/** Dismiss every visible copy without changing the user's explicit answer. */
+function closePresented(
+  reqId: string,
+  reason: McpApprovalSettlement['reason']
+): void {
+  try {
+    dismiss?.(reqId);
+  } catch (error) {
+    console.error('[mcp] approval window dismissal failed:', error);
+  }
+  try {
+    notifySettled?.({ reqId, reason });
+  } catch (error) {
+    console.error('[mcp] approval settlement broadcast failed:', error);
   }
 }
 
@@ -69,7 +131,11 @@ function activate(entry: PendingApproval): void {
  * Idempotent: a second answer for the same entry is a no-op because the entry
  * is no longer in the queue.
  */
-function settle(entry: PendingApproval, allowed: boolean): void {
+function settle(
+  entry: PendingApproval,
+  allowed: boolean,
+  reason: McpApprovalSettlement['reason'] = 'answer'
+): void {
   const index = queue.indexOf(entry);
   if (index === -1) return;
   if (entry.timer) {
@@ -77,6 +143,7 @@ function settle(entry: PendingApproval, allowed: boolean): void {
     entry.timer = null;
   }
   queue.splice(index, 1);
+  if (index === 0) closePresented(entry.req.reqId, reason);
   entry.resolve(allowed);
   if (index === 0) {
     const next = queue[0];
@@ -100,7 +167,7 @@ export function requestApproval(args: {
   details: string[];
   timeoutMs?: number;
 }): Promise<boolean> {
-  if (!broadcast || !hasWindows()) {
+  if (!broadcast || (!hasWindows() && !notificationAvailable())) {
     return Promise.resolve(false);
   }
   if (queue.length >= MAX_PENDING_APPROVALS) {
@@ -148,6 +215,7 @@ export function resolveApproval(reqId: string, allowed: boolean): boolean {
  */
 export function denyAllPending(): void {
   const all = queue.splice(0, queue.length);
+  if (all[0]) closePresented(all[0].req.reqId, 'cancelled');
   for (const entry of all) {
     if (entry.timer) {
       clearTimeout(entry.timer);

@@ -5,6 +5,7 @@ import {
   resolveApproval,
   pendingApprovals,
   completeLocationRequest,
+  isMcpApprovalSender,
 } from './mcp-server';
 
 /**
@@ -30,17 +31,30 @@ export function registerMcpHandlers(): void {
 
   ipcMain.handle(
     'mcp:resolveApproval',
-    (_event, reqId: string, allowed: boolean) => ({
-      ok: true as const,
-      // false when the request already timed out or was denied — the dialog
-      // then knows it is reconciling a ghost rather than answering anything.
-      settled: resolveApproval(reqId, allowed),
-    })
+    (event, reqId: unknown, allowed: unknown) => {
+      if (!isMcpApprovalSender(event.sender)) {
+        throw new Error('Refused: sender is not a WhaleTag approval surface');
+      }
+      if (typeof reqId !== 'string' || typeof allowed !== 'boolean') {
+        throw new TypeError('Invalid MCP approval answer');
+      }
+      return {
+        ok: true as const,
+        // false when the request already timed out or was denied — the dialog
+        // then knows it is reconciling a ghost rather than answering anything.
+        settled: resolveApproval(reqId, allowed),
+      };
+    }
   );
 
   // A window (re)loading mid-approval pulls the current queue on mount so
   // its dialogs survive a dev reload (pending approvals auto-deny after 60s).
-  ipcMain.handle('mcp:pendingApprovals', () => pendingApprovals());
+  ipcMain.handle('mcp:pendingApprovals', (event) => {
+    if (!isMcpApprovalSender(event.sender)) {
+      throw new Error('Refused: sender is not a WhaleTag approval surface');
+    }
+    return pendingApprovals();
+  });
 
   ipcMain.handle(
     'mcp:completeAddLocation',

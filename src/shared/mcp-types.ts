@@ -49,3 +49,31 @@ export interface McpApprovalRequest {
   /** Epoch ms when the request expires (auto-deny). */
   expiresAt: number;
 }
+
+/** Why an approval disappeared; an explicit deny is still an `answer`. */
+export interface McpApprovalSettlement {
+  reqId: string;
+  reason: 'answer' | 'timeout' | 'cancelled';
+}
+
+/** Localized chrome for the main-process-owned desktop approval window.
+ *  Kept separate from tool arguments so the window's static HTML can render
+ *  every untrusted value with textContent rather than HTML interpolation. */
+export interface McpApprovalDesktopLabels {
+  title: string;
+  heading: string;
+  intro: string;
+  /** Toast hint: select the body for full paths; no answer means deny. */
+  notificationHint: string;
+  toolLabel: string;
+  allow: string;
+  deny: string;
+  expiresIn: string;
+  expired: string;
+  failed: string;
+}
+
+export interface McpApprovalDesktopPayload {
+  request: McpApprovalRequest;
+  labels: McpApprovalDesktopLabels;
+}

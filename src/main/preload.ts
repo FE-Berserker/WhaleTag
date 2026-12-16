@@ -23,6 +23,7 @@ import type { SearchQuery } from '../shared/search-query';
 import type {
   McpAddLocationRequest,
   McpApprovalRequest,
+  McpApprovalSettlement,
 } from '../shared/mcp-types';
 import type {
   ExtensionRegistry,
@@ -265,6 +266,14 @@ const whaleApi: WhaleApi = {
       cb(payload);
     ipcRenderer.on('mcp:approvalRequest', listener);
     return () => ipcRenderer.off('mcp:approvalRequest', listener);
+  },
+  onMcpApprovalSettled: (cb: (settlement: McpApprovalSettlement) => void) => {
+    const listener = (
+      _e: unknown,
+      settlement: McpApprovalSettlement
+    ): void => cb(settlement);
+    ipcRenderer.on('mcp:approvalSettled', listener);
+    return () => ipcRenderer.off('mcp:approvalSettled', listener);
   },
   onMcpAddLocationRequest: (cb: (req: McpAddLocationRequest) => void) => {
     const listener = (_e: unknown, payload: McpAddLocationRequest): void =>

@@ -20,6 +20,7 @@
 import { describe, it, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'module';
+import type { McpApprovalSettlement } from '../shared/mcp-types';
 
 const require_ = createRequire(__filename);
 
@@ -170,6 +171,7 @@ describe('preload bridge — exposed shape', () => {
       'onDirChanged',
       'onIndexProgress',
       'onMcpApprovalRequest',
+      'onMcpApprovalSettled',
       'onMcpAddLocationRequest',
       'reportRendererError',
       'startFileDrag',
@@ -271,6 +273,22 @@ describe('preload bridge — send channels', () => {
 });
 
 describe('preload bridge — push channels', () => {
+  it('onMcpApprovalSettled forwards only the settlement and unsubscribes', () => {
+    const { api } = loadBridge();
+    const seen: unknown[] = [];
+    const off = api.onMcpApprovalSettled(
+      (settlement: McpApprovalSettlement) => seen.push(settlement)
+    );
+    const listener = lastOn('mcp:approvalSettled');
+    const settlement = { reqId: 'req-9', reason: 'timeout' } as const;
+
+    listener({ sender: 'electron-event' }, settlement);
+    assert.deepEqual(seen, [settlement]);
+    off();
+    assert.equal(offCalls[0].channel, 'mcp:approvalSettled');
+    assert.equal(offCalls[0].listener, listener);
+  });
+
   it('onMcpAddLocationRequest forwards requests and unsubscribes cleanly', () => {
     const { api } = loadBridge();
     const seen: unknown[] = [];

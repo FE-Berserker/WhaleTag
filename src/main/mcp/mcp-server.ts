@@ -1,5 +1,5 @@
 import http from 'node:http';
-import { BrowserWindow } from 'electron';
+import { BrowserWindow, type WebContents } from 'electron';
 
 import {
   loadMcpConfig,
@@ -14,6 +14,12 @@ import {
   pendingApprovals,
   resolveApproval,
 } from './mcp-approval';
+import { isMcpApprovalWindow } from './mcp-approval-window';
+import {
+  dismissMcpApprovalNotification,
+  isMcpApprovalNotificationSupported,
+  presentMcpApprovalNotification,
+} from './mcp-approval-notification';
 import { registerMcpTools, watchRawRoots } from './mcp-tools';
 import {
   bindLocationRequestTransport,
@@ -39,6 +45,19 @@ let core: McpHttpCore | null = null;
 let boundPort: number | null = null;
 let unwatchRoots: (() => void) | null = null;
 
+function liveAppWindows(): BrowserWindow[] {
+  return BrowserWindow.getAllWindows().filter(
+    (win) => !win.isDestroyed() && !isMcpApprovalWindow(win)
+  );
+}
+
+/** Only the full app window and the active dedicated approval window may ask. */
+export function isMcpApprovalSender(sender: WebContents): boolean {
+  const owner = BrowserWindow.fromWebContents(sender);
+  if (!owner || owner.isDestroyed()) return false;
+  return isMcpApprovalWindow(owner) || liveAppWindows().includes(owner);
+}
+
 async function doStartListening(): Promise<void> {
   if (httpServer) return;
   const config = loadMcpConfig();
@@ -57,7 +76,7 @@ async function doStartListening(): Promise<void> {
       'workflow, quadrant, rating, date, period and geo values. Metadata edits ' +
       '(tags, descriptions) are the preferred way to organize — they never touch ' +
       'user files. File operations and adding locations require explicit user ' +
-      'approval in the app window.',
+      'approval in a desktop notification or the app window.',
   });
   try {
     const server = await new Promise<http.Server>((resolve, reject) => {
@@ -207,27 +226,33 @@ export function applyMcpConfigChange(
 
 /** Boot hook — call once from main.ts bootstrap(). */
 export async function initMcpServer(): Promise<void> {
-  // The approval gate needs to reach the renderer (dialog) and know whether
-  // a live window exists to show it.
+  // The native toast lives outside the app window. Selecting its body opens
+  // the full-path detail window; the in-app dialog remains a synchronized copy.
   bindApprovalTransport({
+    present: presentMcpApprovalNotification,
+    canPresent: isMcpApprovalNotificationSupported,
+    dismiss: dismissMcpApprovalNotification,
     broadcast: (req) => {
-      for (const win of BrowserWindow.getAllWindows()) {
-        if (!win.isDestroyed()) win.webContents.send('mcp:approvalRequest', req);
+      for (const win of liveAppWindows()) {
+        win.webContents.send('mcp:approvalRequest', req);
       }
     },
-    hasWindows: () =>
-      BrowserWindow.getAllWindows().some((w) => !w.isDestroyed()),
+    notifySettled: (settlement) => {
+      for (const win of liveAppWindows()) {
+        win.webContents.send('mcp:approvalSettled', settlement);
+      }
+    },
+    hasWindows: () => liveAppWindows().length > 0,
   });
   bindLocationRequestTransport({
     deliver: (req) => {
-      const win = BrowserWindow.getAllWindows().find((w) => !w.isDestroyed());
+      const win = liveAppWindows()[0];
       if (!win) throw new Error('no live WhaleTag window can add the location');
       // Target one window only: broadcasting would add a duplicate location to
       // every renderer. This is normally the app's single main window.
       win.webContents.send('mcp:addLocation', req);
     },
-    hasWindows: () =>
-      BrowserWindow.getAllWindows().some((w) => !w.isDestroyed()),
+    hasWindows: () => liveAppWindows().length > 0,
   });
   unwatchRoots = watchRawRoots();
   if (loadMcpConfig().enabled) {

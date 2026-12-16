@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **MCP 审批不再藏在主窗口里**:写操作审批现在显示 Windows 右下角原生系统通知,主窗口最小化、未聚焦或关闭但应用仍运行时也能看到;通知直接提供“拒绝 / 允许”,正文不含完整路径,点击正文才打开路径详情,避免锁屏和通知中心历史泄露,也不再自动弹出置顶窗口。应用内弹窗继续保留,任一界面作答都会同步关闭其余界面。手动消除通知、投递失败与 60 秒超时默认拒绝;系统通知不可用时回退应用内审批。
+  **MCP approvals no longer hide inside the main window**: write approvals now appear as native Windows bottom-right notifications, even when WhaleTag is minimized, unfocused or its main window is closed while the app is still running. The toast provides Deny and Allow actions directly without full paths in its body; clicking it opens path details, keeping paths out of lock-screen and notification-center history and avoiding an automatic topmost window. The in-app dialog remains available, and answering on any surface dismisses the others. Manual dismissal, delivery failure and the 60-second timeout deny by default; unsupported system notifications fall back to in-app approval.
+
 ## [0.7.1] - 2026-12-15
 
 ### Changed

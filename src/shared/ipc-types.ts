@@ -11,6 +11,7 @@ import type {
 import type {
   McpAddLocationRequest,
   McpApprovalRequest,
+  McpApprovalSettlement,
   McpStatus,
 } from './mcp-types';
 import type { LanStatus } from './lan-types';
@@ -423,6 +424,10 @@ export interface WhaleApi {
   mcpPendingApprovals: () => Promise<McpApprovalRequest[]>;
   /** Subscribe to write-op approval requests. Returns unsubscribe. */
   onMcpApprovalRequest: (cb: (req: McpApprovalRequest) => void) => () => void;
+  /** Remove the in-app copy after any approval surface settles a request. */
+  onMcpApprovalSettled: (
+    cb: (settlement: McpApprovalSettlement) => void
+  ) => () => void;
   /** Subscribe to approved location additions. Returns unsubscribe. */
   onMcpAddLocationRequest: (
     cb: (req: McpAddLocationRequest) => void
