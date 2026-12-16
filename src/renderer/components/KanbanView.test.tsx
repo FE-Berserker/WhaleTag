@@ -273,7 +273,7 @@ function renderKanban(
     renameEntry: () => Promise.resolve(),
     moveEntry: () => Promise.resolve(),
     copyEntry: () => Promise.resolve(),
-    deleteEntry: () => Promise.resolve(),
+    deleteEntry: () => Promise.resolve('trash'),
     createFolder: () => Promise.resolve(),
     createFile: () => Promise.resolve(),
     createTaggedEntry: () => Promise.resolve(),

@@ -253,18 +253,23 @@ export default function DirectoryTree({ embedded = false }: { embedded?: boolean
     if (!currentLocation) return;
     if (normPath(dirPath) === normPath(currentLocation.path)) return;
     const name = basename(dirPath);
-    // The confirm copy must match what `deleteEntry` will actually do (trash
-    // by default) — claiming "unrecoverable" for a trash move is wrong.
-    if (
-      !(await confirm({
-        message: deleteToTrash
-          ? t('confirmDeleteTrash', { name })
-          : t('confirmDelete', { name }),
-        confirmLabel: t('delete'),
-        danger: true,
-      }))
-    )
+    // The confirm must match what `deleteEntry` will actually do (trash by
+    // default). A permanent delete is confirmed in main's NATIVE dialog — it
+    // registers the consent the delete consumes, and no renderer code can
+    // erase a folder unattended; a trash move uses the in-app confirm.
+    const canTrash = deleteToTrash && (await ipcApi.trashAvailable([dirPath]));
+    if (canTrash) {
+      if (
+        !(await confirm({
+          message: t('confirmDeleteTrash', { name }),
+          confirmLabel: t('delete'),
+          danger: true,
+        }))
+      )
+        return;
+    } else if (!(await ipcApi.confirmPermanentDelete([dirPath]))) {
       return;
+    }
     try {
       // Resolve the parent via IPC (canonical) — `childrenByPath` is keyed by
       // the exact canonical path, so `joinPath(dir, '..')` (a literal `..`)
@@ -279,7 +284,7 @@ export default function DirectoryTree({ embedded = false }: { embedded?: boolean
       ) {
         navigateTo(parent);
       }
-      await deleteEntry(dirPath);
+      await deleteEntry(dirPath, { permanent: !canTrash });
       reloadChildren(parent);
     } catch (e) {
       setNotice({

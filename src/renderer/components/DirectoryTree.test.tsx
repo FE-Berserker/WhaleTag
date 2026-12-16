@@ -190,6 +190,8 @@ before(() => {
         ioCalls.push(['parentDir', dirPath]);
         return Promise.resolve(parentOf(dirPath));
       },
+      // Delete confirm wording asks whether the volume has a Recycle Bin.
+      trashAvailable: async () => true,
       rename: async (from: string, to: string) => {
         ioCalls.push(['rename', from, to]);
         moveFixture(from, to);

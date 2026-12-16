@@ -13,6 +13,7 @@ import { ipcApi } from '-/services/ipc-api';
 import { joinPath, basename, parentDir } from '-/services/path-util';
 import { notifyApp } from '-/services/app-notice';
 import { normalizeSmartTags } from '../../shared/smart-tags';
+import { DELETE_CANCELLED, TRASH_UNAVAILABLE } from '../../shared/trash';
 import { RootState } from '-/reducers';
 import { useCurrentLocationContext } from './CurrentLocationContextProvider';
 import { useDirectoryContentContext } from './DirectoryContentContextProvider';
@@ -32,7 +33,18 @@ export interface IOActionOptions {
   refresh?: boolean;
   /** Batch callers suppress per-item tree refreshes and reconcile once themselves. */
   treeRefresh?: boolean;
+  /**
+   * Skip the Recycle Bin even when "delete to trash" is on — for callers that
+   * already asked (`ipcApi.trashAvailable`) and confirmed the permanent delete
+   * natively (`ipcApi.confirmPermanentDelete`, which registers the consent
+   * main's gate consumes). Without it the bin-less volume would surface as a
+   * second confirm per entry.
+   */
+  permanent?: boolean;
 }
+
+/** How a delete actually ended — decides the notice ("moved to trash" vs "deleted permanently"). */
+export type DeleteOutcome = 'trash' | 'permanent';
 
 /** Apply the two independent post-IO refresh policies; defaults preserve single-item behavior. */
 export async function refreshAfterIOAction(
@@ -58,7 +70,18 @@ export interface IOActionsContextValue {
     options?: IOActionOptions
   ) => Promise<void>;
   copyEntry: (sourcePath: string, newName: string) => Promise<void>;
-  deleteEntry: (targetPath: string, options?: IOActionOptions) => Promise<void>;
+  /**
+   * Delete an entry. Resolves with how it ended: `'trash'` when it went to the
+   * OS Recycle Bin, `'permanent'` when it was removed for good — because the
+   * setting is off, the caller passed `permanent`, or the volume has no bin
+   * and the user accepted the follow-up confirm. Callers must word their
+   * notice from the outcome, not from the setting.
+   *
+   * A permanent delete rejects with `Error(DELETE_CANCELLED + ': …')` when the
+   * user declined main's native prompt — which only happens to a caller that
+   * did not confirm through `ipcApi.confirmPermanentDelete` first.
+   */
+  deleteEntry: (targetPath: string, options?: IOActionOptions) => Promise<DeleteOutcome>;
   createFolder: (name: string, parentDir?: string) => Promise<void>;
   createFile: (name: string, content?: string, parentDir?: string) => Promise<void>;
   createTaggedEntry: (
@@ -220,17 +243,18 @@ export function IOActionsContextProvider({
   );
 
   const runAndRefresh = useCallback(
-    async (
-      op: () => Promise<void>,
+    async <T,>(
+      op: () => Promise<T>,
       options?: IOActionOptions,
       refreshTrees?: () => void
-    ) => {
+    ): Promise<T> => {
       // Read-only locations short-circuit every write — never a silent no-op.
       if (currentLocation?.isReadOnly) {
         throw new Error(t('readOnlyLocation'));
       }
-      await op(); // rejects on failure -> caller shows error, no optimistic update
+      const result = await op(); // rejects on failure -> caller shows error, no optimistic update
       await refreshAfterIOAction(refresh, refreshTrees, options);
+      return result;
     },
     [refresh, currentLocation, t]
   );
@@ -271,29 +295,61 @@ export function IOActionsContextProvider({
   const deleteEntry = useCallback(
     (targetPath: string, options?: IOActionOptions) =>
       runAndRefresh(
-        async () => {
+        async (): Promise<DeleteOutcome> => {
+          if (!deleteToTrash || options?.permanent) {
+            // Callers confirm a permanent delete natively up front
+            // (`ipcApi.confirmPermanentDelete`); main prompts again for any
+            // path that arrives here without one, so nothing is erased
+            // unattended even if a caller forgets.
+            await ipcApi.deletePath(targetPath, false);
+            return 'permanent';
+          }
+          // Trash was asked for. If it fails, main re-throws instead of
+          // silently escalating to a permanent delete, so the user is asked —
+          // never silent. Two causes:
+          //  - the volume has no Recycle Bin at all (main refuses up front
+          //    with TRASH_UNAVAILABLE — Windows network shares and removable
+          //    drives, where shell.trashItem would otherwise delete for good
+          //    and still resolve);
+          //  - shell.trashItem itself failed.
+          // Callers that already know (trashAvailable) confirm natively up
+          // front and arrive here with `permanent`; this is the fallback for
+          // a trash move that failed unexpectedly.
           try {
-            await ipcApi.deletePath(targetPath, deleteToTrash);
+            await ipcApi.deletePath(targetPath, true);
+            return 'trash';
           } catch (e) {
-            // shell.trashItem fails on UNC/network shares (Windows has no local
-            // Recycle Bin for them) and other trash-unsupported locations. The
-            // main process intentionally re-throws instead of silently escalating
-            // to a permanent delete — but the user asked for recoverable removal
-            // and it isn't available here, so offer a permanent delete with an
-            // explicit confirm (still user-consented, never silent).
-            if (!deleteToTrash) throw e;
+            const message = e instanceof Error ? e.message : String(e);
             if (
               !(await confirm({
-                message: t('confirmDeleteTrashFailed', {
-                  name: basename(targetPath),
-                }),
+                message: message.startsWith(TRASH_UNAVAILABLE)
+                  ? t('confirmDeleteTrashUnavailable', {
+                      name: basename(targetPath),
+                    })
+                  : t('confirmDeleteTrashFailed', {
+                      name: basename(targetPath),
+                    }),
                 confirmLabel: t('delete'),
                 danger: true,
               }))
             ) {
               throw e;
             }
-            await ipcApi.deletePath(targetPath, false);
+            // The permanent delete itself is gated by main's native prompt
+            // (no consent was registered for this path); declining it means
+            // the entry stays, which is the same outcome as declining above.
+            try {
+              await ipcApi.deletePath(targetPath, false);
+            } catch (deleteError) {
+              if (
+                deleteError instanceof Error &&
+                deleteError.message.startsWith(DELETE_CANCELLED)
+              ) {
+                throw e;
+              }
+              throw deleteError;
+            }
+            return 'permanent';
           }
         },
         options,

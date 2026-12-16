@@ -6,7 +6,7 @@ import { useConfirm } from '-/components/ConfirmDialogProvider';
 import type { DirEntry } from '../../shared/ipc-types';
 import { ipcApi } from '-/services/ipc-api';
 import { joinPath } from '-/services/path-util';
-import type { IOActionOptions } from './IOActionsContextProvider';
+import type { DeleteOutcome, IOActionOptions } from './IOActionsContextProvider';
 import {
   affectedTreePathsAfterBatch,
   composeBatchNotice,
@@ -56,7 +56,10 @@ export interface ListCommandsDeps extends TagSaveDeps {
     dest: string,
     options?: IOActionOptions
   ) => Promise<void>;
-  deleteEntry: (path: string, options?: IOActionOptions) => Promise<void>;
+  deleteEntry: (
+    path: string,
+    options?: IOActionOptions
+  ) => Promise<DeleteOutcome>;
   createFolder: (name: string) => Promise<void>;
   createFile: (name: string) => Promise<void>;
   createTaggedEntry: (
@@ -193,18 +196,36 @@ export function useListCommands(deps: ListCommandsDeps): ListCommands {
     };
 
     const handleDelete: ListCommands['handleDelete'] = async (entry) => {
-      const msg = d.deleteToTrash
-        ? t('confirmDeleteTrash', { name: entry.name })
-        : t('confirmDelete', { name: entry.name });
-      if (!(await confirm({ message: msg, confirmLabel: t('delete'), danger: true }))) return;
+      // Confirm from what will actually happen: with "delete to trash" on, a
+      // volume without a Recycle Bin (Windows network shares and removable
+      // drives) can only delete for good. A permanent delete is confirmed in
+      // main's NATIVE dialog (which also registers the consent the delete
+      // consumes) instead of the in-app one, so it is exactly one prompt and
+      // no renderer code can erase a file unattended.
+      const canTrash =
+        d.deleteToTrash && (await ipcApi.trashAvailable([entry.path]));
+      if (canTrash) {
+        if (
+          !(await confirm({
+            message: t('confirmDeleteTrash', { name: entry.name }),
+            confirmLabel: t('delete'),
+            danger: true,
+          }))
+        )
+          return;
+      } else if (!(await ipcApi.confirmPermanentDelete([entry.path]))) {
+        return;
+      }
       try {
-        await d.deleteEntry(entry.path);
+        const outcome = await d.deleteEntry(entry.path, { permanent: !canTrash });
         d.setSelected((prev) => {
           const next = new Set(prev);
           next.delete(entry.path);
           return next;
         });
-        if (d.deleteToTrash) {
+        // The outcome, not the setting: a trash setting does not make a
+        // bin-less volume recoverable.
+        if (outcome === 'trash') {
           d.showNotice(t('movedToTrash'), 'success', { openTrash: true });
         } else {
           d.showNotice(t('deletedPermanently'), 'warning');
@@ -372,18 +393,37 @@ export function useListCommands(deps: ListCommandsDeps): ListCommands {
     const handleBulkDelete: ListCommands['handleBulkDelete'] = async () => {
       const targets = d.selectedEntries;
       if (targets.length === 0) return;
-      if (
-        !(await confirm({
-          message: t('confirmDeleteMany', { count: targets.length }),
-          confirmLabel: t('delete'),
-          danger: true,
-        }))
-      )
+      // One up-front answer for the whole selection, so a bin-less volume
+      // (Windows network shares and removable drives) becomes a single
+      // permanent-delete confirmation instead of one follow-up per entry.
+      // A permanent delete is confirmed in main's native dialog (one prompt,
+      // one consent per path); a trash move in the in-app one.
+      const canTrash =
+        d.deleteToTrash &&
+        (await ipcApi.trashAvailable(targets.map((entry) => entry.path)));
+      if (canTrash) {
+        if (
+          !(await confirm({
+            message: t('confirmDeleteMany', { count: targets.length }),
+            confirmLabel: t('delete'),
+            danger: true,
+          }))
+        )
+          return;
+      } else if (
+        !(await ipcApi.confirmPermanentDelete(targets.map((entry) => entry.path)))
+      ) {
         return;
+      }
       const outcome = await runBatchWithRefresh(
         targets,
-        (entry) =>
-          d.deleteEntry(entry.path, { refresh: false, treeRefresh: false }),
+        async (entry) => {
+          await d.deleteEntry(entry.path, {
+            refresh: false,
+            treeRefresh: false,
+            permanent: !canTrash,
+          });
+        },
         async (succeeded) => {
           for (const path of affectedTreePathsAfterBatch(succeeded)) {
             d.refreshTree(path);
@@ -394,15 +434,15 @@ export function useListCommands(deps: ListCommandsDeps): ListCommands {
         t('refresh')
       );
       retainFailedSelection(outcome.succeeded);
-      const successText = d.deleteToTrash
+      const successText = canTrash
         ? t('trashedItems', { count: outcome.succeeded.length })
         : t('deletedItems', { count: outcome.succeeded.length });
       finishBatch(
         outcome.succeeded.length,
         successText,
         outcome.errors,
-        d.deleteToTrash ? 'success' : 'warning',
-        d.deleteToTrash ? { openTrash: true } : undefined
+        canTrash ? 'success' : 'warning',
+        canTrash ? { openTrash: true } : undefined
       );
     };
 
