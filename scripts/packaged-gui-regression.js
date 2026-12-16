@@ -9,20 +9,25 @@
  * Quick run against the current production build without repackaging:
  *   WHALETAG_GUI_USE_CURRENT_BUILD=1 node scripts/packaged-gui-regression.js
  *
+ * Full visual audit (all perspectives + all settings sections + HTML index):
+ *   WHALETAG_GUI_VISUAL_AUDIT=1 WHALETAG_GUI_USE_CURRENT_BUILD=1 node scripts/packaged-gui-regression.js
+ *
  * Optional overrides:
  *   WHALETAG_GUI_EXECUTABLE  Electron/WhaleTag executable path
  *   WHALETAG_GUI_MAIN        main.js argument (required when using electron.exe)
  *   WHALETAG_GUI_ARTIFACTS_DIR  parent for the unique output directory
+ *   WHALETAG_GUI_VISUAL_AUDIT=1  capture every perspective/settings section
  *
- * Every run writes below artifacts/packaged-gui-regression-* by default. The
- * fixture, isolated Windows profile, report and screenshots never share state
- * with another run or with the developer's real WhaleTag profile.
+ * Every run writes below artifacts/packaged-gui-regression-* (or visual-audit-*)
+ * by default. The fixture, isolated Windows profile, report and screenshots
+ * never share state with another run or with the developer's real profile.
  */
 
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const { _electron: electron, expect } = require('@playwright/test');
+const { writeVisualAuditReport } = require('./visual-audit-report.cjs');
 
 const ROOT = path.resolve(__dirname, '..');
 const MAIN = path.join(ROOT, 'release', 'app', 'dist', 'main', 'main.js');
@@ -34,6 +39,7 @@ const DEFAULT_EXECUTABLE = path.join(
   'WhaleTag.exe'
 );
 const useCurrentBuild = process.env.WHALETAG_GUI_USE_CURRENT_BUILD === '1';
+const visualAudit = process.env.WHALETAG_GUI_VISUAL_AUDIT === '1';
 const executablePath = path.resolve(
   process.env.WHALETAG_GUI_EXECUTABLE ||
     (useCurrentBuild ? require('electron') : process.argv[2] || DEFAULT_EXECUTABLE)
@@ -108,7 +114,7 @@ async function main() {
 
   fs.mkdirSync(artifactsParent, { recursive: true });
   const outputDirectory = fs.mkdtempSync(
-    path.join(artifactsParent, 'packaged-gui-regression-')
+    path.join(artifactsParent, visualAudit ? 'visual-audit-' : 'packaged-gui-regression-')
   );
   const runtimeRoot = path.join(outputDirectory, 'runtime');
   const fixtureRoot = path.join(outputDirectory, 'fixture');
@@ -146,12 +152,13 @@ async function main() {
   fs.utimesSync(fixtureFile, fixtureModified, fixtureModified);
 
   const report = {
-    name: 'packaged-gui-regression',
+    name: visualAudit ? 'visual-audit' : 'packaged-gui-regression',
     startedAt: new Date().toISOString(),
     launch: {
       executablePath,
       entryPoint,
       currentBuildOverride: useCurrentBuild,
+      visualAudit,
     },
     outputDirectory,
     steps: [],
@@ -168,22 +175,51 @@ async function main() {
     limitations: [
       'The native OS directory picker is bridged to the isolated fixture; native dialog chrome is not automated.',
       'Layout checks assert horizontal geometry, not pixel-by-pixel visual diffs.',
+      'HTTP(S) images requested while Mapique is active receive deterministic local SVG tiles; public/custom tile availability is not tested.',
+      'The minimal isolated fixture exercises real view containers and controls, but tag/task/geo/calendar views are mostly empty-state coverage, not a populated-data matrix.',
       'Windows is covered; macOS/Linux packages and non-English languages other than Simplified Chinese are not exercised.',
       'This is a cold, isolated profile; migration from an existing user profile is not exercised.',
     ],
   };
   const reportPath = path.join(outputDirectory, 'result.json');
+  const visualReportPath = visualAudit ? path.join(outputDirectory, 'index.html') : null;
   const saveReport = () => {
     fs.writeFileSync(reportPath, JSON.stringify(report, null, 2) + '\n', 'utf8');
   };
+  const saveVisualReport = () => {
+    if (visualAudit) writeVisualAuditReport(report, outputDirectory);
+  };
   saveReport();
+  saveVisualReport();
 
   let app;
   let page;
   let currentStep = 'setup';
   let screenshotSequence = 0;
 
-  async function capture(name) {
+  async function capture(name, metadata = {}) {
+    // Wait for webfonts and two paint opportunities so lazy perspectives and
+    // canvas-based visualizations are not captured halfway through their first
+    // layout. This is deliberately best-effort: a crashed renderer must not
+    // lose its FAIL screenshot just because the settling evaluate also failed.
+    let settleError = null;
+    try {
+      await withTimeout(
+        page.evaluate(async () => {
+          await document.fonts.ready;
+          await new Promise((resolve) => {
+            requestAnimationFrame(() => requestAnimationFrame(resolve));
+          });
+        }),
+        5_000,
+        'fonts/paint settle'
+      );
+      // Playwright disables CSS animations, but the ECharts/wordcloud views
+      // also have their own short JS-driven entrance transitions.
+      await delay(400);
+    } catch (error) {
+      settleError = errorText(error);
+    }
     screenshotSequence += 1;
     const safeName = name.replace(/[^a-z0-9_-]/gi, '-');
     const file = `${String(screenshotSequence).padStart(2, '0')}-${safeName}.png`;
@@ -203,9 +239,29 @@ async function main() {
       path: path.join(outputDirectory, file),
       animations: 'disabled',
     });
-    const snapshot = { name, file, ...state };
+    const diagnostics = {
+      consoleFailures: report.console.filter(
+        (message) => message.type === 'warning' || message.type === 'error'
+      ).length,
+      extensionConsoleFailures: report.extensionConsole.filter(
+        (message) => message.type === 'warning' || message.type === 'error'
+      ).length,
+      pageErrors: report.pageErrors.length,
+      requestFailed: report.requestFailed.length,
+      notFoundResponses: report.notFoundResponses.length,
+    };
+    const snapshot = {
+      name,
+      file,
+      step: currentStep,
+      ...metadata,
+      ...state,
+      ...(settleError ? { settleError } : {}),
+      diagnostics,
+    };
     report.screenshots.push(snapshot);
     saveReport();
+    saveVisualReport();
     return snapshot;
   }
 
@@ -949,6 +1005,7 @@ async function main() {
       await setContentSize(1440, 900);
       const pageErrorsBefore = report.pageErrors.length;
       const visited = [];
+      let mapTileRequests = 0;
       const record = (label, testId, control) => {
         visited.push({
           label,
@@ -962,17 +1019,25 @@ async function main() {
           `${label} emitted a page error`
         );
       };
-      const visit = async (label, testId) => {
+      const capturePerspective = async (label) => {
+        if (!visualAudit) return;
+        const slug = label.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
+        await capture(`view-${slug}`, { category: 'Perspectives', subject: label });
+      };
+      const visit = async (label, testId, options = {}) => {
         const control = await selectView(label);
         await assertViewContainer(testId, label);
+        if (options.beforeCapture) await options.beforeCapture();
         record(label, testId, control);
+        if (options.screenshot !== false) await capturePerspective(label);
         return control;
       };
 
       await visit('List view', 'view-list');
+      await visit('Grid view', 'view-grid');
       await visit('Gallery view', 'gallery-view');
-      await capture('view-cycle-gallery');
-      await visit('Task view', 'task-view');
+      if (!visualAudit) await capture('view-cycle-gallery');
+      await visit('Task view', 'task-view', { screenshot: false });
 
       // Board / Matrix / Gantt are Task sub-modes, not top-level perspectives.
       const taskSubViews = [
@@ -985,6 +1050,7 @@ async function main() {
         await toggle.click();
         await assertViewContainer(containerTestId, label);
         record(label, containerTestId, 'task-toggle');
+        await capturePerspective(label);
       }
 
       await visit('Calendar view', 'calendar-view');
@@ -993,22 +1059,112 @@ async function main() {
       await page.getByTestId('task-toggle-gantt').click();
       await assertViewContainer('gantt-view', 'Gantt');
       record('Gantt', 'gantt-view', ganttToggleControl);
+      await capturePerspective('Gantt');
+
+      // Public/custom map tiles make an otherwise isolated/offline regression
+      // flaky. While Mapique is active, replace only HTTP(S) image requests
+      // with a deterministic SVG; all other requests continue untouched. This
+      // also covers a custom tileUrl without coupling the test to provider
+      // hostnames. The real Leaflet renderer and controls remain under test.
+      const mapNetworkRoute = /^https?:\/\//;
+      const mapTileHandler = async (route) => {
+        if (route.request().resourceType() !== 'image') {
+          await route.continue();
+          return;
+        }
+        mapTileRequests += 1;
+        await route.fulfill({
+          status: 200,
+          contentType: 'image/svg+xml',
+          headers: { 'cache-control': 'no-store' },
+          body: `<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256">
+            <rect width="256" height="256" fill="#e8e5df"/>
+            <path d="M0 64H256M0 192H256M64 0V256M192 0V256" stroke="#fff" stroke-width="10"/>
+            <path d="M0 128H256M128 0V256" stroke="#cbd6ce" stroke-width="3"/>
+            <circle cx="128" cy="128" r="10" fill="#a8c7b4"/>
+          </svg>`,
+        });
+      };
+      await page.route(mapNetworkRoute, mapTileHandler);
+      try {
+        await visit('Map view', 'mapique-view', {
+          beforeCapture: async () => {
+            await poll(
+              async () => {
+                const tiles = page.locator('.leaflet-container img.leaflet-tile');
+                if ((await tiles.count()) === 0) return null;
+                const loaded = await tiles.evaluateAll((images) =>
+                  images.every(
+                    (image) =>
+                      image.complete &&
+                      image.naturalWidth > 0 &&
+                      image.classList.contains('leaflet-tile-loaded')
+                  )
+                );
+                return loaded ? true : null;
+              },
+              10_000,
+              'deterministic Mapique tile rendering'
+            );
+          },
+        });
+      } finally {
+        await page.unroute(mapNetworkRoute, mapTileHandler);
+      }
+      assert.ok(
+        mapTileRequests > 0,
+        'Mapique must request at least one intercepted HTTP(S) tile image'
+      );
 
       await visit('Tag cloud', 'tagcloud-view');
       await visit('Folder visualization', 'folderviz-view');
       await visit('Knowledge graph', 'knowledge-graph-view');
-      await capture('view-cycle-knowledge-graph');
+      if (!visualAudit) await capture('view-cycle-knowledge-graph');
       // Leave the list perspective active so later steps keep their row-based
       // locators working.
-      await visit('List view', 'view-list');
+      await visit('List view', 'view-list', { screenshot: false });
 
       assert.deepEqual(
         report.pageErrors.slice(pageErrorsBefore),
         [],
         'The perspective cycle must not emit page errors'
       );
-      return { visited, finalView: 'list', pageErrors: 0 };
+      return { visited, finalView: 'list', pageErrors: 0, mapTileRequests };
     });
+
+    if (visualAudit) {
+      await step('visual-audit-settings-sections', async () => {
+        await setContentSize(1440, 900);
+        const dialog = await openSettings();
+        const sectionIds = [
+          'general',
+          'view',
+          'mapique',
+          'keyboard',
+          'notifications',
+          'tags',
+          'mcp',
+          'lan',
+          'commands',
+          'advanced',
+          'about',
+        ];
+        const visited = [];
+        for (const sectionId of sectionIds) {
+          const tab = page.getByTestId(`settings-nav-${sectionId}`);
+          await tab.click();
+          await expect(tab).toHaveAttribute('aria-selected', 'true');
+          await expect(page.locator('#settings-section-panel')).toBeVisible();
+          const screenshot = await capture(`settings-section-${sectionId}`, {
+            category: 'Settings sections',
+            subject: sectionId,
+          });
+          visited.push({ sectionId, screenshot: screenshot.file });
+        }
+        await closeSettings(dialog);
+        return { visited };
+      });
+    }
 
     await step('tab-focus-not-trapped', async () => {
       await selectView('List view');
@@ -1376,6 +1532,7 @@ async function main() {
     }
     report.finishedAt = new Date().toISOString();
     saveReport();
+    saveVisualReport();
   }
 
   console.log(
@@ -1383,6 +1540,7 @@ async function main() {
   );
   console.log(`Artifacts: ${outputDirectory}`);
   console.log(`Report: ${reportPath}`);
+  if (visualReportPath) console.log(`Visual index: ${visualReportPath}`);
 }
 
 main().catch((error) => {

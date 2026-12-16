@@ -882,6 +882,7 @@ export default function MapiqueView({
 
   return (
     <Box
+      data-testid="mapique-view"
       onContextMenu={handleContextMenu}
       sx={{ height: '100%', width: '100%', display: 'flex', flexDirection: 'column', minHeight: 0 }}
     >

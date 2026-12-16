@@ -25,6 +25,8 @@ jobs:
         run: node scripts/packaged-gui-smoke.js
       - name: Run repeatable GUI accessibility and layout regression
         run: npm run test:gui
+      - name: Capture all perspectives and settings sections
+        run: npm run test:visual:packaged
       - name: Smoke read-only LAN desktop and mobile clients
         run: npm run test:lan
       - name: Smoke Draw.io render/edit and host Save readback
@@ -38,4 +40,15 @@ jobs:
           name: packaged-smoke-diagnostics
           path: artifacts/**
           if-no-files-found: ignore
+          retention-days: 7
+      - name: Upload visual inspection report on success
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: visual-inspection-report
+          path: |
+            artifacts/visual-audit-*/*.png
+            artifacts/visual-audit-*/index.html
+            artifacts/visual-audit-*/result.json
+          if-no-files-found: error
           retention-days: 7

@@ -42,6 +42,8 @@
     "predev": "node scripts/check-native-abi.cjs",
     "test:gui": "node scripts/packaged-gui-regression.js",
     "test:gui:current": "cross-env WHALETAG_GUI_USE_CURRENT_BUILD=1 node scripts/packaged-gui-regression.js",
+    "test:visual": "cross-env WHALETAG_GUI_VISUAL_AUDIT=1 WHALETAG_GUI_USE_CURRENT_BUILD=1 node scripts/packaged-gui-regression.js",
+    "test:visual:packaged": "cross-env WHALETAG_GUI_VISUAL_AUDIT=1 node scripts/packaged-gui-regression.js",
     "test:lan": "node scripts/packaged-lan-smoke.js",
     "clean": "rimraf release/app/dist release/build",
     "clean:cache": "rimraf node_modules/.cache/webpack",

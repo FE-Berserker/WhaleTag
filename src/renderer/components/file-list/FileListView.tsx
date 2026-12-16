@@ -189,24 +189,26 @@ export default function FileListView({
           showTags={galleryShowTags}
         />
       ) : viewMode === 'grid' ? (
-        <VirtualGrid
-          gridRef={gridRef}
-          style={{ width: '100%', height: '100%' }}
-          columnCount={gridColumns}
-          columnWidth={gridColumnWidth}
-          rowCount={Math.ceil(data.entries.length / gridColumns)}
-          rowHeight={gridRowHeight}
-          cellComponent={GridCell}
-          onResize={({ width }) => {
-            onGridResize(width);
-          }}
-          cellProps={{
-            ...data,
-            columnCount: gridColumns,
-            entrySize,
-            cellWidth: gridColumnWidth,
-          }}
-        />
+        <Box data-testid="view-grid" sx={{ flex: 1, width: '100%', minHeight: 0 }}>
+          <VirtualGrid
+            gridRef={gridRef}
+            style={{ width: '100%', height: '100%' }}
+            columnCount={gridColumns}
+            columnWidth={gridColumnWidth}
+            rowCount={Math.ceil(data.entries.length / gridColumns)}
+            rowHeight={gridRowHeight}
+            cellComponent={GridCell}
+            onResize={({ width }) => {
+              onGridResize(width);
+            }}
+            cellProps={{
+              ...data,
+              columnCount: gridColumns,
+              entrySize,
+              cellWidth: gridColumnWidth,
+            }}
+          />
+        </Box>
       ) : (
         <Box data-testid="view-list" sx={{ flex: 1, minHeight: 0 }}>
           <VirtualList
