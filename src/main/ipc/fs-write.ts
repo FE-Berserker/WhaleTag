@@ -1,8 +1,14 @@
 import { fileURLToPath } from 'url';
-import { BrowserWindow, ipcMain, shell } from 'electron';
+import { BrowserWindow, ipcMain, shell, type IpcMainInvokeEvent } from 'electron';
 import { assertWithinAllowedRoot } from '../allowed-roots';
 import { confirmLaunch, needsLaunchConfirmation } from '../executable-launch';
 import {
+  authorizePermanentDelete,
+  confirmPermanentDelete,
+  grantPermanentDeleteConsent,
+} from '../permanent-delete';
+import {
+  assertDeletable,
   copyEntry,
   createDirectory,
   createTextFile,
@@ -14,6 +20,7 @@ import {
   zipDirectory,
   zipEntries,
 } from '../services/fs-write';
+import { isTrashAvailable } from '../services/trash-support';
 
 /**
  * Write-side `fs:*` handlers: rename / move / copy / import / delete /
@@ -49,6 +56,18 @@ function openTargetPath(target: string): string {
   return target;
 }
 
+type InvokeEvent = IpcMainInvokeEvent;
+
+/** The renderer asking; `-1` when the event carries no sender (tests). */
+function senderIdOf(event: InvokeEvent): number {
+  return event.sender?.id ?? -1;
+}
+
+/** The window to parent a native prompt to, if the sender still has one. */
+function requestingWindow(event: InvokeEvent): BrowserWindow | null {
+  return event.sender ? BrowserWindow.fromWebContents(event.sender) : null;
+}
+
 export function registerFsWriteHandlers(): void {
   ipcMain.handle(
     'fs:rename',
@@ -71,11 +90,47 @@ export function registerFsWriteHandlers(): void {
       importExternal(sources, destDir)
   );
 
+  // Permanent deletion needs the user's own answer in a NATIVE dialog: the
+  // in-app confirm is renderer code, and this handler erases a whole tree on
+  // one call. The renderer normally asks first (`fs:confirmPermanentDelete`)
+  // and registers a single-use consent per path; a delete without one prompts
+  // here, so no code path can erase anything unattended (docs/13).
   ipcMain.handle(
     'fs:delete',
-    (_event, targetPath: string, useTrash = true) =>
-      deletePath(targetPath, useTrash)
+    async (event, targetPath: string, useTrash = true) => {
+      if (!useTrash) {
+        // Refusals come first: the user is never asked about a path that
+        // would be refused anyway.
+        assertDeletable(targetPath);
+        await authorizePermanentDelete(
+          senderIdOf(event),
+          targetPath,
+          requestingWindow(event)
+        );
+      }
+      return deletePath(targetPath, useTrash);
+    }
   );
+
+  ipcMain.handle('fs:confirmPermanentDelete', async (event, paths: string[]) => {
+    const approved = await confirmPermanentDelete(
+      paths,
+      requestingWindow(event)
+    );
+    if (approved) grantPermanentDeleteConsent(senderIdOf(event), paths);
+    return approved;
+  });
+
+  // Whether every given path sits on a volume with an OS Recycle Bin (Windows:
+  // network shares and removable drives have none). Pure drive-type lookup —
+  // no existence probe — so the renderer can word its delete confirm before
+  // the operation instead of discovering the refusal afterwards.
+  ipcMain.handle('fs:trashAvailable', async (_event, paths: string[]) => {
+    for (const target of paths) {
+      if (!(await isTrashAvailable(target))) return false;
+    }
+    return true;
+  });
 
   ipcMain.handle('fs:mkdir', (_event, dirPath: string) =>
     createDirectory(dirPath)
@@ -106,10 +161,7 @@ export function registerFsWriteHandlers(): void {
     // `shell:runCommand` requires — docs/13). The user decides in a native
     // dialog; cancelling is a plain no-op, not an error.
     if (await needsLaunchConfirmation(target)) {
-      const approved = await confirmLaunch(
-        target,
-        BrowserWindow.fromWebContents(event.sender)
-      );
+      const approved = await confirmLaunch(target, requestingWindow(event));
       if (!approved) return;
     }
     return openNative(target);

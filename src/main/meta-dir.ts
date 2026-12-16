@@ -31,6 +31,39 @@
 
 import { lstatSync } from 'fs';
 import path from 'path';
+import { META_DIR } from '../shared/whale-meta';
+import { CASE_INSENSITIVE_FS } from './path-fold';
+
+/**
+ * True when `.whale` is a segment of `target`: the path names the metadata
+ * folder, something inside it, or something below such a folder. Filesystem-
+ * free (`path.resolve` only normalises the string). Case follows the platform
+ * policy — `.WHALE` on Windows/macOS is the same folder, so it counts; the
+ * second parameter is the test seam.
+ *
+ * The file list never shows `.whale` (`isListedEntryName`), so no user flow
+ * can aim a file operation at it — but both transports (IPC, MCP) take
+ * renderer- or agent-supplied paths, and the mutating services refuse them on
+ * this predicate (services/fs-write.ts `assertNotMetaDirPath`): a file moved
+ * or created inside `<root>\.whale\` disappears from every view while it
+ * still occupies the disk, and deleting, renaming or moving the folder itself
+ * discards the location's tags and the only copy of its revision backups.
+ */
+export function hasMetaDirSegment(
+  target: string,
+  caseInsensitive: boolean = CASE_INSENSITIVE_FS
+): boolean {
+  let resolved: string;
+  try {
+    resolved = path.resolve(target);
+  } catch {
+    // Not a string: nothing may be touched for it, so report the risky kind.
+    return true;
+  }
+  return resolved.split(path.sep).some((segment) =>
+    caseInsensitive ? segment.toLowerCase() === META_DIR : segment === META_DIR
+  );
+}
 
 /** Thrown by {@link assertRealMetaPath}; `.link` is the offending entry. */
 export class MetaDirRedirectedError extends Error {

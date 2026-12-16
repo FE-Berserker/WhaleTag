@@ -14,16 +14,19 @@
  */
 
 import path from 'path';
-import { existsSync, promises as fsp } from 'fs';
+import { constants, existsSync, statSync, promises as fsp } from 'fs';
 import { shell } from 'electron';
 import { execFile, type ExecFileOptions } from 'child_process';
 import { nextAvailableName } from '../../shared/dedupe-name';
+import { TRASH_UNAVAILABLE } from '../../shared/trash';
 import { removeSidecar, moveSidecar, copySidecar } from '../sidecar';
 import { removeThumbnail, moveThumbnail, copyThumbnail } from '../thumbnail';
 import { invalidateRecursiveScan } from '../recursive-cache';
 import { atomicWriteBytes } from '../atomic-write';
 import { mapWithConcurrency } from '../concurrency';
 import { withLock } from '../dir-lock';
+import { hasMetaDirSegment } from '../meta-dir';
+import { isTrashAvailable } from './trash-support';
 import {
   assertNotLocationRoot,
   assertWritable,
@@ -34,8 +37,25 @@ import { foldPath, isSameOrDescendantPath } from '../path-fold';
 import { PYTHON_ZIP_SCRIPT, pythonZipPairs } from '../desktop-linux';
 import { isPickedFile } from '../picked-sources';
 
+/**
+ * `.whale` belongs to the app, and no file operation may change it — on
+ * either side of a move/copy, source or destination (see `hasMetaDirSegment`
+ * for what goes wrong otherwise). The list never shows the folder, so only a
+ * hand-written IPC or MCP call reaches these entry points with such a path;
+ * the gate is lexical and runs before anything touches the filesystem.
+ */
+function assertNotMetaDirPath(target: string): void {
+  if (hasMetaDirSegment(target)) {
+    throw new Error(
+      `Refused: ${target} is WhaleTag's metadata folder (.whale) or lies inside it, ` +
+        'which no file operation may change'
+    );
+  }
+}
+
 /** Creates a directory (idempotent: no error if it already exists). */
 export async function createDirectory(dirPath: string): Promise<void> {
+  assertNotMetaDirPath(dirPath);
   assertWithinAllowedRoot(dirPath);
   assertWritable(dirPath);
   await fsp.mkdir(dirPath, { recursive: true });
@@ -49,6 +69,7 @@ export async function createDirectory(dirPath: string): Promise<void> {
  * clobber an existing file (data-safety).
  */
 export async function createTextFile(filePath: string, content: string): Promise<void> {
+  assertNotMetaDirPath(filePath);
   assertWithinAllowedRoot(filePath);
   assertWritable(filePath);
   try {
@@ -73,6 +94,7 @@ export async function createTextFile(filePath: string, content: string): Promise
  * including through a junction in the picked folder (assertWritableResolved).
  */
 export async function writeBinaryFile(filePath: string, base64: string): Promise<void> {
+  assertNotMetaDirPath(filePath);
   if (isPickedFile(filePath)) {
     // Deliberately outside every location: no lexical fence. Resolve the path
     // instead, so the read-only mark holds wherever the write really lands.
@@ -93,18 +115,35 @@ export async function writeBinaryFile(filePath: string, base64: string): Promise
  *   something already gone. If trashing fails we RE-THROW rather than silently
  *   escalating to a permanent delete: the user asked for recoverable removal,
  *   and destroying data behind their back is worse than surfacing the error.
+ *   The same refusal (`Error(TRASH_UNAVAILABLE + ': …')`, BEFORE anything is
+ *   touched) covers volumes that have no Recycle Bin at all — Windows network
+ *   shares and removable drives, where `shell.trashItem` would not fail but
+ *   delete permanently and resolve (see trash-support.ts). The renderer turns
+ *   that rejection into an explicit "permanently delete?" confirm; MCP, which
+ *   only offers recoverable deletion, surfaces it as an error.
  * - `useTrash=false`: permanent `rm` (force:false → a missing path rejects).
  *
  * Either way the entry's sidecar is removed best-effort — sidecars are
  * app-internal metadata, not user data, so they need not be recoverable.
  */
-export async function deletePath(targetPath: string, useTrash = true): Promise<void> {
+/**
+ * Every path check `deletePath` makes, without touching anything: metadata
+ * folder, allowed roots, read-only locations, location roots. Exported so the
+ * IPC layer can refuse a permanent delete BEFORE showing its native prompt
+ * (the user should never be asked about a path that will be refused anyway).
+ */
+export function assertDeletable(targetPath: string): void {
+  assertNotMetaDirPath(targetPath);
   assertWithinAllowedRoot(targetPath);
   assertWritable(targetPath);
   // Deleting a whole location would drop every file (and its metadata) that
   // makes that location useful; the renderer treats roots as containers, so
   // only an out-of-band renderer/MCP call could ever ask for it.
   assertNotLocationRoot(targetPath);
+}
+
+export async function deletePath(targetPath: string, useTrash = true): Promise<void> {
+  assertDeletable(targetPath);
   // App-internal metadata (sidecar entry + thumbnail) is removed best-effort —
   // it need not be recoverable the way user data is. Failures are logged (a
   // stale sidecar would otherwise resurrect tags for a deleted path on the
@@ -126,6 +165,13 @@ export async function deletePath(targetPath: string, useTrash = true): Promise<v
     if (!existsSync(targetPath)) {
       await cleanupMeta(); // already gone — nothing to trash
       return;
+    }
+    // Refuse before touching anything: on a volume without a Recycle Bin
+    // shell.trashItem would delete permanently and still resolve.
+    if (!(await isTrashAvailable(targetPath))) {
+      throw new Error(
+        `${TRASH_UNAVAILABLE}: the Recycle Bin is not available on this volume (network shares and removable drives have none); recoverable deletion is not possible there`
+      );
     }
     await shell.trashItem(targetPath); // re-throws on failure — no silent hard-delete
     await cleanupMeta();
@@ -227,6 +273,143 @@ const execFileRunner: OsZipRunner = (file, args, options) =>
     });
   });
 
+/** Publish behaviour of {@link runOsZip}: what to do when the name is taken. */
+export interface OsZipPublishOptions {
+  /**
+   * Asked for a fresh destination when the previous one was taken while the
+   * OS tool was running (an auto-named archive simply moves on to ` (1)`).
+   * Without it the collision is surfaced as "A file already exists at" — the
+   * user chose that name, so it is neither suffixed nor clobbered.
+   */
+  nextZipPath?: () => string;
+}
+
+/**
+ * Whether a failed exclusive copy means "something already owns that name"
+ * rather than "the copy itself failed". `COPYFILE_EXCL` reports a taken file
+ * as EEXIST; an existing DIRECTORY surfaces as EPERM on Windows and EISDIR on
+ * POSIX, which is why those codes are only trusted when a folder is there.
+ */
+function archiveNameTaken(error: NodeJS.ErrnoException, archive: string): boolean {
+  if (error.code === 'EEXIST') return true;
+  if (!['EACCES', 'EPERM', 'EISDIR'].includes(error.code ?? '')) return false;
+  try {
+    return statSync(archive).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
+/** The copy only ever creates regular files; a folder there is never ours. */
+function isRegularFile(target: string): boolean {
+  try {
+    return statSync(target).isFile();
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Moves the finished staging archive to `archive` WITHOUT replacing anything
+ * that appeared there meanwhile. `rename` would silently overwrite it (POSIX
+ * rename semantics, MOVEFILE_REPLACE_EXISTING on Windows) — and the caller's
+ * existence check ran up to 120 s ago, before the OS tool even started. The
+ * exclusive copy fails with EEXIST instead and works on every filesystem the
+ * OS supports (a hard link, the other no-replace primitive, does not exist on
+ * exFAT/FAT32 volumes — exactly where "zip to a USB stick" lands). It costs
+ * one more write of the finished archive; the staging copy is removed once the
+ * real one is complete, and a copy that fails midway takes its truncated
+ * result with it so it cannot be mistaken for a finished archive.
+ */
+class ArchiveNameTakenError extends Error {}
+
+async function publishArchive(staging: string, archive: string): Promise<void> {
+  try {
+    await fsp.copyFile(staging, archive, constants.COPYFILE_EXCL);
+  } catch (error) {
+    const copyError = error as NodeJS.ErrnoException;
+    if (archiveNameTaken(copyError, archive)) {
+      throw new ArchiveNameTakenError(`A file already exists at: ${archive}`, {
+        cause: copyError,
+      });
+    }
+    if (isRegularFile(archive)) {
+      await fsp.rm(archive, { force: true }).catch((cleanupError: unknown) => {
+        console.warn('[fs-write] could not remove the truncated archive:', cleanupError);
+      });
+    }
+    throw copyError;
+  }
+  await fsp.rm(staging, { force: true }).catch((cleanupError: unknown) => {
+    console.warn('[fs-write] could not remove the staging archive:', cleanupError);
+  });
+}
+
+/**
+ * Packaging follows links: Compress-Archive and `zip -r` both descend into a
+ * directory junction / symlink and put the TARGET's content into the archive.
+ * A link planted inside a location (a downloaded or synced folder can carry
+ * one) could point at any folder on disk, and packaging would quietly copy
+ * that content into a file the user then hands to someone. So before the OS
+ * tool runs, every link at or below the sources is resolved and refused
+ * unless its target is itself inside a configured location (and not in the
+ * app's own data folder) and not an ancestor of the link — a link back into
+ * its own tree would make the tool walk until the path overflows.
+ *
+ * Regular files and folders are only listed, never read; a link that dangles
+ * is left to the tool (there is nothing to copy). Listing errors propagate:
+ * the tool would hit the same folder and fail anyway, and a folder this
+ * cannot look into is not one it should vouch for.
+ */
+export async function assertNoEscapingLinks(sources: readonly string[]): Promise<void> {
+  for (const source of sources) {
+    await checkTreeForLinks(path.resolve(source), []);
+  }
+}
+
+async function checkTreeForLinks(target: string, ancestors: string[]): Promise<void> {
+  const stats = await fsp.lstat(target).catch(() => null);
+  if (stats === null) return; // missing: the tool reports it, nothing to copy
+  if (stats.isSymbolicLink()) {
+    await assertLinkStaysInLocations(target, ancestors);
+    return;
+  }
+  if (!stats.isDirectory()) return;
+  const entries = await fsp.readdir(target, { withFileTypes: true });
+  ancestors.push(target);
+  try {
+    for (const entry of entries) {
+      await checkTreeForLinks(path.join(target, entry.name), ancestors);
+    }
+  } finally {
+    ancestors.pop();
+  }
+}
+
+async function assertLinkStaysInLocations(
+  linkPath: string,
+  ancestors: readonly string[]
+): Promise<void> {
+  const target = await fsp.realpath(linkPath).catch(() => null);
+  if (target === null) return; // dangling
+  if (ancestors.some((folder) => isSameOrDescendantPath(target, folder))) {
+    throw new Error(
+      `Refused: ${linkPath} links back into its own folder tree (${target}); packaging it would copy that content into the archive`
+    );
+  }
+  let inside = true;
+  try {
+    assertWithinAllowedRoot(target);
+  } catch {
+    inside = false;
+  }
+  if (!inside) {
+    throw new Error(
+      `Refused: ${linkPath} is a symbolic link or junction to ${target}, outside the configured locations; packaging it would copy that content into the archive`
+    );
+  }
+}
+
 /**
  * Runs the OS's built-in zip tool (no bundled dependency): PowerShell's
  * Compress-Archive on Windows, the `zip` CLI elsewhere. `sources` are absolute
@@ -234,15 +417,18 @@ const execFileRunner: OsZipRunner = (file, args, options) =>
  * built from their deepest common parent so entries keep relative names.
  *
  * The OS tool writes a unique staging archive beside the destination. Only a
- * complete success renames it to the user-visible path; timeout, output-limit
- * and tool failures clean the staging file instead of leaving a partial ZIP
- * that would block retry. The staging name still ends in .zip for PowerShell.
+ * complete success publishes it to the user-visible path — never over a file
+ * that appeared there while the tool ran (see `publishArchive`); timeout,
+ * output-limit and tool failures clean the staging file instead of leaving a
+ * partial ZIP that would block retry. The staging name still ends in .zip for
+ * PowerShell. Resolves with the path the archive ended up at.
  */
 export async function runOsZip(
   sources: string[],
   zipPath: string,
   runner: OsZipRunner = execFileRunner,
-  platform: NodeJS.Platform = process.platform
+  platform: NodeJS.Platform = process.platform,
+  publish: OsZipPublishOptions = {}
 ): Promise<string> {
   const archive = path.resolve(zipPath);
   const staging = `${archive}.tmp-${process.pid}-${Date.now()}-${Math.random()
@@ -251,6 +437,7 @@ export async function runOsZip(
   const options = { ...OS_ZIP_PROCESS_OPTIONS };
 
   try {
+    await assertNoEscapingLinks(sources);
     if (platform === 'win32') {
       // -LiteralPath: treat names verbatim (no wildcard globbing). Single quotes
       // are PowerShell string delimiters; escape by doubling. Multiple sources
@@ -318,8 +505,25 @@ export async function runOsZip(
     }
 
     if (!existsSync(staging)) throw new Error('Archive was not created');
-    await fsp.rename(staging, archive);
-    return zipPath;
+    let target = archive;
+    let targetName = zipPath;
+    for (let attempt = 0; ; attempt += 1) {
+      try {
+        await publishArchive(staging, target);
+        break;
+      } catch (error) {
+        if (
+          !(error instanceof ArchiveNameTakenError) ||
+          !publish.nextZipPath ||
+          attempt >= 64
+        ) {
+          throw error;
+        }
+        targetName = publish.nextZipPath();
+        target = path.resolve(targetName);
+      }
+    }
+    return targetName;
   } catch (error) {
     await fsp.rm(staging, { force: true }).catch((cleanupError: unknown) => {
       console.warn('[fs-write] could not remove the staging archive:', cleanupError);
@@ -336,24 +540,31 @@ export async function runOsZip(
  * treated like a move/copy destination (exempt), so packaging a location root —
  * whose sibling lives one level up — still works. Resolves with the archive path.
  */
-export function zipDirectory(dirPath: string): Promise<string> {
+export async function zipDirectory(dirPath: string): Promise<string> {
+  assertNotMetaDirPath(dirPath);
   assertWithinAllowedRoot(dirPath);
   // The archive lands NEXT TO the folder, so packaging a read-only location
   // root would create a file inside it (when the parent is the location) —
   // refuse that even though reading the folder itself is allowed.
   const archivePath = freeZipPath(dirPath);
   assertWritable(archivePath);
-  return runOsZip([dirPath], archivePath);
+  return runOsZip([dirPath], archivePath, undefined, undefined, {
+    nextZipPath: () => freeZipPath(dirPath),
+  });
 }
 
 /**
  * Zips an explicit set of entries (the file-list multi-selection) into a
  * user-named `zipPath`. Sources are confined to configured locations; the
  * destination is rejected if it already exists (the user chose the name, so a
- * collision is surfaced rather than silently suffixed or clobbered).
+ * collision is surfaced rather than silently suffixed or clobbered). The
+ * check below only saves a 120 s build when the name is already taken — the
+ * exclusive publish in `runOsZip` is what actually guarantees it.
  */
-export function zipEntries(paths: string[], zipPath: string): Promise<string> {
+export async function zipEntries(paths: string[], zipPath: string): Promise<string> {
   if (!paths.length) throw new Error('Nothing selected to package');
+  for (const p of paths) assertNotMetaDirPath(p);
+  assertNotMetaDirPath(zipPath);
   for (const p of paths) assertWithinAllowedRoot(p);
   // The archive name is renderer user input joined to the current directory
   // (`..\..\evil.zip` must not escape the configured locations). zipDirectory
@@ -390,10 +601,17 @@ function assertNotOwnSubtree(sourcePath: string, destPath: string): void {
  * + thumbnail along best-effort.
  */
 export async function renameEntry(oldPath: string, newPath: string): Promise<void> {
+  assertNotMetaDirPath(oldPath);
+  assertNotMetaDirPath(newPath);
   assertWithinAllowedRoot(oldPath);
   assertWithinAllowedRoot(newPath);
   assertNotOwnSubtree(oldPath, newPath);
   assertNotLocationRoot(oldPath);
+  // Renaming ONTO a root path — one whose folder is missing right now (a
+  // detached drive, a parent renamed outside the app) — would put an entry
+  // at the workspace path itself. The existence check catches the common
+  // case; this refuses the intent, as moveEntry and copyEntry already do.
+  assertNotLocationRoot(newPath);
   // Renaming a file inside a read-only location rewrites that location's
   // contents just as much as deleting would — refuse both ends.
   assertWritable(oldPath);
@@ -430,6 +648,8 @@ export async function renameEntry(oldPath: string, newPath: string): Promise<voi
  * Shared by the `fs:move` IPC and the MCP tools.
  */
 export async function moveEntry(oldPath: string, newPath: string): Promise<void> {
+  assertNotMetaDirPath(oldPath);
+  assertNotMetaDirPath(newPath);
   // Both ends must be inside a registered location. The renderer is untrusted
   // (it is the process that renders user content), so the destination gets the
   // same fence as the source — otherwise this is an arbitrary "write any file
@@ -464,6 +684,11 @@ export async function moveEntry(oldPath: string, newPath: string): Promise<void>
         recursive: true,
         force: false,
         errorOnExist: true,
+        // Keep symlinks as written: by default `cp` resolves each link and
+        // re-creates it as an absolute path into the OLD tree, so a relative
+        // link that worked inside the folder would point at the tree that
+        // the move is about to delete.
+        verbatimSymlinks: true,
       });
       await fsp.rm(oldPath, { recursive: true, force: false });
     }
@@ -487,6 +712,8 @@ export async function moveEntry(oldPath: string, newPath: string): Promise<void>
  * best-effort. Shared by the `fs:copy` IPC and the MCP tools.
  */
 export async function copyEntry(sourcePath: string, destPath: string): Promise<void> {
+  assertNotMetaDirPath(sourcePath);
+  assertNotMetaDirPath(destPath);
   // Both ends fenced — see moveEntry. A copy to an unregistered destination is
   // the same escape primitive (copy a payload into a startup folder).
   assertWithinAllowedRoot(sourcePath);
@@ -510,6 +737,8 @@ export async function copyEntry(sourcePath: string, destPath: string): Promise<v
       recursive: true,
       force: false,
       errorOnExist: true,
+      // Keep relative symlinks relative — see moveEntry.
+      verbatimSymlinks: true,
     });
   });
   try {
@@ -542,6 +771,7 @@ export async function importExternal(
   destDir: string,
   invalidate: (changedPath: string) => Promise<void> = invalidateRecursiveScan
 ): Promise<{ copied: number; errors: string[]; importedPaths: string[] }> {
+  assertNotMetaDirPath(destDir);
   assertWithinAllowedRoot(destDir);
   assertWritable(destDir); // dropping files in = writing the location
   if (
@@ -573,6 +803,8 @@ export async function importExternal(
         // between the readdir snapshot above and this copy (merge-over-wipe).
         force: false,
         errorOnExist: true,
+        // Keep relative symlinks relative — see moveEntry.
+        verbatimSymlinks: true,
       });
       try {
         await Promise.all([

@@ -1,4 +1,4 @@
-import { describe, it } from 'node:test';
+import { afterEach, beforeEach, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import os from 'os';
 import path from 'path';
@@ -6,15 +6,22 @@ import { existsSync, promises as fsp } from 'fs';
 import type { ExecFileOptions } from 'child_process';
 
 import { setAllowedRoots, setReadOnlyRoots } from '../allowed-roots';
+import { CASE_INSENSITIVE_FS } from '../path-fold';
+import { setDriveTypeQueryForTests } from '../services/trash-support';
 import {
+  assertNoEscapingLinks,
   commonParentDir,
   copyEntry,
+  createDirectory,
   createTextFile,
   deletePath,
   importExternal,
   moveEntry,
+  renameEntry,
   runOsZip,
   type OsZipRunner,
+  zipDirectory,
+  zipEntries,
 } from '../services/fs-write';
 
 describe('fs-write createTextFile', () => {
@@ -468,6 +475,156 @@ describe('fs-write bounded OS zip processes', () => {
   });
 });
 
+/**
+ * The destination check runs before the OS tool starts — up to 120 s before
+ * the archive exists. A name taken in that window must surface at publish
+ * time; `rename` would have replaced the newcomer silently.
+ */
+describe('fs-write zip publish never replaces a newcomer', () => {
+  function stagingOf(file: string, args: string[]): string {
+    if (file === 'zip') return args[2];
+    if (file === 'python3') return args[3];
+    const match = / -DestinationPath '((?:[^']|'')+)'$/.exec(args[3]);
+    assert.ok(match, 'PowerShell invocation contains a staging destination');
+    return match[1].replace(/''/g, "'");
+  }
+
+  function noStagingLeft(scratch: string): Promise<void> {
+    return fsp.readdir(scratch).then((names) => {
+      assert.deepEqual(
+        names.filter((name) => name.includes('.tmp-')),
+        [],
+        'no staging archive is left behind'
+      );
+    });
+  }
+
+  it('surfaces a name taken while the tool ran and leaves the newcomer untouched', async () => {
+    const scratch = await fsp.mkdtemp(path.join(os.tmpdir(), 'whale-os-zip-'));
+    try {
+      const source = path.join(scratch, 'source');
+      const archive = path.join(scratch, 'out.zip');
+      await fsp.mkdir(source);
+      const runner: OsZipRunner = async (file, args) => {
+        await fsp.writeFile(stagingOf(file, args), 'PK\u0003\u0004 staged');
+        // Something (the user in Explorer, another process) claims the name
+        // after the pre-check passed but before the archive is published.
+        await fsp.writeFile(archive, 'created meanwhile', 'utf8');
+      };
+
+      await assert.rejects(
+        runOsZip([source], archive, runner, 'win32'),
+        /A file already exists at/
+      );
+      assert.equal(await fsp.readFile(archive, 'utf8'), 'created meanwhile');
+      await noStagingLeft(scratch);
+    } finally {
+      await fsp.rm(scratch, { recursive: true, force: true });
+    }
+  });
+
+  it('moves on to the next free name when the caller provides one', async () => {
+    const scratch = await fsp.mkdtemp(path.join(os.tmpdir(), 'whale-os-zip-'));
+    try {
+      const source = path.join(scratch, 'source');
+      const archive = path.join(scratch, 'out.zip');
+      const spare = path.join(scratch, 'out (1).zip');
+      await fsp.mkdir(source);
+      const runner: OsZipRunner = async (file, args) => {
+        await fsp.writeFile(stagingOf(file, args), 'PK\u0003\u0004 staged');
+        await fsp.writeFile(archive, 'created meanwhile', 'utf8');
+      };
+
+      const result = await runOsZip([source], archive, runner, 'win32', {
+        nextZipPath: () => spare,
+      });
+      assert.equal(result, spare, 'resolves with the path actually published');
+      assert.equal(await fsp.readFile(spare, 'utf8'), 'PK\u0003\u0004 staged');
+      assert.equal(await fsp.readFile(archive, 'utf8'), 'created meanwhile');
+      await noStagingLeft(scratch);
+    } finally {
+      await fsp.rm(scratch, { recursive: true, force: true });
+    }
+  });
+
+  it('treats a folder occupying the destination as a taken name too', async () => {
+    const scratch = await fsp.mkdtemp(path.join(os.tmpdir(), 'whale-os-zip-'));
+    try {
+      const source = path.join(scratch, 'source');
+      const archive = path.join(scratch, 'out.zip');
+      const spare = path.join(scratch, 'out (1).zip');
+      await fsp.mkdir(source);
+      await fsp.mkdir(archive);
+      const runner: OsZipRunner = async (file, args) => {
+        await fsp.writeFile(stagingOf(file, args), 'PK\u0003\u0004 staged');
+      };
+
+      const result = await runOsZip([source], archive, runner, 'win32', {
+        nextZipPath: () => spare,
+      });
+      assert.equal(result, spare);
+      assert.equal((await fsp.stat(archive)).isDirectory(), true, 'folder is untouched');
+      await noStagingLeft(scratch);
+    } finally {
+      await fsp.rm(scratch, { recursive: true, force: true });
+    }
+  });
+
+  it('removes a truncated archive when the copy itself fails', async (t) => {
+    const scratch = await fsp.mkdtemp(path.join(os.tmpdir(), 'whale-os-zip-'));
+    try {
+      const source = path.join(scratch, 'source');
+      const archive = path.join(scratch, 'out.zip');
+      await fsp.mkdir(source);
+      const runner: OsZipRunner = async (file, args) => {
+        await fsp.writeFile(stagingOf(file, args), 'PK\u0003\u0004 staged');
+      };
+      // A copy that dies halfway (disk full, device gone) leaves a short file
+      // under the final name; it must not survive as a "finished" archive.
+      t.mock.method(fsp, 'copyFile', async (from: string, to: string) => {
+        const bytes = await fsp.readFile(from);
+        await fsp.writeFile(to, bytes.subarray(0, 2));
+        throw Object.assign(new Error('disk full'), { code: 'ENOSPC' });
+      });
+
+      await assert.rejects(
+        runOsZip([source], archive, runner, 'win32'),
+        (error: NodeJS.ErrnoException) => error.code === 'ENOSPC'
+      );
+      assert.equal(existsSync(archive), false, 'truncated result is removed');
+      await noStagingLeft(scratch);
+    } finally {
+      await fsp.rm(scratch, { recursive: true, force: true });
+    }
+  });
+
+  it('zipDirectory publishes beside the folder under a free name (real tool)', async () => {
+    const scratch = await fsp.realpath(
+      await fsp.mkdtemp(path.join(os.tmpdir(), 'whale-os-zip-'))
+    );
+    setAllowedRoots([scratch]);
+    try {
+      const folder = path.join(scratch, 'docs');
+      await fsp.mkdir(folder);
+      await fsp.writeFile(path.join(folder, 'hello.txt'), 'hello', 'utf8');
+      await fsp.writeFile(path.join(scratch, 'docs.zip'), 'not an archive', 'utf8');
+
+      const result = await zipDirectory(folder);
+      assert.equal(result, path.join(scratch, 'docs (1).zip'));
+      const bytes = await fsp.readFile(result);
+      assert.equal(bytes.subarray(0, 2).toString(), 'PK');
+      assert.equal(
+        await fsp.readFile(path.join(scratch, 'docs.zip'), 'utf8'),
+        'not an archive',
+        'an existing sibling archive is never clobbered'
+      );
+    } finally {
+      setAllowedRoots([]);
+      await fsp.rm(scratch, { recursive: true, force: true });
+    }
+  });
+});
+
 describe('read-only locations reject writes', () => {
   it('refuses create, move-in, copy-in and delete inside a read-only root', async () => {
     const locked = await fsp.realpath(
@@ -507,6 +664,367 @@ describe('read-only locations reject writes', () => {
       setAllowedRoots([]);
       await fsp.rm(locked, { recursive: true, force: true });
       await fsp.rm(writable, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('fs-write renameEntry refuses the location root itself as destination', () => {
+  it('does not move an entry onto a root whose folder is currently missing', async () => {
+    const rootA = await fsp.realpath(
+      await fsp.mkdtemp(path.join(os.tmpdir(), 'whale-rename-a-'))
+    );
+    const rootB = await fsp.realpath(
+      await fsp.mkdtemp(path.join(os.tmpdir(), 'whale-rename-b-'))
+    );
+    setAllowedRoots([rootA, rootB]);
+    try {
+      const file = path.join(rootA, 'entry.txt');
+      await fsp.writeFile(file, 'payload', 'utf8');
+      // The location is still configured but its folder is gone (detached
+      // drive, parent renamed outside the app): the existence check at the
+      // destination sees nothing to refuse.
+      await fsp.rm(rootB, { recursive: true, force: true });
+
+      await assert.rejects(renameEntry(file, rootB), /configured location root/);
+      assert.equal(existsSync(file), true, 'the entry stays where it was');
+      assert.equal(existsSync(rootB), false, 'nothing is created at the workspace path');
+    } finally {
+      setAllowedRoots([]);
+      await fsp.rm(rootA, { recursive: true, force: true });
+    }
+  });
+
+  it('names the root refusal rather than the existing-destination message', async () => {
+    const root = await fsp.realpath(
+      await fsp.mkdtemp(path.join(os.tmpdir(), 'whale-rename-root-'))
+    );
+    setAllowedRoots([root]);
+    try {
+      const file = path.join(root, 'entry.txt');
+      await fsp.writeFile(file, 'payload', 'utf8');
+      await assert.rejects(renameEntry(file, root), /configured location root/);
+      assert.equal(existsSync(file), true);
+    } finally {
+      setAllowedRoots([]);
+      await fsp.rm(root, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('fs-write copies keep relative symlinks relative', () => {
+  it('re-creates a link inside a copied folder as written, not as a path into the old tree', async () => {
+    const root = await fsp.realpath(
+      await fsp.mkdtemp(path.join(os.tmpdir(), 'whale-copy-link-'))
+    );
+    setAllowedRoots([root]);
+    try {
+      const source = path.join(root, 'src');
+      await fsp.mkdir(source);
+      await fsp.writeFile(path.join(source, 'target.txt'), 'payload', 'utf8');
+      await fsp.symlink('target.txt', path.join(source, 'link.txt'), 'file');
+      const dest = path.join(root, 'dest');
+
+      await copyEntry(source, dest);
+      assert.equal(
+        await fsp.readlink(path.join(dest, 'link.txt')),
+        'target.txt',
+        'the link text is copied verbatim'
+      );
+      assert.equal(
+        await fsp.readFile(path.join(dest, 'link.txt'), 'utf8'),
+        'payload',
+        'and resolves inside the copy'
+      );
+    } finally {
+      setAllowedRoots([]);
+      await fsp.rm(root, { recursive: true, force: true });
+    }
+  });
+});
+
+/**
+ * Packaging follows links, so a junction / symlink inside a location could
+ * pull anything on disk into the archive. Links are judged by where they
+ * actually go: inside the locations (and not back into their own tree) they
+ * are packaged like any folder; anywhere else the whole zip is refused
+ * before the OS tool starts.
+ */
+describe('fs-write zip refuses links that leave the configured locations', () => {
+  const dirLinkType = process.platform === 'win32' ? 'junction' : 'dir';
+  let root: string;
+  let outside: string;
+
+  beforeEach(async () => {
+    root = await fsp.realpath(await fsp.mkdtemp(path.join(os.tmpdir(), 'whale-zip-link-')));
+    outside = await fsp.realpath(
+      await fsp.mkdtemp(path.join(os.tmpdir(), 'whale-zip-outside-'))
+    );
+    setAllowedRoots([root]);
+  });
+
+  afterEach(async () => {
+    setAllowedRoots([]);
+    // Remove the links first so the recursive removal never walks out of root.
+    await fsp.rm(root, { recursive: true, force: true });
+    await fsp.rm(outside, { recursive: true, force: true });
+  });
+
+  it('refuses a junction whose target lies outside every location, and builds no archive', async () => {
+    const secret = path.join(outside, 'secret.txt');
+    await fsp.writeFile(secret, 'do not ship');
+    const folder = path.join(root, 'shared');
+    await fsp.mkdir(folder);
+    await fsp.writeFile(path.join(folder, 'readme.txt'), 'fine');
+    await fsp.symlink(outside, path.join(folder, 'elsewhere'), dirLinkType);
+
+    await assert.rejects(
+      zipEntries([folder], path.join(root, 'out.zip')),
+      /symbolic link or junction to .*outside the configured locations/
+    );
+    assert.equal(existsSync(path.join(root, 'out.zip')), false);
+  });
+
+  it('refuses a file symlink that points outside', async () => {
+    const secret = path.join(outside, 'secret.txt');
+    await fsp.writeFile(secret, 'do not ship');
+    await fsp.symlink(secret, path.join(root, 'alias.txt'), 'file');
+
+    await assert.rejects(
+      assertNoEscapingLinks([path.join(root, 'alias.txt')]),
+      /symbolic link or junction/
+    );
+  });
+
+  it('refuses a link back into its own folder tree instead of letting the tool loop', async () => {
+    const folder = path.join(root, 'loop');
+    await fsp.mkdir(folder);
+    await fsp.symlink(folder, path.join(folder, 'again'), dirLinkType);
+
+    await assert.rejects(
+      assertNoEscapingLinks([folder]),
+      /links back into its own folder tree/
+    );
+  });
+
+  it('follows a link whose target is inside the configured locations', async () => {
+    const target = path.join(root, 'target');
+    await fsp.mkdir(target);
+    await fsp.writeFile(path.join(target, 'inner.txt'), 'inner');
+    const folder = path.join(root, 'shared');
+    await fsp.mkdir(folder);
+    await fsp.symlink(target, path.join(folder, 'sibling'), dirLinkType);
+    await fsp.symlink('missing.txt', path.join(folder, 'dangling'), 'file');
+
+    await assertNoEscapingLinks([folder]);
+  });
+
+  it('judges the source itself when it is a link', async () => {
+    await fsp.writeFile(path.join(outside, 'secret.txt'), 'do not ship');
+    const link = path.join(root, 'elsewhere');
+    await fsp.symlink(outside, link, dirLinkType);
+
+    await assert.rejects(
+      assertNoEscapingLinks([link]),
+      /symbolic link or junction/
+    );
+  });
+});
+
+/**
+ * `.whale` is never listed, so no user flow aims a file operation at it — but
+ * the IPC handlers and the MCP tools both take paths from the renderer or an
+ * agent. A file parked inside `<root>\.whale\` vanishes from every view while
+ * it still occupies the disk; deleting or renaming the folder itself discards
+ * the location's tags and its revision backups. Every mutating entry point
+ * refuses such a path before anything touches the filesystem.
+ */
+describe('the .whale metadata folder is off-limits to every file operation', () => {
+  const META_REFUSED = /metadata folder \(\.whale\)/;
+
+  it('refuses to delete, rename or move the folder itself', async () => {
+    const scratch = await fsp.mkdtemp(path.join(os.tmpdir(), 'whale-meta-fence-'));
+    const root = await fsp.realpath(scratch);
+    const meta = path.join(root, '.whale');
+    setAllowedRoots([root]);
+    try {
+      await fsp.mkdir(path.join(meta, 'revisions'), { recursive: true });
+      await fsp.writeFile(path.join(meta, 'wsd.json'), '{"version":1,"files":{}}');
+      await fsp.writeFile(path.join(root, 'note.txt'), 'keep', 'utf8');
+
+      await assert.rejects(deletePath(meta), META_REFUSED);
+      await assert.rejects(deletePath(meta, false), META_REFUSED);
+      await assert.rejects(renameEntry(meta, path.join(root, 'meta-backup')), META_REFUSED);
+      await assert.rejects(moveEntry(meta, path.join(root, 'meta-backup')), META_REFUSED);
+      // Not even as the destination of a rename/move (that would park a
+      // user entry where nothing lists it).
+      await assert.rejects(renameEntry(path.join(root, 'note.txt'), path.join(meta, 'note.txt')), META_REFUSED);
+      await assert.rejects(moveEntry(path.join(root, 'note.txt'), path.join(meta, 'note.txt')), META_REFUSED);
+
+      assert.equal(existsSync(path.join(meta, 'wsd.json')), true);
+      assert.equal(existsSync(path.join(meta, 'revisions')), true);
+      assert.equal(await fsp.readFile(path.join(root, 'note.txt'), 'utf8'), 'keep');
+      assert.deepEqual(await fsp.readdir(meta), ['revisions', 'wsd.json']);
+    } finally {
+      setAllowedRoots([]);
+      await fsp.rm(scratch, { recursive: true, force: true });
+    }
+  });
+
+  it('refuses to delete or change anything inside it', async () => {
+    const scratch = await fsp.mkdtemp(path.join(os.tmpdir(), 'whale-meta-fence-'));
+    const root = await fsp.realpath(scratch);
+    const sidecar = path.join(root, '.whale', 'wsd.json');
+    setAllowedRoots([root]);
+    try {
+      await fsp.mkdir(path.join(root, '.whale'));
+      await fsp.writeFile(sidecar, 'tags', 'utf8');
+
+      await assert.rejects(deletePath(sidecar), META_REFUSED);
+      await assert.rejects(deletePath(sidecar, false), META_REFUSED);
+      await assert.rejects(renameEntry(sidecar, path.join(root, 'wsd-backup.json')), META_REFUSED);
+      await assert.rejects(deletePath(path.join(root, '.whale', 'thumbs', 'old.jpg'), false), META_REFUSED);
+      assert.equal(await fsp.readFile(sidecar, 'utf8'), 'tags');
+    } finally {
+      setAllowedRoots([]);
+      await fsp.rm(scratch, { recursive: true, force: true });
+    }
+  });
+
+  it(
+    'refuses a trash delete on a volume without a Recycle Bin, deleting nothing',
+    { skip: process.platform !== 'win32' },
+    async () => {
+      // shell.trashItem on a removable / network volume deletes for real and
+      // still reports success — the renderer would promise "moved to trash"
+      // about a file that is already gone. Main must refuse before that.
+      const scratch = await fsp.mkdtemp(path.join(os.tmpdir(), 'whale-trash-'));
+      const root = await fsp.realpath(scratch);
+      const file = path.join(root, 'on-stick.txt');
+      setAllowedRoots([root]);
+      setDriveTypeQueryForTests(async () => 2); // removable
+      try {
+        await fsp.writeFile(file, 'keep', 'utf8');
+        await assert.rejects(deletePath(file), /^Error: TRASH_UNAVAILABLE/);
+        assert.equal(await fsp.readFile(file, 'utf8'), 'keep', 'nothing deleted');
+
+        // An explicit permanent delete needs no Recycle Bin.
+        await deletePath(file, false);
+        assert.equal(existsSync(file), false);
+      } finally {
+        setDriveTypeQueryForTests(null);
+        setAllowedRoots([]);
+        await fsp.rm(scratch, { recursive: true, force: true });
+      }
+    }
+  );
+
+  it('refuses to create, copy or move entries into it — and creates nothing on the way', async () => {
+    const scratch = await fsp.mkdtemp(path.join(os.tmpdir(), 'whale-meta-fence-'));
+    const root = await fsp.realpath(scratch);
+    const meta = path.join(root, '.whale');
+    setAllowedRoots([root]);
+    try {
+      const source = path.join(root, 'source.txt');
+      const outside = path.join(root, 'dropped.txt');
+      await Promise.all([
+        fsp.writeFile(source, 'SOURCE', 'utf8'),
+        fsp.writeFile(outside, 'DROPPED', 'utf8'),
+      ]);
+
+      await assert.rejects(createDirectory(meta), META_REFUSED);
+      await assert.rejects(createDirectory(path.join(meta, 'thumbs')), META_REFUSED);
+      await assert.rejects(createTextFile(path.join(meta, 'index.db'), 'x'), META_REFUSED);
+      await assert.rejects(copyEntry(source, path.join(meta, 'source.txt')), META_REFUSED);
+      await assert.rejects(moveEntry(source, path.join(meta, 'source.txt')), META_REFUSED);
+      await assert.rejects(
+        importExternal([outside], meta),
+        META_REFUSED
+      );
+      await assert.rejects(zipEntries([source], path.join(meta, 'out.zip')), META_REFUSED);
+
+      assert.equal(existsSync(meta), false, 'a refused create leaves no .whale behind');
+      assert.equal(await fsp.readFile(source, 'utf8'), 'SOURCE', 'a refused move keeps its source');
+      assert.equal(existsSync(outside), true);
+      assert.deepEqual(
+        (await fsp.readdir(root)).sort(),
+        ['dropped.txt', 'source.txt']
+      );
+    } finally {
+      setAllowedRoots([]);
+      await fsp.rm(scratch, { recursive: true, force: true });
+    }
+  });
+
+  it('refuses the folder as a copy source or as a zip source', async () => {
+    const scratch = await fsp.mkdtemp(path.join(os.tmpdir(), 'whale-meta-fence-'));
+    const root = await fsp.realpath(scratch);
+    const meta = path.join(root, '.whale');
+    setAllowedRoots([root]);
+    try {
+      await fsp.mkdir(meta);
+      await fsp.writeFile(path.join(meta, 'wsd.json'), '{}');
+      await fsp.writeFile(path.join(root, 'a.txt'), 'a');
+
+      await assert.rejects(copyEntry(meta, path.join(root, 'meta-copy')), META_REFUSED);
+      await assert.rejects(zipDirectory(meta), META_REFUSED);
+      await assert.rejects(
+        zipEntries(
+          [path.join(root, 'a.txt'), path.join(meta, 'wsd.json')],
+          path.join(root, 'out.zip')
+        ),
+        META_REFUSED
+      );
+      assert.equal(existsSync(path.join(root, 'meta-copy')), false);
+      assert.equal(existsSync(path.join(root, 'out.zip')), false);
+      assert.equal(existsSync(path.join(root, 'a.zip')), false);
+      // A zip may still be built from the ordinary entries beside it.
+      assert.equal(
+        await zipEntries([path.join(root, 'a.txt')], path.join(root, 'ok.zip')),
+        path.join(root, 'ok.zip')
+      );
+    } finally {
+      setAllowedRoots([]);
+      await fsp.rm(scratch, { recursive: true, force: true });
+    }
+  });
+
+  it(`treats the folder's other-case spelling as the same folder on this platform`, async () => {
+    const scratch = await fsp.mkdtemp(path.join(os.tmpdir(), 'whale-meta-fence-'));
+    const root = await fsp.realpath(scratch);
+    setAllowedRoots([root]);
+    try {
+      const otherCase = path.join(root, '.WHALE', 'index.db');
+      if (CASE_INSENSITIVE_FS) {
+        await assert.rejects(createTextFile(otherCase, 'x'), META_REFUSED);
+      } else {
+        // ext4 keeps `.WHALE` and `.whale` apart: the former is an ordinary
+        // (hidden) user folder and not WhaleTag's metadata.
+        await createDirectory(path.dirname(otherCase));
+        await createTextFile(otherCase, 'x');
+        assert.equal(existsSync(otherCase), true);
+      }
+    } finally {
+      setAllowedRoots([]);
+      await fsp.rm(scratch, { recursive: true, force: true });
+    }
+  });
+
+  it('does not trip on names that merely contain the word', async () => {
+    const scratch = await fsp.mkdtemp(path.join(os.tmpdir(), 'whale-meta-fence-'));
+    const root = await fsp.realpath(scratch);
+    setAllowedRoots([root]);
+    try {
+      await Promise.all([
+        createDirectory(path.join(root, '.whale-notes')),
+        createDirectory(path.join(root, 'notes.whale')),
+        createTextFile(path.join(root, '.whale.txt'), 'x'),
+      ]);
+      await renameEntry(path.join(root, '.whale.txt'), path.join(root, '.whale-old.txt'));
+      assert.equal(existsSync(path.join(root, '.whale-old.txt')), true);
+      assert.equal(existsSync(path.join(root, '.whale')), false);
+    } finally {
+      setAllowedRoots([]);
+      await fsp.rm(scratch, { recursive: true, force: true });
     }
   });
 });

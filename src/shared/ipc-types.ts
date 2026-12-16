@@ -212,7 +212,27 @@ export interface WhaleApi {
     files: File[],
     destDir: string
   ) => Promise<{ copied: number; errors: string[]; importedPaths: string[] }>;
+  /**
+   * `useTrash=false` erases for good, so main asks the user in a NATIVE dialog
+   * unless the path was confirmed first (`confirmPermanentDelete`); a decline
+   * rejects with `Error(DELETE_CANCELLED + ': …')`.
+   */
   deletePath: (targetPath: string, useTrash?: boolean) => Promise<void>;
+  /**
+   * Native "Delete permanently?" prompt for the given paths, the one the main
+   * process insists on before `deletePath(…, false)`. Answering Yes registers a
+   * single-use consent per path (5 min), so the deletes that follow do not
+   * prompt again; the renderer should use this instead of its own confirm
+   * whenever it already knows the delete will be permanent.
+   */
+  confirmPermanentDelete: (paths: string[]) => Promise<boolean>;
+  /**
+   * Whether every given path sits on a volume with an OS Recycle Bin (Windows:
+   * network shares and removable drives have none, where `deletePath(…, true)`
+   * rejects with `Error(TRASH_UNAVAILABLE + ': …')`). Pure drive-type lookup,
+   * no existence probe; cached per drive, so cheap to call per delete.
+   */
+  trashAvailable: (paths: string[]) => Promise<boolean>;
   createDirectory: (dirPath: string) => Promise<void>;
   createTextFile: (filePath: string, content: string) => Promise<void>;
   openNative: (targetPath: string) => Promise<void>;

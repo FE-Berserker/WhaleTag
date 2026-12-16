@@ -114,6 +114,33 @@ export function assertLexicallyWithinAllowedRoot(target: string): void {
 }
 
 /**
+ * True for a path that makes the OS open a network session or a device
+ * namespace as soon as anything stats or resolves it: UNC shares
+ * (`\\server\share`), the WebDAV redirector spellings (`\\host@port\share`,
+ * `\\host@SSL\share`) and the Win32 device namespaces (`\\.\`, `\\?\`). Both
+ * separators count — `path.resolve` normalises `//server/share` to
+ * `\\server\share` — and so does everything below such a share. Filesystem-
+ * free: it only normalises the string. Never true off Windows, where no
+ * spelling of a path opens a network session.
+ *
+ * `assertWithinAllowedRoot` already keeps such a path away from `realpathSync`
+ * through the lexical root check above. The gate is for the tools that
+ * resolve a path from OUTSIDE the locations before the user has approved
+ * anything (`whale_add_location`): there the SMB session — authenticated
+ * with the logged-on user's credentials — would be opened by the resolve
+ * itself, not by anything the user asked for.
+ */
+export function isNetworkOrDevicePath(target: string): boolean {
+  if (process.platform !== 'win32') return false;
+  try {
+    return path.resolve(target).startsWith('\\\\');
+  } catch {
+    // Not a string: nothing may be touched for it either.
+    return true;
+  }
+}
+
+/**
  * Throws if `target` is not inside one of the configured location roots.
  * Refuses every write when no roots are configured (no "empty means allow"
  * bypass). Symlinks are resolved before the check to prevent escapes.

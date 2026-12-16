@@ -2,8 +2,7 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'path';
 import os from 'os';
-import fs from 'fs';
-import { promises as fsp } from 'fs';
+import fs, { promises as fsp } from 'fs';
 import { execFile } from 'child_process';
 import { promisify } from 'util';
 import {
@@ -14,6 +13,7 @@ import {
   assertWritableResolved,
   getRawAllowedRoots,
   isConfiguredRoot,
+  isNetworkOrDevicePath,
   isProtectedDir,
   isReadOnlyPath,
   setAllowedRoots,
@@ -59,6 +59,51 @@ async function trySymlink(
     throw e;
   }
 }
+
+describe('isNetworkOrDevicePath', () => {
+  it('flags UNC, WebDAV-redirector and device-namespace spellings on Windows', (t) => {
+    if (process.platform !== 'win32') {
+      t.skip('UNC and device paths are a Windows-only concern');
+      return;
+    }
+    for (const flagged of [
+      '\\\\server\\share',
+      '\\\\server\\share\\sub\\dir',
+      '\\\\server@8080\\share', // WebDAV redirector, arbitrary host:port
+      '\\\\server@SSL\\share',
+      '\\\\?\\C:\\data', // Win32 device namespace
+      '\\\\.\\PIPE\\name',
+      '//server/share', // forward-slash spelling
+      '//?/C:/data',
+      '//./pipe/name',
+      '\\\\server\\share\\..\\..\\other', // `..` is collapsed first
+    ]) {
+      assert.equal(isNetworkOrDevicePath(flagged), true, flagged);
+    }
+    for (const plain of [
+      'C:\\data',
+      'C:\\data\\sub',
+      '\\rooted-on-current-drive',
+      '/forward/slashes',
+      'relative\\path',
+      '',
+    ]) {
+      assert.equal(isNetworkOrDevicePath(plain), false, plain);
+    }
+    // A malformed payload is treated like the risky kind: nothing may be
+    // touched for it.
+    assert.equal(isNetworkOrDevicePath(undefined as unknown as string), true);
+  });
+
+  it('is never true off Windows', (t) => {
+    if (process.platform === 'win32') {
+      t.skip('only POSIX spellings are exercised here');
+      return;
+    }
+    assert.equal(isNetworkOrDevicePath('//server/share'), false);
+    assert.equal(isNetworkOrDevicePath('/data'), false);
+  });
+});
 
 describe('protected app data folder', () => {
   it('refuses its paths even when a location contains it, by plain spelling or through a link', async () => {

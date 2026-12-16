@@ -45,6 +45,7 @@ import {
   initKnownRoots,
   isKnownRoot,
 } from './known-roots';
+import { setDriveTypeQueryForTests } from './services/trash-support';
 
 // tsconfig.json has `module: CommonJS`, so `import.meta.url` is not
 // available. `__filename` is the CommonJS equivalent — the test file
@@ -75,6 +76,8 @@ const IPC_MODULE_SPECS = [
   './ipc/persist',
   // Imported by `ipc/fs-write`; reads the `electron` stub at module load.
   './executable-launch',
+  // Imported by ./ipc/fs-write; prompts through the `electron` stub's dialog.
+  './permanent-delete',
   // Imported by ./ipc/fs-write; touches electron.shell, so it must be
   // re-evaluated against the stub of every rig.
   './services/fs-write',
@@ -224,6 +227,10 @@ async function buildRig(): Promise<TestRig> {
     shell: {
       showItemInFolder: (...args: unknown[]) => {
         showItemInFolderCalls.push({ args });
+      },
+      // A real trash move removes the entry from its original place.
+      trashItem: async (target: string) => {
+        await fsp.rm(target, { recursive: true, force: true });
       },
       // `openNative` resolves '' on success (Electron returns an error string
       // only on failure).
@@ -908,6 +915,136 @@ describe('fs:write handlers — confinement + failure-contract', () => {
       /Refused/
     );
   });
+
+  it('fs:delete (permanent) asks in a native dialog and erases nothing on Cancel', async () => {
+    // The in-app confirm is renderer code; this prompt is the one a
+    // compromised renderer cannot skip. Cancel is the scripted default.
+    // Loaded through the rig's module cache so it is the same instance the
+    // handlers close over (a static import would bind the real `electron`).
+    (await import('./permanent-delete')).resetPermanentDeleteConsentForTests();
+    const handler = rig.ipcHandlers.get('fs:delete')!;
+    const file = path.join(root, 'forever.txt');
+    await fsp.writeFile(file, 'x');
+    await assert.rejects(
+      async () => handler({}, file, false),
+      /^Error: DELETE_CANCELLED/
+    );
+    assert.equal(rig.messageBoxes.length, 1);
+    const options = rig.messageBoxes[0].options;
+    assert.deepEqual(options.buttons, ['Delete permanently', 'Cancel']);
+    assert.equal(options.defaultId, 1, 'Enter must land on Cancel');
+    assert.equal(options.cancelId, 1, 'Escape must land on Cancel');
+    assert.match(String(options.message), /forever\.txt/);
+    assert.equal(await exists(file), true, 'nothing is erased unattended');
+  });
+
+  it('fs:delete (permanent) refuses BEFORE prompting for a path it would refuse anyway', async () => {
+    const handler = rig.ipcHandlers.get('fs:delete')!;
+    const meta = path.join(root, '.whale', 'tags.json');
+    await fsp.mkdir(path.join(root, '.whale'));
+    await fsp.writeFile(meta, '{}');
+    await assert.rejects(async () => handler({}, meta, false), /Refused/);
+    await assert.rejects(
+      async () => handler({}, path.join(os.tmpdir(), 'whale-outside-del2.txt'), false),
+      /Refused/
+    );
+    assert.equal(rig.messageBoxes.length, 0, 'no prompt for a refused path');
+  });
+
+  it('fs:confirmPermanentDelete grants a single-use, per-sender consent', async () => {
+    (await import('./permanent-delete')).resetPermanentDeleteConsentForTests();
+    const confirmHandler = rig.ipcHandlers.get('fs:confirmPermanentDelete')!;
+    const deleteHandler = rig.ipcHandlers.get('fs:delete')!;
+    const a = path.join(root, 'a.txt');
+    const b = path.join(root, 'b.txt');
+    await fsp.writeFile(a, 'a');
+    await fsp.writeFile(b, 'b');
+    const sender = { id: 42 };
+
+    // Declined: no consent, and the message box lists every target.
+    assert.equal(await confirmHandler({ sender }, [a, b]), false);
+    assert.equal(rig.messageBoxes.length, 1);
+    const options = rig.messageBoxes[0].options;
+    assert.equal(options.type, 'warning');
+    assert.match(String(options.message), /Delete these 2 items permanently\?/);
+    assert.match(String(options.detail), /a\.txt\nb\.txt/);
+    await assert.rejects(
+      async () => deleteHandler({ sender }, a, false),
+      /^Error: DELETE_CANCELLED/
+    );
+    assert.equal(rig.messageBoxes.length, 2, 'without consent the delete prompts itself');
+
+    // Approved once for both (the scripted answer is indexed by prompt
+    // number): each path deletes with no further prompt.
+    rig.messageBoxResponses[2] = 0;
+    assert.equal(await confirmHandler({ sender }, [a, b]), true);
+    assert.equal(rig.messageBoxes.length, 3);
+    await deleteHandler({ sender }, a, false);
+    await deleteHandler({ sender }, b, false);
+    assert.equal(rig.messageBoxes.length, 3, 'consent covers the confirmed paths');
+    assert.equal(await exists(a), false);
+    assert.equal(await exists(b), false);
+
+    // Single-use: the same path again prompts again (and Cancel keeps it).
+    await fsp.writeFile(a, 'again');
+    await assert.rejects(
+      async () => deleteHandler({ sender }, a, false),
+      /^Error: DELETE_CANCELLED/
+    );
+    assert.equal(rig.messageBoxes.length, 4);
+    assert.equal(await exists(a), true);
+
+    // Bound to the renderer that answered: another sender has no consent.
+    rig.messageBoxResponses[4] = 0;
+    assert.equal(await confirmHandler({ sender }, [a]), true);
+    await assert.rejects(
+      async () => deleteHandler({ sender: { id: 43 } }, a, false),
+      /^Error: DELETE_CANCELLED/
+    );
+    assert.equal(await exists(a), true, "one window's consent is worthless in another");
+    await deleteHandler({ sender }, a, false);
+    assert.equal(await exists(a), false);
+  });
+
+  it('fs:delete to the trash never needs the native prompt', async () => {
+    const handler = rig.ipcHandlers.get('fs:delete')!;
+    const file = path.join(root, 'to-trash.txt');
+    await fsp.writeFile(file, 'x');
+    await handler({}, file, true);
+    assert.equal(rig.messageBoxes.length, 0);
+    assert.equal(await exists(file), false);
+  });
+
+  it(
+    'fs:trashAvailable answers from the volume, for every path at once',
+    { skip: process.platform !== 'win32' },
+    async () => {
+      const handler = rig.ipcHandlers.get('fs:trashAvailable')!;
+      // Removable (2) on the system drive, fixed (3) elsewhere.
+      const systemDrive = path
+        .parse(os.tmpdir())
+        .root.replace(/[\\/]+$/, '')
+        .toUpperCase();
+      setDriveTypeQueryForTests(async (drive) => (drive === systemDrive ? 2 : 3));
+      try {
+        const here = path.join(root, 'on-stick.txt');
+        assert.equal(await handler({}, [here]), false, 'removable drive: no bin');
+        assert.equal(
+          await handler({}, ['Z:\\other\\file.txt']),
+          true,
+          'another drive is fixed'
+        );
+        assert.equal(
+          await handler({}, ['Z:\\other\\file.txt', here]),
+          false,
+          'one bin-less path is enough'
+        );
+        assert.equal(await handler({}, []), true, 'nothing asked, nothing refused');
+      } finally {
+        setDriveTypeQueryForTests(null);
+      }
+    }
+  );
 
   it('fs:importExternal copies a dragged-in file from outside the locations, never overwriting', async () => {
     // The source is legitimately outside: it is what the user dragged in.

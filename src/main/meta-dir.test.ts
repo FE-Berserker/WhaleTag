@@ -6,8 +6,10 @@ import { promises as fsp } from 'fs';
 import {
   MetaDirRedirectedError,
   assertRealMetaPath,
+  hasMetaDirSegment,
   metaPathIsReal,
 } from './meta-dir';
+import { META_DIR } from '../shared/whale-meta';
 
 /**
  * A junction needs no privilege on Windows; a directory symlink is the
@@ -36,6 +38,43 @@ async function withLinkedMetaDir(
     await fsp.rm(outside, { recursive: true, force: true });
   }
 }
+
+describe('hasMetaDirSegment', () => {
+  it('matches the folder itself, anything inside it and anything below it', () => {
+    const root = path.resolve(path.sep, 'data', 'location');
+    for (const flagged of [
+      path.join(root, META_DIR),
+      path.join(root, META_DIR, 'wsd.json'),
+      path.join(root, META_DIR, 'thumbs', 'a.jpg'),
+      path.join(root, META_DIR, '..', META_DIR, 'index.db'), // `..` is collapsed first
+      path.join(root, 'sub', META_DIR, 'x'),
+      // Either separator, the way a renderer may spell it.
+      `${root}${path.sep}sub/.whale/x`.split('/').join(path.sep),
+    ]) {
+      assert.equal(hasMetaDirSegment(flagged, false), true, flagged);
+    }
+    for (const plain of [
+      root,
+      path.join(root, `${META_DIR}-notes`, 'x.json'),
+      path.join(root, 'notes.whale'),
+      path.join(root, '.whale.txt'),
+      path.join(root, 'sub', '.whale2'),
+    ]) {
+      assert.equal(hasMetaDirSegment(plain, false), false, plain);
+    }
+  });
+
+  it('follows the platform case policy through its test seam', () => {
+    const upper = path.resolve(path.sep, 'data', META_DIR.toUpperCase());
+    assert.equal(hasMetaDirSegment(upper, true), true, 'Windows/macOS: same folder');
+    assert.equal(hasMetaDirSegment(upper, false), false, 'Linux: an ordinary hidden folder');
+    assert.equal(hasMetaDirSegment(path.resolve(path.sep, 'data', META_DIR), false), true);
+  });
+
+  it('reports a malformed payload as the risky kind', () => {
+    assert.equal(hasMetaDirSegment(undefined as unknown as string), true);
+  });
+});
 
 describe('meta-dir guard', () => {
   it('passes a real metadata folder and a path that does not exist yet', async () => {

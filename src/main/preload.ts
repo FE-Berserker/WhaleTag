@@ -96,6 +96,10 @@ const whaleApi: WhaleApi = {
   },
   deletePath: (targetPath: string, useTrash?: boolean) =>
     ipcRenderer.invoke('fs:delete', targetPath, useTrash),
+  confirmPermanentDelete: (paths: string[]) =>
+    ipcRenderer.invoke('fs:confirmPermanentDelete', paths),
+  trashAvailable: (paths: string[]) =>
+    ipcRenderer.invoke('fs:trashAvailable', paths),
   createDirectory: (dirPath: string) =>
     ipcRenderer.invoke('fs:mkdir', dirPath),
   createTextFile: (filePath: string, content: string) =>
