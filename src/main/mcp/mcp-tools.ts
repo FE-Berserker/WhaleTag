@@ -14,11 +14,13 @@ import {
   type IndexSettleState,
 } from '../dir-watcher';
 import {
+  assertLexicallyWithinAllowedRoot,
   assertNotLocationRoot,
   assertWithinAllowedRoot,
   assertWritable,
   getRawAllowedRoots,
   isConfiguredRoot,
+  isNetworkOrDevicePath,
   isReadOnlyPath,
   onAllowedRootsChanged,
 } from '../allowed-roots';
@@ -616,6 +618,24 @@ export function registerMcpTools(server: McpServer): void {
           ensureWritable();
           if (!path.isAbsolute(requestedPath)) {
             throw new Error('path must be absolute');
+          }
+          // An agent-chosen UNC / WebDAV / device path must not reach
+          // `realpath` before the user has approved it: on Windows the
+          // resolve itself opens the SMB session and authenticates as the
+          // logged-on user (NetNTLMv2 hash disclosure; the distinct error
+          // text and latency are an intranet oracle). It may only be
+          // resolved when it already names something inside a location the
+          // user added themselves — then the share is theirs, not the
+          // agent's (see isNetworkOrDevicePath).
+          if (isNetworkOrDevicePath(requestedPath)) {
+            try {
+              assertLexicallyWithinAllowedRoot(requestedPath);
+            } catch {
+              throw new Error(
+                'Refused: a network (UNC) or device path is not resolved by ' +
+                  'whale_add_location. Add the share as a location from the app first.'
+              );
+            }
           }
           const rootPath = await realpath(requestedPath);
           const info = await stat(rootPath);

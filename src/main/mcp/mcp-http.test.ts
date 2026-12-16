@@ -11,6 +11,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { setAllowedRoots, setReadOnlyRoots } from '../allowed-roots';
 import { createMcpHttpCore, type McpHttpCore } from './mcp-http';
+import { setDriveTypeQueryForTests } from '../services/trash-support';
 import type { McpAddLocationRequest } from '../../shared/mcp-types';
 
 /**
@@ -137,6 +138,9 @@ before(async () => {
   // watchRawRoots must seed this existing snapshot, not only future changes.
   setAllowedRoots([STARTUP_ROOT]);
   setReadOnlyRoots([]);
+  // Every drive is "fixed": whale_delete_files asks whether the Recycle Bin
+  // exists, and the real check would spawn PowerShell from inside a test.
+  setDriveTypeQueryForTests(async () => 3);
   const { registerMcpTools, watchRawRoots } = await import('./mcp-tools');
   unwatchRawRoots = watchRawRoots();
   core = createMcpHttpCore({
@@ -155,6 +159,7 @@ before(async () => {
 
 after(async () => {
   unwatchRawRoots?.();
+  setDriveTypeQueryForTests(null);
   await core.close();
   await new Promise<void>((resolve) => server.close(() => resolve()));
 });
@@ -829,6 +834,30 @@ describe('mcp tool surface (file operations and approval allow path)', () => {
     await client.close();
   });
 
+  it('refuses a UNC path before resolving it — no SMB session, no approval dialog', async (t) => {
+    if (process.platform !== 'win32') {
+      t.skip('UNC paths are a Windows-only concern');
+      return;
+    }
+    // `realpath` on this path would make Windows open an SMB session to the
+    // named host and authenticate as the logged-on user (NetNTLMv2
+    // disclosure) long before an approval dialog could say no. The refusal
+    // text is the pre-check's own; a resolve attempt would answer ENOENT.
+    const approvalsBefore = locationApprovalCount;
+    const deliveredBefore = deliveredLocations.length;
+    const { client } = await connectClient();
+    const res = await client.callTool({
+      name: 'whale_add_location',
+      arguments: { path: '\\\\whale-mcp-refused.invalid\\share\\sub' },
+    });
+    assert.equal(res.isError, true);
+    assert.match(textOf(res), /network \(UNC\) or device path/);
+    assert.doesNotMatch(textOf(res), /ENOENT|realpath/);
+    assert.equal(locationApprovalCount, approvalsBefore);
+    assert.equal(deliveredLocations.length, deliveredBefore);
+    await client.close();
+  });
+
   it('adds a real directory, syncs whale_roots and makes retries idempotent', async () => {
     addedRoot = await fs.promises.realpath(
       await fs.promises.mkdtemp(path.join(os.tmpdir(), 'whale-mcp-location-'))
@@ -1377,6 +1406,32 @@ describe('mcp tool surface (file operations and approval allow path)', () => {
     assert.deepEqual(shownApprovals.at(-1)?.details, [target]);
     await client.close();
   });
+
+  it(
+    'refuses a trash delete on a volume without a Recycle Bin (nothing deleted)',
+    { skip: process.platform !== 'win32' },
+    async () => {
+      // shell.trashItem would delete for real on such a volume while
+      // reporting success; the tool description promises trash only.
+      const dir = await fs.promises.mkdtemp(path.join(ROOT, 'delete-stick-'));
+      const target = path.join(dir, 'on-stick.txt');
+      await fs.promises.writeFile(target, 'stay', 'utf8');
+      setDriveTypeQueryForTests(async () => 2); // removable
+      const { client } = await connectClient();
+      try {
+        const res = await client.callTool({
+          name: 'whale_delete_files',
+          arguments: { paths: [target] },
+        });
+        assert.equal(res.isError, true);
+        assert.match(textOf(res), /TRASH_UNAVAILABLE/);
+        assert.equal(await fs.promises.readFile(target, 'utf8'), 'stay');
+      } finally {
+        setDriveTypeQueryForTests(async () => 3);
+        await client.close();
+      }
+    }
+  );
 
   it('keeps the file when the user denies a deletion', async () => {
     const dir = await fs.promises.mkdtemp(path.join(ROOT, 'delete-denied-'));
