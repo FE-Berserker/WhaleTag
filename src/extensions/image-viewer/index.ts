@@ -296,24 +296,20 @@ function navigateSibling(direction: SiblingDirection) {
   if (state.siblings.length === 0) return;
   const target = siblingTarget(state.siblings, state.currentPath, direction);
   if (!target || target === state.currentPath) return;
-  // The id lets the host drop a replayed/duplicate navigation request; the
-  // answer arrives as a new tab, so nothing is echoed back here.
+  // The id lets the host drop a replayed/duplicate navigation request. The
+  // answer is a *new tab* for the target (or a focus of its existing tab):
+  // nothing is echoed back into this iframe, which becomes a background tab
+  // showing the file it already shows. So its position must NOT move here —
+  // an optimistic "currentPath = target" left this viewer claiming the
+  // neighbour's index for its own picture (and a counter that could never
+  // correct itself once the host dropped the request as stale or replayed).
+  // Only `siblings` / `fileContent` from the host move the position.
   navRequestSeq += 1;
   window.whaleExt.postMessage({
     type: 'requestFile',
     path: target,
     requestId: `nav-${navRequestSeq}`,
   });
-  // Optimistically reflect the new position so the counter doesn't lag the
-  // network round-trip; the host will echo the actual content next.
-  state.currentPath = target;
-  updateCounter();
-  setNavEnabled(
-    siblingTarget(state.siblings, state.currentPath, 'prev') !== null &&
-      siblingTarget(state.siblings, state.currentPath, 'prev') !== state.currentPath,
-    siblingTarget(state.siblings, state.currentPath, 'next') !== null &&
-      siblingTarget(state.siblings, state.currentPath, 'next') !== state.currentPath
-  );
 }
 
 // ── Fullscreen ──────────────────────────────────────────────────────────

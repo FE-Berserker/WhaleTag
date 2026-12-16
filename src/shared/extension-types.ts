@@ -253,18 +253,20 @@ export interface RequestFileEmbedMessage {
   requestId?: string;
 }
 
-/** Extension -> Host: ask the host to load and deliver the file at `path` as
- *  a normal `fileContent` message. Used by image-viewer's prev/next — the host
- *  already published the sibling list via `SiblingsMessage`, so the viewer
- *  just points at one of those paths and the host re-sends fileContent
- *  (re-encoding through `readFileContent` so the same base64 / utf8 plumbing
- *  is reused). The host is free to ignore requests for paths outside the
- *  active location.
+/** Extension -> Host: ask the host to open the sibling file at `path`. Used by
+ *  image-viewer's prev/next — the host already published the sibling list via
+ *  `SiblingsMessage`, so the viewer just points at one of those paths. The
+ *  host is free to ignore requests for paths outside the published list (and
+ *  does, for a stale or replayed request).
  *
- *  `requestId` identifies the navigation attempt. The answer is a *new tab*
- *  showing the requested file, not a `fileContent` echo into this iframe, so
- *  the id is not round-tripped; the host uses it to drop a replayed request
- *  (double click / duplicated message) and to correlate its own log lines. */
+ *  The answer is NOT a `fileContent` echo into this iframe: the view panel
+ *  opens the requested path as a tab of its own (or focuses its existing
+ *  tab), and this iframe is left as it was. A viewer therefore never moves
+ *  its own position on its own — only `siblings` / `fileContent` do that.
+ *
+ *  `requestId` identifies the navigation attempt: the host remembers it for
+ *  a short window to drop a replayed request (double click / duplicated
+ *  message), which would otherwise open the same tab twice. */
 export interface RequestFileMessage {
   type: 'requestFile';
   path: string;
