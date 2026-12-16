@@ -1078,6 +1078,7 @@ function FileList() {
               onClearGeo={handleClearGeo}
               onAddTag={handleAddTag}
               onRemoveTag={handleRemoveTag}
+              onBackToList={() => setViewMode('list')}
             />
 
             {!trayVisible && selectedEntries.length > 0 && trayAppliesToView(viewMode) && (

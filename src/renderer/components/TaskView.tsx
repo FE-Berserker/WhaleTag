@@ -11,6 +11,7 @@ import type { FileCellData } from '-/components/file-cell';
 import KanbanView from '-/components/KanbanView';
 import MatrixView from '-/components/MatrixView';
 import GanttView from '-/components/GanttView';
+import PerspectiveErrorBoundary from '-/components/file-list/PerspectiveErrorBoundary';
 import { readPrefs, writePrefs } from '../domain/perspective-prefs';
 
 /**
@@ -183,28 +184,34 @@ export default function TaskView({ data, stages, onMoveToColumn }: TaskViewProps
           overflow: 'hidden',
         }}
       >
-        {subView === 'kanban' ? (
-          <KanbanView
-            key="task-kanban"
-            data={data}
-            stages={stages}
-            onMoveToColumn={onMoveToColumn}
-          />
-        ) : subView === 'matrix' ? (
-          <MatrixView
-            key="task-matrix"
-            data={data}
-            onMoveToColumn={onMoveToColumn}
-            stages={stages}
-          />
-        ) : (
-          <GanttView
-            key="task-gantt"
-            data={data}
-            stages={stages}
-            onMoveToColumn={onMoveToColumn}
-          />
-        )}
+        {/* Each sub-view behind its own boundary, reset by the switch above:
+            one layout crashing must not take the selector (or the window)
+            with it, and flipping to another layout recovers without a
+            reload. The FileListView boundary covers the Task shell itself. */}
+        <PerspectiveErrorBoundary viewKey={subView}>
+          {subView === 'kanban' ? (
+            <KanbanView
+              key="task-kanban"
+              data={data}
+              stages={stages}
+              onMoveToColumn={onMoveToColumn}
+            />
+          ) : subView === 'matrix' ? (
+            <MatrixView
+              key="task-matrix"
+              data={data}
+              onMoveToColumn={onMoveToColumn}
+              stages={stages}
+            />
+          ) : (
+            <GanttView
+              key="task-gantt"
+              data={data}
+              stages={stages}
+              onMoveToColumn={onMoveToColumn}
+            />
+          )}
+        </PerspectiveErrorBoundary>
       </Box>
     </Box>
   );

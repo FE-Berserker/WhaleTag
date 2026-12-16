@@ -512,7 +512,7 @@ describe('ExtensionHost revision protocol', () => {
     );
   });
 
-  it('reports a concurrent save as in progress and resolves false', async () => {
+  it('queues a concurrent save behind the in-flight write and settles only after both land', async () => {
     let finishWrite: (() => void) | undefined;
     let writes = 0;
     writeFileWithRevisionImpl = () => {
@@ -538,22 +538,76 @@ describe('ExtensionHost revision protocol', () => {
       content: 'concurrent content',
       revision: 2,
     });
+    assert.equal(writes, 1, 'the second write waits for the first');
 
-    let ok: boolean | undefined;
-    await act(async () => {
-      ok = await pending;
+    let settled = false;
+    void pending.then((ok) => {
+      settled = ok;
     });
-    assert.equal(ok, false);
-    assert.equal(writes, 1);
-    assert.deepEqual(hostNotices, [
-      'extensionSaveError: extensionSaveInProgress',
-    ]);
+    // First write lands: the second is still outstanding, so the close save
+    // must not be answered yet — the extension's newer bytes are not on disk.
+    await act(async () => {
+      finishWrite?.();
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    assert.equal(writes, 2, 'the queued write starts once the first lands');
+    assert.equal(settled, false, 'waiter stays pending while a write is queued');
+    assert.deepEqual(hostNotices, []);
 
     await act(async () => {
       finishWrite?.();
       await Promise.resolve();
       await Promise.resolve();
     });
+    assert.equal(settled, true, 'the last write in the chain settles the waiter');
+  });
+
+  it('answers every concurrent close-save caller from one write', async () => {
+    // Batch refresh / close during flush used to replace the single resolver
+    // slot: the first caller then hit its 15 s timeout and reported a failure
+    // for a save that had succeeded.
+    let writes = 0;
+    writeFileWithRevisionImpl = async () => {
+      writes += 1;
+    };
+    const { posted, emit, saveCurrent } = renderHost();
+    const first = saveCurrent();
+    const second = saveCurrent();
+    const third = saveCurrent();
+    assert.equal(
+      posted.filter((msg) => msg.type === 'requestSave').length,
+      1,
+      'one request to the extension, however many callers wait'
+    );
+
+    emit({ type: 'parentSaveDocument', path: filePath, content: 'v1', revision: 1 });
+    let results: boolean[] = [];
+    await act(async () => {
+      results = await Promise.all([first, second, third]);
+    });
+    assert.deepEqual(results, [true, true, true]);
+    assert.equal(writes, 1);
+    assert.deepEqual(hostNotices, []);
+  });
+
+  it('resolves pending close saves as false on unmount without a timeout notice', async () => {
+    const { view, saveCurrent } = renderHost();
+    let pending!: Promise<boolean>;
+    act(() => {
+      pending = saveCurrent();
+    });
+    let settled: boolean | undefined;
+    void pending.then((ok) => {
+      settled = ok;
+    });
+    await act(async () => {
+      view.unmount();
+      await Promise.resolve();
+    });
+    assert.equal(settled, false, 'the waiter does not outlive its iframe');
+    assert.deepEqual(hostNotices, [], 'no timeout notice is fired into the next view');
   });
 
   it('reports a real rejected write once and resolves the close save as false', async () => {

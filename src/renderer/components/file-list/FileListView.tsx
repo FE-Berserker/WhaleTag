@@ -1,5 +1,5 @@
-import { lazy, Suspense } from 'react';
-import type { MutableRefObject } from 'react';
+import { lazy, Suspense, useMemo, useState } from 'react';
+import type { MutableRefObject, ReactNode } from 'react';
 import { Box, CircularProgress } from '@mui/material';
 import {
   Grid as VirtualGrid,
@@ -15,18 +15,32 @@ import type { FileCellData } from '-/components/file-cell';
 import type { WorkflowStage } from '../../domain/workflow';
 import GridCell from '-/components/GridCell';
 import Row from '-/components/Row';
+import PerspectiveErrorBoundary from './PerspectiveErrorBoundary';
 // Perspective views are lazy-loaded so the heavy viz libs they transitively
 // pull in (echarts via Calendar/TagCloud/FolderViz, leaflet via Mapique,
 // @xyflow/react via KnowledgeGraph) load on demand when the user switches to
 // that view — not on first paint. Each is rendered behind exactly one
 // `viewMode` branch in the switch below (wrapped in <Suspense>).
-const GalleryView = lazy(() => import('-/components/GalleryView'));
-const TaskView = lazy(() => import('-/components/TaskView'));
-const CalendarView = lazy(() => import('-/components/CalendarView'));
-const FolderVizView = lazy(() => import('-/components/FolderVizView'));
-const TagCloudView = lazy(() => import('-/components/TagCloudView'));
-const KnowledgeGraphView = lazy(() => import('-/components/KnowledgeGraphView'));
-const MapiqueView = lazy(() => import('-/components/MapiqueView'));
+/**
+ * Built per `attempt`, not at module scope: `React.lazy` caches a rejected
+ * import on the component type, so after a chunk fails to load the only way
+ * "Retry" can work is a fresh lazy (docs/09). Normal renders share one set.
+ */
+function usePerspectiveComponents(attempt: number) {
+  return useMemo(
+    () => ({
+      GalleryView: lazy(() => import('-/components/GalleryView')),
+      TaskView: lazy(() => import('-/components/TaskView')),
+      CalendarView: lazy(() => import('-/components/CalendarView')),
+      FolderVizView: lazy(() => import('-/components/FolderVizView')),
+      TagCloudView: lazy(() => import('-/components/TagCloudView')),
+      KnowledgeGraphView: lazy(() => import('-/components/KnowledgeGraphView')),
+      MapiqueView: lazy(() => import('-/components/MapiqueView')),
+    }),
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- `attempt` is a cache-buster: the factory must not read it, only re-run on it
+    [attempt]
+  );
+}
 
 /** Suspense fallback shown while a lazy perspective view's chunk loads. */
 const PerspectiveFallback = (
@@ -53,6 +67,10 @@ const PerspectiveFallback = (
  *    react-window's internal memo is not rebuilt on every render;
  *  - the list/grid branches are wrapped in the SAME `<Suspense>` as the lazy
  *    perspectives, exactly like the pre-extraction JSX.
+ *
+ * Every perspective other than list/grid sits behind its own error boundary
+ * (`PerspectiveErrorBoundary`): a render error in one of them must cost that
+ * view only, never the window.
  */
 export interface FileListViewProps {
   viewMode: ViewMode;
@@ -91,6 +109,8 @@ export interface FileListViewProps {
   onClearGeo: (entry: DirEntry) => void;
   onAddTag: (entry: DirEntry, tag: string) => void;
   onRemoveTag: (entry: DirEntry, tag: string) => void;
+  /** Leaves the current perspective for the plain list (crash recovery). */
+  onBackToList: () => void;
 }
 
 export default function FileListView({
@@ -119,75 +139,102 @@ export default function FileListView({
   onClearGeo,
   onAddTag,
   onRemoveTag,
+  onBackToList,
 }: FileListViewProps) {
+  // Bumped by the crash fallback's Retry: rebuilds the lazy components and
+  // (via `viewKey`) clears the boundary, so a failed chunk load is retried.
+  const [attempt, setAttempt] = useState(0);
+  const {
+    GalleryView,
+    TaskView,
+    CalendarView,
+    FolderVizView,
+    TagCloudView,
+    KnowledgeGraphView,
+    MapiqueView,
+  } = usePerspectiveComponents(attempt);
+
+  let perspective: ReactNode = null;
+  if (viewMode === 'task') {
+    // H.29: Task perspective is a thin container that hosts a
+    // Kanban / Matrix sub-switch. Both child views are imported
+    // here only as type references — TaskView owns the actual
+    // mount + sub-switch UX, so the child components don't
+    // appear directly in this render chain.
+    perspective = (
+      <TaskView data={data} stages={stages} onMoveToColumn={onMoveToColumn} />
+    );
+  } else if (viewMode === 'calendar') {
+    perspective = <CalendarView data={data} />;
+  } else if (viewMode === 'folderviz') {
+    perspective = <FolderVizView data={data} />;
+  } else if (viewMode === 'tagcloud') {
+    perspective = <TagCloudView data={data} />;
+  } else if (viewMode === 'knowledge-graph') {
+    perspective = <KnowledgeGraphView data={data} />;
+  } else if (viewMode === 'mapique') {
+    // P2-5: no `key` prop here on purpose. `MapiqueView` used to bump
+    // itself through an effect keyed on `geoByName`/`tagsByName`, and
+    // its comment pointed at a `key` on this site that never existed.
+    // Props are the signal: `geoByName` / `tagsByName` come from
+    // `TagMetaContextProvider` and get a fresh identity on every
+    // sidecar save, so this subtree re-renders once, normally.
+    perspective = (
+      <MapiqueView
+        entries={data.entries}
+        geoByName={geoByName}
+        tagsByName={data.tagsByName}
+        loading={loading}
+        thumbCache={data.thumbCache}
+        onGpsFound={onGpsFound}
+        onOpen={data.onOpen}
+        onDelete={onDeleteSelected}
+        provider={mapProvider}
+        tileUrl={mapTileUrl}
+        readOnly={data.readOnly}
+        onSetGeo={onSetGeo}
+        onClearGeo={onClearGeo}
+        onAddTag={onAddTag}
+        onRemoveTag={onRemoveTag}
+        tagColors={data.tagColors}
+        groups={data.groups}
+      />
+    );
+  } else if (viewMode === 'gallery') {
+    perspective = (
+      <GalleryView
+        entries={data.entries}
+        thumbCache={data.thumbCache}
+        entrySize={entrySize}
+        selected={selectedPaths}
+        onSelect={onSelectGallery}
+        onOpen={data.onOpen}
+        tagsByName={data.tagsByName}
+        tagColors={data.tagColors}
+        groups={data.groups}
+        // §2 P0 拖拽打标 (2026-07-02): wire the same handleDropTag
+        // command that list/grid rows use, plus the location's readOnly
+        // so a drag-over on a read-only tile doesn't even show the
+        // dashed outline. command-layer defense also lives in
+        // `commands.handleDropTag` (see useListCommands.ts).
+        onDropTag={data.onDropTag}
+        onContextEntry={data.onContextEntry}
+        readOnly={data.readOnly}
+        showTags={galleryShowTags}
+      />
+    );
+  }
+
   return (
     <Suspense fallback={PerspectiveFallback}>
-      {viewMode === 'task' ? (
-        // H.29: Task perspective is a thin container that hosts a
-        // Kanban / Matrix sub-switch. Both child views are imported
-        // here only as type references — TaskView owns the actual
-        // mount + sub-switch UX, so the child components don't
-        // appear directly in this render chain.
-        <TaskView
-          data={data}
-          stages={stages}
-          onMoveToColumn={onMoveToColumn}
-        />
-      ) : viewMode === 'calendar' ? (
-        <CalendarView data={data} />
-      ) : viewMode === 'folderviz' ? (
-        <FolderVizView data={data} />
-      ) : viewMode === 'tagcloud' ? (
-        <TagCloudView data={data} />
-      ) : viewMode === 'knowledge-graph' ? (
-        <KnowledgeGraphView data={data} />
-      ) : viewMode === 'mapique' ? (
-        // P2-5: no `key` prop here on purpose. `MapiqueView` used to bump
-        // itself through an effect keyed on `geoByName`/`tagsByName`, and
-        // its comment pointed at a `key` on this site that never existed.
-        // Props are the signal: `geoByName` / `tagsByName` come from
-        // `TagMetaContextProvider` and get a fresh identity on every
-        // sidecar save, so this subtree re-renders once, normally.
-        <MapiqueView
-          entries={data.entries}
-          geoByName={geoByName}
-          tagsByName={data.tagsByName}
-          loading={loading}
-          thumbCache={data.thumbCache}
-          onGpsFound={onGpsFound}
-          onOpen={data.onOpen}
-          onDelete={onDeleteSelected}
-          provider={mapProvider}
-          tileUrl={mapTileUrl}
-          readOnly={data.readOnly}
-          onSetGeo={onSetGeo}
-          onClearGeo={onClearGeo}
-          onAddTag={onAddTag}
-          onRemoveTag={onRemoveTag}
-          tagColors={data.tagColors}
-          groups={data.groups}
-        />
-      ) : viewMode === 'gallery' ? (
-        <GalleryView
-          entries={data.entries}
-          thumbCache={data.thumbCache}
-          entrySize={entrySize}
-          selected={selectedPaths}
-          onSelect={onSelectGallery}
-          onOpen={data.onOpen}
-          tagsByName={data.tagsByName}
-          tagColors={data.tagColors}
-          groups={data.groups}
-          // §2 P0 拖拽打标 (2026-07-02): wire the same handleDropTag
-          // command that list/grid rows use, plus the location's readOnly
-          // so a drag-over on a read-only tile doesn't even show the
-          // dashed outline. command-layer defense also lives in
-          // `commands.handleDropTag` (see useListCommands.ts).
-          onDropTag={data.onDropTag}
-          onContextEntry={data.onContextEntry}
-          readOnly={data.readOnly}
-          showTags={galleryShowTags}
-        />
+      {perspective !== null ? (
+        <PerspectiveErrorBoundary
+          viewKey={`${viewMode}#${attempt}`}
+          onBack={onBackToList}
+          onRetry={() => setAttempt((n) => n + 1)}
+        >
+          {perspective}
+        </PerspectiveErrorBoundary>
       ) : viewMode === 'grid' ? (
         <Box data-testid="view-grid" sx={{ flex: 1, width: '100%', minHeight: 0 }}>
           <VirtualGrid

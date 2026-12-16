@@ -72,11 +72,12 @@ interface ExtensionHostProps {
    *  close + reopen (e.g. image-viewer's prev/next within the current dir).
    *  When provided, the host sends a `siblings` envelope to the extension on
    *  every file change, and the extension's `requestFile` messages are
-   *  resolved by routing through `onRequestFile` so the active view re-renders
-   *  with the new file's content. An empty array is sent as-is so the viewer
-   *  can disable its prev/next buttons; `undefined` means "this tab does not
-   *  do sibling navigation" and is never sent. Omit for extensions that don't
-   *  navigate. */
+   *  handed to `onRequestFile`, which opens the target in its own tab (or
+   *  focuses it if already open) — nothing is echoed back into this iframe,
+   *  which just becomes a background tab. An empty array is sent as-is so the
+   *  viewer can disable its prev/next buttons; `undefined` means "this tab
+   *  does not do sibling navigation" and is never sent. Omit for extensions
+   *  that don't navigate. */
   siblings?: string[];
   /** Bumped when the tab's content was replaced on purpose (revision restore).
    *  The next `fileContent` envelope carries `force: true` so an editor that
@@ -84,10 +85,11 @@ interface ExtensionHostProps {
   reloadToken?: number;
   theme: 'light' | 'dark';
   onRequestRevisionHistory: () => void;
-  /** Re-open the extension view with a different file path (used to fulfill
-   *  the extension's `requestFile` message). The host (view panel) is
-   *  expected to keep the same manifest + read-only flag, and refresh
-   *  `siblings` for the new file. */
+  /** Open the extension's requested sibling file (fulfils the extension's
+   *  `requestFile` message). The view panel keeps the same manifest +
+   *  read-only flag and opens the path as a tab of its own — focusing an
+   *  already-open one instead — so this iframe is left as it was and only
+   *  ever hears about a new position through `siblings`/`fileContent`. */
   onRequestFile?: (path: string) => void;
 }
 
@@ -374,6 +376,53 @@ export default function ExtensionHost({
     };
   }, [dispatch, tabId]);
 
+  // The write currently in flight (serialized: a second save chains after it
+  // instead of being refused, so a close requested mid-save still lands).
+  const saveInFlightRef = useRef<Promise<boolean> | null>(null);
+  // Everyone waiting for "the document on disk is current": each `saveCurrent`
+  // caller adds one entry, the next completed write answers them all. A single
+  // slot used to mean a second caller (close during a flush, a batch refresh)
+  // silently replaced the first, which then waited out its 15 s timeout and
+  // reported a failure for a save that had succeeded.
+  const saveWaitersRef = useRef(
+    new Set<{ resolve: (ok: boolean) => void; timer: ReturnType<typeof setTimeout> }>()
+  );
+  // A `requestSave` is out with the extension and not yet answered.
+  const saveRequestedRef = useRef(false);
+  // Counts `handleSave` calls: lets a write tell whether a newer save has
+  // been queued behind it.
+  const saveSeqRef = useRef(0);
+
+  // Unmount only (the effect above re-runs whenever `dispatch` changes, and a
+  // waiter must survive a re-render): nobody will answer the waiters once the
+  // iframe is gone. Resolve them as failed (and stop their timers) rather than
+  // leaving 15 s timeouts to fire notices into the next view.
+  useEffect(
+    () => () => {
+      for (const waiter of saveWaitersRef.current) {
+        clearTimeout(waiter.timer);
+        waiter.resolve(false);
+      }
+      saveWaitersRef.current.clear();
+    },
+    []
+  );
+
+  /**
+   * Resolve every waiter with `ok` and stop their timers — but only once the
+   * write queue has drained: a waiter stands for "the bytes the extension
+   * handed over are on disk", and a save queued behind this one still has
+   * bytes outstanding. The last write in the chain is the one that settles.
+   */
+  const settleSaveWaiters = useCallback((ok: boolean) => {
+    if (saveInFlightRef.current) return;
+    for (const waiter of saveWaitersRef.current) {
+      clearTimeout(waiter.timer);
+      waiter.resolve(ok);
+    }
+    saveWaitersRef.current.clear();
+  }, []);
+
   const handleSave = useCallback(
     async (content: string, revision?: number): Promise<boolean> => {
       if (readOnly) {
@@ -382,63 +431,73 @@ export default function ExtensionHost({
         );
         return false;
       }
-      if (saving) {
-        notifyApp(
-          t('extensionSaveError', { message: t('extensionSaveInProgress') })
-        );
-        return false;
-      }
       setSaving(true);
-      try {
-        await ipcApi.writeFileWithRevision(filePath, content);
-        lastWrittenContentRef.current = content;
-        // The tab may be unmounted later by the iframe mount policy and
-        // rebuilt from this cache; keep it at the bytes now on disk (also when
-        // the ack is stale — the write itself still landed).
-        markTabSavedContent(tabId, content);
-        postToExtension({ type: 'savingFile', path: filePath, revision });
-        const ackCurrent = isSaveAckCurrent(revision, latestRevisionRef.current);
-        dispatch(
-          setFileEditState(tabId, {
-            // An older write still completed successfully, but it must not
-            // clear dirty for edits reported while that write was pending.
-            ...(ackCurrent ? { dirty: false } : {}),
-            saving: false,
-          })
-        );
-        if (!ackCurrent) {
-          // The bytes on disk are already outdated. Report the save as failed
-          // so a close or window flush cannot discard the newer editor state.
-          notifyApp(
-            t('extensionSaveError', { message: t('extensionSaveOutdated') })
+      const mySeq = ++saveSeqRef.current;
+      const write = async (): Promise<boolean> => {
+        try {
+          await ipcApi.writeFileWithRevision(filePath, content);
+          lastWrittenContentRef.current = content;
+          // The tab may be unmounted later by the iframe mount policy and
+          // rebuilt from this cache; keep it at the bytes now on disk (also
+          // when the ack is stale — the write itself still landed).
+          markTabSavedContent(tabId, content);
+          postToExtension({ type: 'savingFile', path: filePath, revision });
+          const ackCurrent = isSaveAckCurrent(revision, latestRevisionRef.current);
+          dispatch(
+            setFileEditState(tabId, {
+              // An older write still completed successfully, but it must not
+              // clear dirty for edits reported while that write was pending.
+              ...(ackCurrent ? { dirty: false } : {}),
+              saving: false,
+            })
           );
+          // A save queued behind this one carries the newer bytes, so an
+          // "outdated" report here would only be noise about a state that is
+          // about to be fixed; the last write in the chain reports.
+          if (!ackCurrent && saveSeqRef.current === mySeq) {
+            // The bytes on disk are already outdated. Report the save as failed
+            // so a close or window flush cannot discard the newer editor state.
+            notifyApp(
+              t('extensionSaveError', { message: t('extensionSaveOutdated') })
+            );
+          }
+          return ackCurrent;
+        } catch (e) {
+          dispatch(
+            setFileEditState(tabId, {
+              dirty: true,
+              saving: false,
+            })
+          );
+          notifyApp(
+            t('extensionSaveError', {
+              message: e instanceof Error ? e.message : String(e),
+            })
+          );
+          return false;
         }
-        return ackCurrent;
-      } catch (e) {
-        dispatch(
-          setFileEditState(tabId, {
-            dirty: true,
-            saving: false,
-          })
-        );
-        notifyApp(
-          t('extensionSaveError', {
-            message: e instanceof Error ? e.message : String(e),
-          })
-        );
-        return false;
+      };
+      // Serialize writes: the previous write's outcome is not this one's, so
+      // chain after it whether it resolved or rejected.
+      const previous = saveInFlightRef.current;
+      const next = previous ? previous.then(write, write) : write();
+      saveInFlightRef.current = next;
+      try {
+        return await next;
       } finally {
-        setSaving(false);
+        if (saveInFlightRef.current === next) {
+          saveInFlightRef.current = null;
+          setSaving(false);
+        }
       }
     },
-    [dispatch, filePath, postToExtension, readOnly, saving, tabId, t, markTabSavedContent]
+    [dispatch, filePath, postToExtension, readOnly, tabId, t, markTabSavedContent]
   );
 
-  // §unsaved-close — resolver for the in-flight `requestSave` round-trip. Set
+  // §unsaved-close — waiters for the in-flight `requestSave` round-trip. Added
   // by `saveCurrent`, resolved by the `parentSaveDocument` case in onMessage
   // once the extension hands back its latest content and `handleSave` writes
-  // it. Resolver + timeout, without a second message listener.
-  const saveResolverRef = useRef<((ok: boolean) => void) | null>(null);
+  // it. Waiters + timeout, without a second message listener.
 
   // Ask the extension to save its current document and wait for the write to
   // land. Exposed to `requestCloseCurrent` (in the context provider, where
@@ -457,30 +516,33 @@ export default function ExtensionHost({
       return false;
     }
     return new Promise<boolean>((resolve) => {
-      const resolver = (ok: boolean) => {
-        clearTimeout(timer);
-        resolve(ok);
+      const waiter = {
+        resolve,
+        timer: setTimeout(() => {
+          saveWaitersRef.current.delete(waiter);
+          if (saveWaitersRef.current.size === 0) {
+            // Nothing else is waiting: the outstanding request is dead too.
+            saveRequestedRef.current = false;
+          }
+          // This host owns the failure notice; the close provider only
+          // restores focus for a registered handler that returned false.
+          notifyApp(
+            t('extensionSaveError', { message: t('extensionSaveTimeout') })
+          );
+          resolve(false);
+        }, 15000),
       };
-      const timer = setTimeout(() => {
-        if (saveResolverRef.current === resolver) {
-          saveResolverRef.current = null;
-        }
-        // This host owns the failure notice; the close provider only restores
-        // focus for a registered handler that returned false.
-        notifyApp(
-          t('extensionSaveError', { message: t('extensionSaveTimeout') })
-        );
-        resolve(false);
-      }, 15000);
-      saveResolverRef.current = resolver;
-      // If a save is already in flight (toolbar Save clicked a moment ago),
-      // don't fire a second requestSave — the pending parentSaveDocument will
-      // resolve this resolver. Otherwise ask the extension to save.
-      if (!saving) {
+      saveWaitersRef.current.add(waiter);
+      // If a save is already in flight or already requested (toolbar Save
+      // clicked a moment ago, or another close caller), don't fire a second
+      // requestSave — the pending parentSaveDocument will answer this waiter
+      // too. Otherwise ask the extension to save.
+      if (!saveInFlightRef.current && !saveRequestedRef.current) {
+        saveRequestedRef.current = true;
         postToExtension({ type: 'requestSave', path: filePath });
       }
     });
-  }, [postToExtension, filePath, loadFailed, readOnly, saving, t]);
+  }, [postToExtension, filePath, loadFailed, readOnly, t]);
 
   // Register this tab's saveCurrent into the context so closeTab(tabId) can
   // trigger a save before closing. Keyed by tab id; cleared on unmount.
@@ -687,15 +749,11 @@ export default function ExtensionHost({
           ) {
             latestRevisionRef.current = msg.revision;
           }
+          saveRequestedRef.current = false;
           handleSave(msg.content, msg.revision)
-            .then((ok) => {
-              saveResolverRef.current?.(ok);
-              saveResolverRef.current = null;
-            })
-            .catch(() => {
-              saveResolverRef.current?.(false);
-              saveResolverRef.current = null;
-            });
+            // Every waiter asked for the same thing — "the document on disk
+            // is current" — so one completed write answers them all.
+            .then(settleSaveWaiters, () => settleSaveWaiters(false));
           break;
         case 'requestFileEmbed':
           if (typeof msg.path !== 'string' || !msg.path) break;
@@ -709,9 +767,9 @@ export default function ExtensionHost({
           break;
         case 'requestFile': {
           // Extension (e.g. image-viewer) wants to navigate to a sibling file.
-          // Defer to the view panel so the active view re-renders with new
-          // content + a refreshed sibling list. Ignore if the host didn't
-          // supply a handler (siblings API is opt-in).
+          // Hand it to the view panel, which opens the sibling as its own tab
+          // (or focuses an existing one); this iframe stays where it is.
+          // Ignore if the host didn't supply a handler (siblings API is opt-in).
           if (typeof msg.path !== 'string' || !msg.path || !onRequestFile) break;
           // Correlation: only navigate to a path this host actually published
           // in `siblings`. A late request built from a stale list (directory
@@ -797,6 +855,7 @@ export default function ExtensionHost({
     filePath,
     handleSave,
     handleRequestFileEmbed,
+    settleSaveWaiters,
     // `requestFile` is delivered through this callback; omitting it kept the
     // effect bound to the first render's closure (stale `entries`), so
     // navigating to a sibling silently did nothing after a directory change.
