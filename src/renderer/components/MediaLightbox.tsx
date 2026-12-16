@@ -105,11 +105,19 @@ async function loadBlobFor(filePath: string): Promise<Blob> {
  * stream instantly via whale-file://, no point preloading). On ←/→ the
  * current image is already a hot object URL, so there's no loading flash.
  *
- * P1-4 (immediate reclaim): URLs in the LRU window (current ± 1) are kept
- * alive; anything outside the window is `URL.revokeObjectURL`'d on the
- * next navigation. Previously all URLs survived until close/unmount, so
- * walking through a 100-image album accumulated 100 blobs in memory. Now
- * we cap steady-state at ~3 blobs (the visible image plus its neighbors).
+  * P1-4 (immediate reclaim): URLs in the LRU window (current ± 1) are kept
+  * alive; anything outside the window is `URL.revokeObjectURL`'d on the
+  * next navigation. Previously all URLs survived until close/unmount, so
+  * walking through a 100-image album accumulated 100 blobs in memory. Now
+  * we cap steady-state at ~3 blobs (the visible image plus its neighbors).
+ *
+ * P3-19 (one read per path): both loaders go through `loadIntoCache`, which
+ * keeps at most one `loadBlobFor` in flight per path. Before, a cache miss
+ * on the current image read the file twice (once for the loader, once for
+ * the preloader's pass over the same slot), and a neighbour preload still in
+ * flight when the user navigated into its slot was thrown away and read
+ * again. Images are still decoded at full resolution on purpose: the zoom
+ * controls go to 8x, and a decode-time downscale would blur exactly that.
  */
 export default function MediaLightbox({
   open,
@@ -129,11 +137,16 @@ export default function MediaLightbox({
   // survived until close/unmount. Now we prune on every navigation to keep
   // only the visible image and its ±1 neighbors in memory.
   const urlsByPathRef = useRef<Map<string, string>>(new Map());
-  // The paths the most recent preload effect wants to keep. An in-flight
-  // preload re-checks this AFTER the await: the effect's own `keep` set is
-  // always satisfied by its own paths, so it cannot detect that navigation or
-  // unmount moved on (that check was dead code).
+  // P3-19: path → the read in flight for it, resolving to the object URL it
+  // stored (null when the result was no longer wanted — see `loadIntoCache`).
+  const inflightRef = useRef<Map<string, Promise<string | null>>>(new Map());
+  // The paths the current window (index ± 1) wants to keep. A read checks
+  // this WHEN IT LANDS, not when it starts: navigation may have moved the
+  // window onto or away from its path while the bytes were in flight.
   const preloadKeepRef = useRef<Set<string>>(new Set());
+  // Bumped whenever the cache is emptied (close, unmount). A read started in
+  // an earlier session must never store into the emptied map.
+  const sessionRef = useRef(0);
   const videoRef = useRef<HTMLVideoElement | null>(null);
 
   // The currently-shown entry's path is a stable string; the load effect keys
@@ -166,12 +179,58 @@ export default function MediaLightbox({
     } else {
       setObjectUrl(null);
       setError(null);
+      // A read still in flight belongs to the session that just ended: the
+      // bump stops it from storing when it lands, and clearing the in-flight
+      // map makes a reopen start a fresh read instead of joining it.
+      sessionRef.current += 1;
+      inflightRef.current.clear();
       for (const url of urlsByPathRef.current.values()) {
         URL.revokeObjectURL(url);
       }
       urlsByPathRef.current.clear();
     }
   }, [open, initialIndex]);
+
+  /**
+   * `path` → object URL already in the cache, or the one read in flight for
+   * it, starting that read if there is none. Resolves `null` when the result
+   * was no longer wanted by the time it landed (the window moved off the
+   * path, or the lightbox closed meanwhile) — the object URL is revoked then
+   * and never cached. Rejects with the read error when the fetch failed.
+   */
+  const loadIntoCache = useCallback((path: string): Promise<string | null> => {
+    const cached = urlsByPathRef.current.get(path);
+    if (cached) return Promise.resolve(cached);
+    const running = inflightRef.current.get(path);
+    if (running) return running;
+    const session = sessionRef.current;
+    // A holder, so the read can compare itself against the map from inside
+    // its own `finally` (`const read = (… read …)()` is TS2454).
+    const started: { read?: Promise<string | null> } = {};
+    started.read = (async (): Promise<string | null> => {
+      try {
+        const blob = await loadBlobFor(path);
+        const url = URL.createObjectURL(blob);
+        const wanted =
+          session === sessionRef.current &&
+          preloadKeepRef.current.has(path) &&
+          !urlsByPathRef.current.has(path);
+        if (wanted) {
+          urlsByPathRef.current.set(path, url);
+          return url;
+        }
+        URL.revokeObjectURL(url);
+        return null;
+      } finally {
+        // Identity, not just the key: the map was cleared on close, and a
+        // reopen may already have started a fresh read for this path.
+        if (inflightRef.current.get(path) === started.read) inflightRef.current.delete(path);
+      }
+    })();
+    const read = started.read;
+    inflightRef.current.set(path, read);
+    return read;
+  }, []);
 
   // P1-3: load current image (also kicks off preload of index±1 below).
   // Videos take the streaming path; nothing to buffer.
@@ -195,42 +254,37 @@ export default function MediaLightbox({
     let cancelled = false;
     setLoading(true);
     setError(null);
-    void (async () => {
-      try {
-        const blob = await loadBlobFor(currentPath);
-        if (cancelled) return;
-        const url = URL.createObjectURL(blob);
-        // P1-3/4 race guard: a concurrent preload may have stored this same
-        // path while our readFile was in flight (the cache check at the top of
-        // this effect is synchronous, done before the await). Revoke our
-        // duplicate and surface the already-cached URL — overwriting would
-        // orphan the first blob's object URL (the leak this fixes).
-        const alreadyCached = urlsByPathRef.current.get(currentPath);
-        if (alreadyCached) {
-          URL.revokeObjectURL(url);
-          setObjectUrl(alreadyCached);
-          return;
+    void loadIntoCache(currentPath).then(
+      (url) => {
+        if (!cancelled) {
+          // The current slot is in the window for as long as this run is not
+          // cancelled, so a null here cannot really happen; do not spin
+          // forever if it ever does.
+          if (url) setObjectUrl(url);
+          else setError(t('lightboxVideoLoadFailed', { name: current.name }));
         }
-        urlsByPathRef.current.set(currentPath, url);
-        setObjectUrl(url);
-      } catch (e) {
+      },
+      (e: unknown) => {
         if (!cancelled) {
           setObjectUrl(null);
           setError(e instanceof Error ? e.message : String(e));
         }
-      } finally {
-        if (!cancelled) setLoading(false);
       }
-    })();
+    ).finally(() => {
+      if (!cancelled) setLoading(false);
+    });
     return () => {
       cancelled = true;
     };
-  }, [open, currentPath, isVideo]);
+  }, [open, currentPath, current.name, isVideo, loadIntoCache, t]);
 
   // P1-3: preload ±1 images. The cache-hit fast path in the load effect
   // above means navigation into a preloaded slot shows instantly (no
   // loading flash). We also queue a `pruneOutsideWindow` after a tick to
-  // give the in-flight preloads time to land before we evict.
+  // give the in-flight preloads time to land before we evict. P3-19: the
+  // loop covers the current slot too on purpose — `loadIntoCache` joins the
+  // loader's read there instead of starting a second one, and a preload
+  // still in flight when the window moves onto its slot is simply kept.
   useEffect(() => {
     if (!open) return;
     const keep = new Set<string>();
@@ -241,52 +295,26 @@ export default function MediaLightbox({
         if (e) keep.add(e.path);
       }
     }
-    // Kick off any missing neighbors (skip videos — streaming is instant).
     preloadKeepRef.current = keep;
-    let cancelled = false;
+    // Kick off any missing window slot (skip videos — streaming is instant).
+    // A neighbour's failure is non-fatal and silent; the current slot's is
+    // reported by the load effect, which shares the very same read.
     for (const path of keep) {
       if (urlsByPathRef.current.has(path)) continue;
       const entry = playlist.find((e) => e.path === path);
       if (!entry) continue;
       if (isVideoFile(entry.name)) continue;
-      void (async () => {
-        try {
-          const blob = await loadBlobFor(path);
-          const url = URL.createObjectURL(blob);
-          // Race: navigation/unmount may have moved on while we were loading.
-          // The mounted component would revoke its own map on unmount, but a
-          // blob created after that cleanup would leak forever — revoke it
-          // here and never store it.
-          if (cancelled || !preloadKeepRef.current.has(path)) {
-            URL.revokeObjectURL(url);
-            return;
-          }
-          // P1-3/4 race guard: a concurrent load (load-current or another
-          // preload) may have stored this path while our readFile was in
-          // flight. Don't overwrite — that orphans the existing URL. Revoke
-          // our duplicate; whichever load stored first wins.
-          if (urlsByPathRef.current.has(path)) {
-            URL.revokeObjectURL(url);
-            return;
-          }
-          urlsByPathRef.current.set(path, url);
-          // If this preload happens to land on the current slot, swap in.
-          setObjectUrl((prev) => (path === currentPath ? url : prev));
-        } catch {
-          /* ignore — neighbor preload failures are non-fatal */
-        }
-      })();
+      void loadIntoCache(path).catch(() => {
+        /* ignore — neighbor preload failures are non-fatal */
+      });
     }
     // P1-4: prune URLs that fell outside the window. Defer one tick so
     // newly-preloaded neighbors can register before we evict.
     const t = window.setTimeout(() => pruneOutsideWindow(keep), 0);
     return () => {
-      // Stop this run's in-flight preloads from storing blobs the next run (or
-      // the unmount cleanup) will never see.
-      cancelled = true;
       window.clearTimeout(t);
     };
-  }, [open, index, playlist, currentPath, pruneOutsideWindow]);
+  }, [open, index, playlist, pruneOutsideWindow, loadIntoCache]);
 
   // Final cleanup on unmount (component truly going away, not just close).
   useEffect(() => {
@@ -294,6 +322,7 @@ export default function MediaLightbox({
     // inside the teardown would observe whatever the ref points at later.
     const urls = urlsByPathRef.current;
     return () => {
+      sessionRef.current += 1;
       for (const url of urls.values()) {
         URL.revokeObjectURL(url);
       }
@@ -673,6 +702,10 @@ export default function MediaLightbox({
               ref={imgRef}
               src={objectUrl}
               alt={current.name}
+              /* Off-main-thread decode: a full-resolution photo (kept that
+                 way for the 8x zoom) otherwise decodes on the UI thread at
+                 first paint and stalls the zoom/pan handlers. */
+              decoding="async"
               onDoubleClick={handleImgDoubleClick}
               onMouseDown={handleImgMouseDown}
               draggable={false}
