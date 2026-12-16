@@ -40,13 +40,18 @@ export function buildShellCspDirectives(options: ShellCspOptions): readonly stri
     "img-src 'self' data: blob: https: http: whale-extension://* whale-file://*",
     "media-src 'self' blob: whale-extension://* whale-file://*",
     "font-src 'self' data: blob: whale-extension://*",
-    "frame-src 'self' data: blob: whale-extension://*",
+    // No `data:` frames: nothing in the shell builds one, and a data: URL is
+    // the one frame source that needs no network round-trip — dropping it
+    // removes a way for injected markup to open a browsing context at all.
+    "frame-src 'self' blob: whale-extension://*",
     dev
       ? `connect-src 'self' ${DEV_SERVER_ORIGIN} ${wsOrigin} whale-extension: whale-file: data: blob:`
       : "connect-src 'self' whale-extension: whale-file: data: blob:",
     "worker-src 'self' blob: whale-extension://*",
-    // The sandboxed PDF viewer extension embeds a native PDF renderer.
-    "object-src 'self' blob:",
+    // Nothing in the shell embeds a plugin document (the PDF viewer is an
+    // extension iframe under `whale-extension://`, with its own policy), so
+    // `<object>` / `<embed>` get no sources at all.
+    "object-src 'none'",
     "base-uri 'self'",
   ];
 }

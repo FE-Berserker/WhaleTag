@@ -44,6 +44,7 @@ import { initKnownRoots } from './known-roots';
 import { logInfo } from './log';
 import { decodeWhaleFileUrl } from '../shared/whale-file-url';
 import { buildShellCsp } from '../shared/shell-csp';
+import { whaleFileResponseHeaders } from './whale-file-headers';
 import { createFileRangeResponse } from './protocol-range';
 import { installFrameNavigationGuard } from './frame-navigation';
 import {
@@ -995,10 +996,7 @@ function registerWhaleFileProtocol(): void {
       // target isn't under any root. Symlink resolution happens inside the
       // guard via `realpath`, so a symlink pointing outside also gets rejected.
       assertWithinAllowedRoot(filePath);
-      const headers = new Headers({
-        'Content-Type': mimeForPath(filePath),
-        'Cache-Control': 'no-cache',
-      });
+      const headers = whaleFileResponseHeaders(mimeForPath(filePath));
       return createFileRangeResponse(filePath, request, headers, stat.size);
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);

@@ -28,10 +28,13 @@ describe('buildShellCsp', () => {
 
   it('production: the custom protocols are usable where the shell needs them', () => {
     // Media lightbox streams <video>/<img> over whale-file://; thumbnails and
-    // previews are blob:/data:; the PDF viewer embeds a blob: document.
+    // previews are blob:/data:; the built-in extensions are whale-extension://
+    // iframes. Nothing in the shell embeds a plugin document or builds a
+    // data: frame, so those two sources are closed rather than carried along.
     assert.match(directive(prod, 'img-src'), /whale-file:\/\/\*/);
     assert.match(directive(prod, 'media-src'), /whale-file:\/\/\*/);
-    assert.match(directive(prod, 'object-src'), /blob:/);
+    assert.equal(directive(prod, 'object-src'), "object-src 'none'");
+    assert.equal(directive(prod, 'frame-src'), "frame-src 'self' blob: whale-extension://*");
     assert.match(directive(prod, 'worker-src'), /blob:/);
     assert.equal(directive(prod, 'base-uri'), "base-uri 'self'");
     // Never in a meta policy: ignored there, and logged as an error on load.

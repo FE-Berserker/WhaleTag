@@ -33,7 +33,11 @@ describe('isAllowedSubframeNavigation', () => {
     assert.equal(isAllowedSubframeNavigation('about:blank'), true);
     assert.equal(isAllowedSubframeNavigation('about:srcdoc'), true);
     assert.equal(isAllowedSubframeNavigation('blob:whale-extension://html-viewer/8f3c'), true);
-    assert.equal(isAllowedSubframeNavigation('data:text/html,<b>hi</b>'), true);
+  });
+
+  it('refuses data: frames together with the shell CSP (no frame-src data:)', () => {
+    assert.equal(isAllowedSubframeNavigation('data:text/html,<b>hi</b>'), false);
+    assert.equal(isAllowedSubframeNavigation('data:image/svg+xml,<svg/>'), false);
   });
 
   it('refuses the web, the local disk and anything unparsable', () => {

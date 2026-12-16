@@ -14,10 +14,11 @@
  */
 
 /** Schemes a sub-frame may navigate to. Mirrors the renderer CSP `frame-src`
- *  (`'self' data: blob: whale-extension://*`); `'self'` is covered by the
+ *  (`'self' blob: whale-extension://*`); `'self'` is covered by the
  *  whale-extension scheme for frames and is never a legal target for a
- *  sub-frame of the app shell. */
-const SUBFRAME_SCHEMES = new Set(['about:', 'blob:', 'data:', 'whale-extension:']);
+ *  sub-frame of the app shell. `about:` is listed for the blank frames a
+ *  browsing context passes through while loading. */
+const SUBFRAME_SCHEMES = new Set(['about:', 'blob:', 'whale-extension:']);
 
 /** True when a sub-frame may navigate to `nextUrl`. Anything that fails to
  *  parse is refused. */
