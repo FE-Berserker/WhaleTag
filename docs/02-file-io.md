@@ -25,26 +25,28 @@
 
 | 操作 | 实现路径 |
 |---|---|
-| 重命名 | `fs:rename` → 写 new `wsm.json`/sidecar + delete 旧 |
+| 重命名 | `fs:rename` → 先 rename 文件 / 目录;sidecar 与缩略图随后 best-effort 跟随(跨目录的 sidecar 先写目的端、再按旧值守卫删源条目),同步失败只告警,不让已完成的 rename 失败 |
 | 移动 | `fs:move` 优先 rename;**跨卷 EXDEV** 回退 `fsp.cp(recursive) + fsp.rm`(确保不静默失败) |
 | 复制 | `fs:copy` 二进制复制;sidecar 单独 follow-up 写 |
-| 删除 | 默认走 **`shell.trashItem`**(系统回收站);设置 `deleteToTrash: false` 走 `fs.rm` 永久删除;toast 附"打开回收站"按钮。**没有回收站的卷**先拒绝再删除:[trash-support.ts](../src/main/services/trash-support.ts) 用 `Get-CimInstance Win32_LogicalDisk` 按盘符缓存 DriveType,UNC 路径、映射网络盘(4)、可移动盘(2)与光驱(5)上 `shell.trashItem` 会**永久删除却照样报成功**,所以 `deletePath(…, true)` 在这些卷上抛 `TRASH_UNAVAILABLE`、一个字节都不动;查询失败或类型未知按"有"处理且不缓存(把"有"误判成"无"会让每次删除都变成真永久删除)。渲染层删除前先问 `fs:trashAvailable(paths)`,确认框按实际能力选文案。永久删除(`useTrash=false`)在主进程再过一道原生确认([permanent-delete.ts](../src/main/permanent-delete.ts),见 [docs/13 §7](./13-security.md)):应用内确认通过后先 `fs:confirmPermanentDelete` 登记,`fs:delete` 才不再弹框;没有回收站的卷上不再弹应用内框,直接由主进程弹原生"永久删除"确认。MCP 的 `whale_delete_files` 同样只回收站,这类卷上直接报错。非 Windows 平台恒视为可用 |
-| 打包 | `zipEntries` → Windows 用 PowerShell `Compress-Archive`,其余平台用 `zip -r`。三种外部进程统一 `timeout=120s`、`killSignal=SIGKILL`、`maxBuffer=1MiB`,超时/失败直接上抛,不再让主进程永久等待或无限收集输出。OS 工具先写目标旁唯一 `.tmp-….zip` staging,完整成功后以**不覆盖**方式发布到最终路径(`copyFile` + `COPYFILE_EXCL`,而不是会静默替换既有文件的 `rename`:存在性预检发生在 OS 工具启动之前、最长 120 秒前,期间新出现的同名文件不能被盖掉;撞名时多选打包报"已存在",整文件夹打包自动改用下一个空闲名,复制中途失败连同半成品一起清理),失败清理 staging,不留下阻断同名重试的半个 ZIP,超时/输出上限错误不回显整段 argv 与源路径。POSIX 从**所有源的最近公共父目录**执行(`commonParentDir`),多选跨目录时条目仍保留相对路径;`zip` 未安装时退回 `python3` + 内置 `zipfile` 脚本,布局相同(空目录不入包),fallback 失败保留简洁底层 detail;目标已存在则拒绝,不覆盖。**不跟随越界链接**:`Compress-Archive` / `zip -r` 都会把符号链接 / junction 指向的内容打进归档,而 `assertWithinAllowedRoot` 只校验链接自身的路径——打包前 [fs-write.ts](../src/main/services/fs-write.ts) 的 `assertNoEscapingLinks` 递归遍历全部源(`lstat`,不解析链接),链接目标在位置之外、或指回自己的文件夹树(会让遍历无限展开)时整个打包在外部工具启动前拒绝;指向位置内的链接与悬空链接照常处理 |
+| 删除 | 默认走 **`shell.trashItem`**(系统回收站);设置 `deleteToTrash: false` 走 `fs.rm` 永久删除;toast 附"打开回收站"按钮。**没有回收站的卷**先拒绝再删除:[trash-support.ts](../src/main/services/trash-support.ts) 用 `Get-CimInstance Win32_LogicalDisk` 按盘符缓存 DriveType,UNC 路径、映射网络盘(4)、可移动盘(2)与光驱(5)上 `shell.trashItem` 会**永久删除却照样报成功**,所以 `deletePath(…, true)` 在这些卷上抛 `TRASH_UNAVAILABLE`、一个字节都不动;查询失败或类型未知按"有"处理且不缓存(误判成"无"会让每次删除都变成真永久删除)。渲染层删除前先问 `fs:trashAvailable(paths)`,确认框按实际能力选文案。永久删除(`useTrash=false`)在主进程再过一道原生确认([permanent-delete.ts](../src/main/permanent-delete.ts),见 [docs/13 §7](./13-security.md)):应用内确认通过后先 `fs:confirmPermanentDelete` 登记,`fs:delete` 才不弹框;没有回收站的卷上不弹应用内框,直接由主进程弹原生"永久删除"确认。MCP 的 `whale_delete_files` 同样只回收站,这类卷上直接报错。非 Windows 平台恒视为可用 |
+| 打包 | `zipEntries` → Windows 用 PowerShell `Compress-Archive`,其余平台用 `zip -r`;三种外部进程统一 `timeout=120s`、`killSignal=SIGKILL`、`maxBuffer=1MiB`,超时 / 失败直接上抛,错误不回显整段 argv 与源路径。OS 工具先写目标旁唯一 `.tmp-….zip` staging,完整成功后以**不覆盖**方式发布到最终路径(`copyFile` + `COPYFILE_EXCL`,而不是会静默替换既有文件的 `rename`:存在性预检在 OS 工具启动前,最长 120 秒的窗口内新出现的同名文件不能被盖掉),失败清理 staging,不留阻断同名重试的半个 ZIP;撞名时多选打包报"已存在",整文件夹打包自动改用下一个空闲名(复制中途失败连同半成品一起清理)。POSIX 从**所有源的最近公共父目录**执行(`commonParentDir`),多选跨目录时条目仍保留相对路径;`zip` 未安装时退回 `python3` + 内置 `zipfile` 脚本(布局相同,空目录不入包),fallback 失败保留简洁底层 detail。**不跟随越界链接**:`Compress-Archive` / `zip -r` 都会把符号链接 / junction 指向的内容打进归档,而 `assertWithinAllowedRoot` 只校验链接自身的路径——打包前 [fs-write.ts](../src/main/services/fs-write.ts) 的 `assertNoEscapingLinks` 递归遍历全部源(`lstat`,不解析链接),链接目标在位置之外、或指回自己的文件夹树(会让遍历无限展开)时整个打包在外部工具启动前拒绝;指向位置内的链接与悬空链接照常处理 |
 | 新建 | `createTextFile` / `createDirectory` —— **不覆盖已有**(不可变偏好);文本创建用 `writeFile(..., { flag: 'wx' })` 原子拒绝已存在目标,不靠 `existsSync` 预检查 |
 | 打开 | 优先内置扩展(dispatch 选 `selectExtension`);无匹配走 `shell.openPath`;程序 / 脚本 / 安装包 / 快捷方式(exe、bat、cmd、msi、ps1、js、lnk、url…,按扩展名 + Windows `PATHEXT` + 尾随点空格 / ADS 伪装判定,见 [executable-launch.ts](../src/main/executable-launch.ts))先弹原生确认框,取消则不打开 |
-| 从外部拖入 | `importExternalFiles(files, destDir)`:preload 用 `webUtils.getPathForFile` 取真实拖入项的路径,页面不能传字符串源路径;目标目录过 `assertWithinAllowedRoot`,同名不覆盖(`force: false`) |
+| 从外部拖入 | `importExternalFiles(files, destDir)`:preload 用 `webUtils.getPathForFile` 取真实拖入项的路径,页面不能传字符串源路径;目标目录过 `assertWithinAllowedRoot`,同名不覆盖:同名项经 [`nextAvailableName`](../src/shared/dedupe-name.ts) 自动改名为 `名字 (n).扩展名`,批量复制并发上限 4 |
 
-**批量导入的缓存失效**：`importExternal` 对每个文件并行复制 sidecar / 缩略图，整批结束后只要至少一个文件复制成功，就用首个导入文件路径执行一次 `invalidateRecursiveScan(importedPaths[0])`；该路径的目标父目录与其他成功项相同，因此一次调用会清理目标目录自身及其祖先缓存，不再每个文件各清一遍。全部失败时不新增失效；失效自身失败只记录警告并上抛原有逐文件结果，不会把已复制成功的数据改算成失败。
+**批量导入的缓存失效**：`importExternal` 对每个文件并行复制 sidecar / 缩略图，整批结束后只要至少一个文件复制成功，就用首个导入文件路径执行一次 `invalidateRecursiveScan(importedPaths[0])`；该路径的目标父目录与其他成功项相同，因此一次调用会清理目标目录自身及其祖先缓存。全部失败时不新增失效；失效自身失败只记录警告并上抛原有逐文件结果，不会把已复制成功的数据改算成失败。
 
-> **Toast 严重度(2026-07-22)**:FileList 的 notice 是结构化 `{ text, severity, openTrash? }`,严重度由产生处显式携带(`showNotice(msg, severity?)`,默认 error)——**不再**从本地化文本前缀匹配推断(旧实现在 ja/ko 下前缀为空串恒真 → 错误全显示绿色成功;en/zh 下 moved/packaged 成功反显示红色)。成功:movedToTrash / deletedPermanently(warning) / tagsApplied / movedItems / packaged / importedItems / folderThumbnail·Background Set·Cleared。
+> **Toast 严重度**:FileList 的 notice 是结构化 `{ text, severity, openTrash? }`,严重度由产生处显式携带(`showNotice(msg, severity?)`,默认 error),不从本地化文本前缀匹配推断(前缀匹配在 ja/ko 下恒真 → 错误显示成成功;en/zh 下 moved/packaged 成功反显示红色)。成功:movedToTrash / deletedPermanently(warning) / tagsApplied / movedItems / packaged / importedItems / folderThumbnail·Background Set·Cleared。
 
 **写路径必须经过 `assertWithinAllowedRoot`**(见 §6),保证只能修改已注册位置。
 
 **主进程 IO 性能**(防 UI 冻结):
 
-- `readTextFile`:chardet 只采样前 256KB(不扫整个 buffer);替换字符计数用 `indexOf` 循环(不建百万级 `match` 数组)。多 MB 老编码文件不再冻 UI 数百 ms
+- `readTextFile`:解码与采样策略见 §10(在主线程执行,大型 legacy 编码文件仍可能长占用)
 - `readFileBase64`:Main 用 `Buffer.toString('base64')` 一次编码,供扩展嵌图;避免 Renderer 对大 `Uint8Array` 逐字节转字符串。入口同样过 `assertWithinAllowedRoot`
 - `readFile` / `readTextFile` / `readFileBase64` 仍是**无统一字节上限的整文件读取**:合法大 TIFF / 图片与任意扩展二进制都依赖这条兼容路径,不能用一个武断的小阈值把它们一并拒绝。超大日志应使用 `openNative`;大小限制由具体消费者定义(例如 MCP 文本 16 MiB、全文 PDF 128 MiB),不在这里假装有全局流式保护
+
+**`whale-file://` 文件流协议**:渲染层的 `<img>` / `<video>` / `fetch()` 取文件内容不走 `fs:readFile` 的 base64,而由 [main.ts](../src/main/main.ts) 的 `registerWhaleFileProtocol` 直接以流响应。URL 解码失败回 400;随后**先过不触盘的词法闸** `assertLexicallyWithinAllowedRoot`,再异步 `stat`(只服务普通文件,否则 404;先异步 stat 是为了让不可达的 SMB 共享或卡住的设备节点不会把主线程冻结数秒),最后过完整的 `assertWithinAllowedRoot`(解析 symlink,指向位置外的链接同样被拒);错误消息以 `Refused` 开头时回 403,其余 404。支持单段 `Range: bytes=START-END` / `bytes=START-`(回 206 + `Content-Range` + `Accept-Ranges`),后缀范围、多段范围、越界或格式非法一律回退完整的 200(与 nginx 一致);Node 的 `createReadStream` 经 [protocol-range.ts](../src/main/protocol-range.ts) 适配成带背压、可取消的 Web Stream。MIME 由 [extension-protocol.ts](../src/main/extension-protocol.ts) 的 `mimeForPath` 按扩展名给出(未知为 `application/octet-stream`);每个响应统一带 `Cache-Control: no-cache`、`X-Content-Type-Options: nosniff` 与 `sandbox` CSP([whale-file-headers.ts](../src/main/whale-file-headers.ts)),这样位置里的 HTML / SVG 即使被当作文档加载也不能在同源下执行脚本。
 
 ## 4. 右键菜单
 
@@ -65,12 +67,14 @@
 
 - `setAllowedRoots(roots: string[])` 注册可写根目录
 - `assertWithinAllowedRoot(filePath)` 校验路径位于某个 root 下；**空集合 = 拒绝所有写**（fail-closed）
+- **两阶段路径闸**:`assertWithinAllowedRoot` 先走不触盘的词法闸 `assertLexicallyWithinAllowedRoot`(只归一化字符串:拒绝不在任何 root 下的路径,也拒绝落在应用自身数据目录 `protectedDirs` 里的路径),再解析 symlink 做 realpath 比较。先词法后 realpath 是为了让渲染层传来的 UNC 路径在校验通过前不会先触发 `realpathSync` 打开 SMB 会话(Windows 自动认证 = 凭据哈希外泄);`whale-file://` 协议处理器与 shell reveal 在 `stat` 之前也先过这道词法闸。`setProtectedDirs` 注册应用自身数据目录(持久化存储、已批准命令清单、known-roots 记录都在里面),任何文件通道都不得读写其中——即使某个位置包含它、或经位置内的链接指进去。`isProtectedDir` / `containsProtectedDir` 不触盘,另供 win-share 拒绝共享数据目录本身或它的祖先(共享的 NTFS 授权可继承,见 [docs/22](./22-win-share.md))
 - 对称路径用 `fs.realpathSync` 解析目标；不存在时递归解析最近的存在父目录再拼尾部，防止 symlink 逃逸。`setAllowedRoots` 也对 root 做 `realpathSync`，不可达时回退 `path.resolve`。
 - 大小写按平台归一:win32/darwin 折叠、linux 精确。平台判定与包含检查只有一份实现:[../src/shared/path-fold.ts](../src/shared/path-fold.ts);主进程包装是 [path-fold.ts](../src/main/path-fold.ts),渲染层 [path-util.ts](../src/renderer/services/path-util.ts) 的 `isSameOrDescendant` 只负责解析平台(`process.platform`,浏览器环境下退回 `navigator.userAgent`)再调用同一个 `isSameOrDescendantPath`,所以两侧的多重尾斜杠 / 根路径语义不会漂移
 - **只读位置**(`isReadOnly=true`)由主进程强制:`fs:setAllowedRoots` 的第二个参数携带只读子集,`allowed-roots.ts` 的 `isReadOnlyPath` / `assertWritable` 在写入口(含 sidecar、folderMeta、tagLibrary、修订 API)统一拒绝,渲染层守卫只是第一道闸
-- **读取也受限**:`fs:listDirectory` / `fs:listDirectoryRecursive` / `folderMeta:read` 与文件读取一样过 `assertWithinAllowedRoot` —— 目录枚举能揭示位置外有哪些文件,递归扫描还会把缓存写进 `<dir>/.whale/`,所以不能只防"读内容"。`fs:pathExists` 这个无校验、渲染层从未调用的死通道已删除(暴露面只减不增)。渲染层首次挂载时子 effect 早于 Root 的 `setAllowedRoots`,因此列目录前先 `await waitForAllowedRoots()`。侧车批量读(`sidecar:readManyDetailed` / `sidecar:readForPathsDetailed`)同样受限:目录参数过 `assertWithinAllowedRoot`,路径列表逐个校验,任一路径在位置之外整批拒绝。
-- **位置必须来自用户的选择**:`fs:setAllowedRoots` 不再直接信任渲染层传来的数组。[known-roots.ts](../src/main/known-roots.ts) 在 `<userData>/known-roots.json` 记录"用户真的在原生对话框里选过的目录"(`dialog:openDirectory` 处理器用 `rememberPickedRoot` 记),推送时只放行已知目录,其余丢弃并记 `console.warn`;升级/首装第一次推送做一次性 seed(TOFU)并落盘,首次推送即使是空的也会关闭 seed 窗口(否则首装无位置时被注入者还能后手以 `/` 完成 seed);记录损坏/不可读时按未 seed 重来,路径被目录占用时先改名为 `.corrupt-<时间戳>` 再记录。这样渲染层即使被注入也注册不了 `/`。
+- **读取也受限**:`fs:listDirectory` / `fs:listDirectoryRecursive` / `folderMeta:read` 与文件读取一样过 `assertWithinAllowedRoot` —— 目录枚举能揭示位置外有哪些文件,递归扫描还会把缓存写进 `<dir>/.whale/`,所以不能只防"读内容"。`fs:pathExists` 这类无校验通道不存在(`ipc.test.ts` 钉住不再暴露,暴露面只减不增)。渲染层首次挂载时子 effect 早于 Root 的 `setAllowedRoots`,因此列目录前先 `await waitForAllowedRoots()`(见下文 helper)。侧车批量读(`sidecar:readManyDetailed` / `sidecar:readForPathsDetailed`)同样受限:目录参数过 `assertWithinAllowedRoot`,路径列表逐个校验,任一路径在位置之外整批拒绝。
+- **位置必须来自用户的选择**:`fs:setAllowedRoots` 不直接信任渲染层传来的数组。[known-roots.ts](../src/main/known-roots.ts) 在 `<userData>/known-roots.json` 记录"用户真的在原生对话框里选过的目录"(`dialog:openDirectory` 处理器用 `rememberPickedRoot` 记),推送时只放行已知目录,其余丢弃并记 `console.warn`;升级/首装第一次推送做一次性 seed(TOFU)并落盘,首次推送即使是空的也会关闭 seed 窗口(否则首装无位置时被注入者还能后手以 `/` 完成 seed);记录损坏/不可读时按未 seed 重来,路径被目录占用时先改名为 `.corrupt-<时间戳>` 再记录。这样渲染层即使被注入也注册不了 `/`。
 - **move / copy 两端都校验**：`fs:move` 的 `oldPath` ↔ `newPath`、`fs:copy` 的 `sourcePath` ↔ `destPath` 都过 `assertWithinAllowedRoot`，与 `fs:rename` 对齐。`fs:importExternal` 的 `cp` 使用 `force:false`，避免覆盖 readdir 快照之后出现的同名文件。
+- **元数据目录与位置根不可当作操作对象**:所有文件操作拒绝路径里含 `.whale` 段的用户路径(`assertNotMetaDirPath`);删除 / 重命名 / 移动 / 复制都拒绝 location root 本身(`assertNotLocationRoot`),避免把整个位置当作一个条目挪走。sidecar、folderMeta、tagLibrary、缩略图与递归缓存这些**派生路径**写入前另过 [meta-dir.ts](../src/main/meta-dir.ts) 的 `assertRealMetaPath`:从所属目录到目标逐段 `lstat`,途中有 symlink / junction 就拒绝写入(抛 `MetaDirRedirectedError`);读取与清理用不抛错的 `metaPathIsReal`,经链接到达的索引或缓存按不存在处理。
 
 **renderer 侧 await helper**(`src/renderer/services/allowed-roots.ts`):
 
@@ -78,7 +82,7 @@
 
 为对齐"何时发写 IPC"和"何时根目录到位",提供两个 module-scope helper:
 
-- `setAllowedRootsAndWait(roots)` — `Root.tsx` 用它替代裸的 `ipcApi.setAllowedRoots`,记下 in-flight promise
+- `setAllowedRootsAndWait(roots, readOnlyRoots)` — `Root.tsx` 用它推送根目录(记下 in-flight promise;第二个参数是只读子集,见 §1)
 - `waitForAllowedRoots()` — 子组件在发写 IPC / 列目录前 `await` 它;没有 in-flight 注册时先让出一个 microtask,让同一轮 commit 里父 effect 的注册先落地(Root 的 effect 在子之后同步执行)
 
 不要新增同步 IPC(`sendSync`);`await` 的是已经 in-flight 的同一个 promise,不增加 round trip。完整原因 + 替代方案评估见 [docs/09-known-issues.md §14](./09-known-issues.md)。
@@ -108,11 +112,11 @@ atomicWriteText(path, data, { mode? }) / atomicWriteJson(path, value, { mode? })
 
 **读语义:`ENOENT` 与空白文件视为"没有已保存数据"**。`wsd.json` 的读取入口 `loadWsd(dirPath)` 在文件缺失或内容为空白时返回 `null`(空白文件可由后续写入重建);非空的 JSON 解析失败、结构不合法(`Invalid aggregated sidecar format: <path>`)、以及非 ENOENT 的 IO 错误(权限 / EIO / 共享冲突)一律上抛,绝不会被当成"空数据"覆盖。这条约束防止把读失败误判为不存在 → 迁移或覆盖写回时抹掉真实元数据。
 
-**写入失败保护与读取降级是两条不同路径**:sidecar 写入 / 修改遇到损坏或 IO 错误仍直接向调用者报错并保留原件;索引器 `readSidecars` 对坏目录记录 warning、以无 stored tags 继续索引文件;批量展示 `readSidecardsForPaths` 用 `Promise.allSettled` 跳过失败目录并返回其余健康结果,不让一个坏目录拖垮整个 location 或视图。
+**写入失败保护与读取降级是两条不同路径**:sidecar 写入 / 修改遇到损坏或 IO 错误仍直接向调用者报错并保留原件;索引器 `readSidecars` 对坏目录记录 warning、以无 stored tags 继续索引文件;批量展示 `readSidecardsForPathsDetailed` 用 `Promise.allSettled` 跳过失败目录并返回其余健康结果,不让一个坏目录拖垮整个 location 或视图。
 
 **损坏可见、恢复需确认**:UI 使用 detailed read,在健康数据正常展示的同时报告 `corrupt`(非法 JSON/结构,含 SHA-256)或 `unreadable`(IO)并保留持久 warning。只有用户对 corrupt 项确认后才调用恢复:Main 在 allowedRoots 与目录锁内重读并核对指纹,以 `wx` 排他写入 `wsd.json.corrupt-<时间>-<指纹>.bak` 保存捕获的原字节,再把可读取的 legacy 标签合并进新的有效聚合(legacy 文件本身不删除/不改动);指纹变化、已合法/空白/缺失均零写。失败保留原件和备份;成功后 UI 可定位备份并刷新。恢复保留 legacy 原文件时,删除最后一个标签会保留空聚合作为屏障,避免下次读取重新导入 legacy;无 legacy 的空目录仍删除空聚合。**legacy 迁移只删"确实解析成功"的文件**:[sidecar.ts](../src/main/sidecar.ts) 的 `readLegacySidecars` 把非法 JSON / 非对象文档归入 `corrupt`,迁移时只 `rm` 已解析路径,并把坏文件重命名为 `<name>.json.corrupt-<时间戳>`(字节原样保留,改名后不再匹配 `.json` 扫描,迁移不会反复重跑);重命名失败则留在原地并记录 warning,下次读取再试,绝不删除。
 
-**读-改-写路径:损坏 ≠ 空**。`wsm.json`(folder-meta)的展示读取仍是宽松策略:缺失 / 非法都返回空(`folder-meta.ts`),它只是视图偏好。`wtaglib.json`(per-location 标签库)的展示读取只把**缺失**当空(`tag-library.ts` 的 `readTagLibrary`);文件不可读 / JSON 损坏 / 外形不符一律带路径抛错,渲染层 `LocationTagLibraryContextProvider` 捕获后清空展示并提示(`tagLibraryLoadFailed`),不再把损坏的标签库伪装成"没有描述"。但**写入路径不再复用宽松读取**:`writeFolderMeta` / `setTagLibraryDescription` / `clearTagLibraryDescription` 经 [merge-read.ts](../src/main/merge-read.ts) 的 `readJsonForMerge` 取合并基底 —— 文件缺失返回 `null`(从空开始);JSON 损坏或外形不符时把原文件**隔离**为同目录 `<name>.corrupt-<ISO 时间戳>`(字节原样保留,永不删除),记录 warning 后从空开始,因此一次单字段修改不会把其余 tags / color / description / perspective 一起抹掉;非 ENOENT 的 IO 错误(权限 / EIO / 共享冲突)直接**上抛**,绝不当"空"覆盖。`wsd.json` 承载文件级标签,沿用更严格的 §7 策略(损坏上抛 + UI 确认恢复),不容许任何降级。
+**读-改-写路径:损坏 ≠ 空**。`wsm.json`(folder-meta)的展示读取仍是宽松策略:缺失 / 非法都返回空(`folder-meta.ts`),它只是视图偏好。`wtaglib.json`(per-location 标签库)的展示读取只把**缺失**当空(`tag-library.ts` 的 `readTagLibrary`);文件不可读 / JSON 损坏 / 外形不符一律带路径抛错,渲染层 `LocationTagLibraryContextProvider` 捕获后清空展示并提示(`tagLibraryLoadFailed`),不把损坏的标签库伪装成"没有描述"。但**写入路径不复用宽松读取**:`writeFolderMeta` / `setTagLibraryDescription` / `clearTagLibraryDescription` 经 [merge-read.ts](../src/main/merge-read.ts) 的 `readJsonForMerge` 取合并基底 —— 文件缺失返回 `null`(从空开始);JSON 损坏或外形不符时把原文件**隔离**为同目录 `<name>.corrupt-<ISO 时间戳>`(字节原样保留,永不删除),记录 warning 后从空开始,因此一次单字段修改不会把其余 tags / color / description / perspective 一起抹掉;非 ENOENT 的 IO 错误(权限 / EIO / 共享冲突)直接**上抛**,绝不当"空"覆盖。`wsd.json` 承载文件级标签,沿用更严格的 §7 策略(损坏上抛 + UI 确认恢复),不容许任何降级。
 
 ## 8. redux-persist(主进程 IO)
 
@@ -124,7 +128,7 @@ atomicWriteText(path, data, { mode? }) / atomicWriteJson(path, value, { mode? })
 
 **调用链**：renderer `storage.getItem/setItem` → `window.whale.persistRead / persistWrite` → `ipcRenderer.invoke('persist:read' / 'write')` → main `persistRead / persistWrite`。
 
-主进程按需解析 `persistDir()`，读取用 `fsp.readFile`，写入走 `atomicWriteText`（tmp + datasync + rename）；每会话首次写前备份一次，除 `ENOENT` 外的错误均上抛。
+主进程按需解析 `persistDir()`，读取用 `fsp.readFile`，写入走 `atomicWriteText`（tmp + datasync + rename）；除 `ENOENT` 外的错误均上抛（`.bak` 见下文）。
 
 **日志与删除**：`persist-storage.ts` 不为每次 read/write 打日志，真实 IO 失败保留 `console.error`。`persistDelete` 只把 `ENOENT` 视为已删除；EPERM / EBUSY / EIO 等错误记录后重新抛出，避免 redux-persist 误判 purge 成功、下次启动复活旧状态。
 
@@ -134,7 +138,7 @@ atomicWriteText(path, data, { mode? }) / atomicWriteJson(path, value, { mode? })
 
 **一次性 `.bak`**:`persistWrite` 在本次会话第一次成功写盘前,若主文件已存在则 `fsp.copyFile` 到同目录 `<key>.json.bak`(每进程每 key 只做一次;备份失败只 warn,不阻塞写)。这给"读到损坏 JSON"或误覆盖留一个最近可用的副本;`.bak` 不参与读取,也不自动恢复。
 
-**写盘节流**:`persistConfig.throttle = 1000`(毫秒),把连续 dispatch(打字、拖拽)合并进一次 `setItem`;`extensions` reducer 的 `SET_FILE_EDIT_STATE` 在 dirty/saving 未变化时返回原 state,避免无意义的 slice 更新。原子写仍是 `writeFile(.tmp)` + `rename` + `datasync`。
+**写盘节流**:`persistConfig.throttle = 1000`(毫秒),把连续 dispatch(打字、拖拽)合并进一次 `setItem`;`extensions` reducer 的 `SET_FILE_EDIT_STATE` 在 dirty/saving 未变化时返回原 state,避免无意义的 slice 更新。
 
 **白名单**(`configureStore.ts`):`locations` / `settings` / `taglibrary` / `workflow` / `recent` / `savedsearches` / `extensions`。`extensions` 走 `createTransform` 只持久化 `userDefaults` + `enabledOverrides`,运行时 `registry` 重新加载。
 
@@ -146,14 +150,14 @@ atomicWriteText(path, data, { mode? }) / atomicWriteJson(path, value, { mode? })
 
 完整列表见 [docs/09-known-issues.md](./09-known-issues.md);本模块重点:
 
-- `electron .` 直启时 `app.getName()` 退化为 `"Electron"` → userData 落到 `AppData/Roaming/Electron/`,与打包应用两套入口。修:`pinUserDataToProductName()` 在 `whenReady` 之前 pin 到 `WhaleTag`
+- `electron .` 直启时 `app.getName()` 退化为 `"Electron"` → userData 落到 `AppData/Roaming/Electron/`,与打包应用两套入口。修:`pinUserDataToProductName()` 在 `whenReady` 之前 pin 到 `WhaleTag`([docs/01 §4](./01-architecture.md))
 - atomic-write 缺 fsync/datasync 可能在掉电时丢数据 → 必须 `fd.datasync()`
 - `assertWithinAllowedRoot` symlink 逃逸 → 必须 `realpathSync` 解析
-- redux-persist settings slice 被 skip rehydration → 关闭重启回默认值 → 根因是 `sanitizeKeybindings` 这类总返回新对象,要看 `autoMergeLevel1` 行为
+- redux-persist settings slice 被 skip rehydration → 关闭重启回默认值 → 根因是 `sanitizeKeybindings` 这类总返回新对象(见 §8 `autoMergeLevel1`)
 - Windows `explorer /select,path` 用 `child_process.execFile` 加引号会被 comma 拆分 → 改 `shell.showItemInFolder`
 
 ## 10. 持久化与 IO 边界
 
-- **persist 写入**：异步 IPC + async fs，`persistConfig.throttle = 1000` 限制写频率，flush 时每次仍整包重写；close 前 `persistor.flush()` 等待完成。当前以可靠落盘优先，不做内容级去重。
-- **`fs:readTextFile` 主线程解码**：整文件 jschardet + iconv + 两遍 U+FFFD 计数都在主事件循环，大型 legacy 编码文件会造成长占用。
+- **persist 写入**：写频率与 flush 握手见 §8；flush 时每次仍整包重写，当前以可靠落盘优先，不做内容级去重。
+- **`fs:readTextFile` 主线程解码**（[text-decode.ts](../src/main/text-decode.ts) 的 `decodeTextBuffer`）：整文件先按 UTF-8 解码，结果里没有 U+FFFD、没有 NUL 就直接返回；需要回退时 jschardet 只采样前 256 KiB（不扫整个 buffer），iconv 解码整文件，U+FFFD 只在要比较两种解码时才计数，且用 `indexOf` 循环（不建百万级 `match` 数组）。这些都在主事件循环，大型 legacy 编码文件仍可能造成长占用。
 - **目录锁**:`dir-lock.ts` 以 `path.resolve` + `foldPath` 统一路径别名的 key；已 settled 的链尾自删，Map 只保留仍有活跃任务的 key。

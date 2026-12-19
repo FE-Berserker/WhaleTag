@@ -34,7 +34,7 @@
 └────────────────────────────────────────────────────┘
 ```
 
-**Shared 层** (`src/shared/`):纯逻辑 + 类型,与进程无关,可以直跑 node:test。共 18 个模块:ipc-types、whale-meta、smart-tags、tags、extension-types、extension-requests、lan-types、mcp-types、shell-types、shell-csp、path-fold、search-query、date-utils、dedupe-name、name-collator、recursive-limits、whale-file-url、ipc-contract.typecheck;视角 / 领域纯逻辑(kanban、calendar、mapique、tag-colors、recursive-entries、knowledge-graph、tagcloud、gantt、lunar、gcj02 等)在 `src/renderer/domain/`(见 §13)。
+**Shared 层** (`src/shared/`):纯逻辑 + 类型,与进程无关,可以直跑 node:test。共 21 个模块:ipc-types、whale-meta、smart-tags、tags、trash、extension-types、extension-requests、mcp-types、win-share-types、win-share-rules、share-messages、shell-types、shell-csp、path-fold、search-query、date-utils、dedupe-name、name-collator、recursive-limits、whale-file-url、ipc-contract.typecheck;视角 / 领域纯逻辑(kanban、calendar、mapique、tag-colors、recursive-entries、knowledge-graph、tagcloud、gantt、lunar、gcj02 等)在 `src/renderer/domain/`(见 §13)。
 
 ## 2. 元数据目录 `.whale/`
 
@@ -52,6 +52,8 @@ folder/
     ├── wst.jpg                 # 文件夹缩略图
     ├── wsb.jpg                 # 文件夹背景(1024px)
     ├── revisions/              # 修订历史备份(<basename>/<ts>.<ext>)
+    ├── wss.json                # 共享说明(共享这个文件夹的 WhaleTag 写的,见 docs/22)
+    ├── messages/              # 共享文件夹的留言(一条一个 json,见 docs/22 §8)
     └── _migration-state.json   # 一次性数据迁移标志
 ```
 
@@ -66,11 +68,11 @@ folder/
 
 [src/main/main.ts](../src/main/main.ts) 的关键钩子:
 
-- **`pinUserDataToProductName()`**:`app.whenReady()` **之前** 调 `app.setPath('userData', ...)` + `app.setName(...)`,强制 `userData` 落到 `%APPDATA%/WhaleTag/`。直接 `electron .` 不经 npm 时不调这条会让 `app.getPath('userData')` 退化为 `AppData/Roaming/Electron/`,跟打包应用分两套 userData,"无法保存"的错觉根因
+- **`pinUserDataToProductName()`**:`app.whenReady()` **之前** 调 `app.setPath('userData', ...)` + `app.setName(...)`,强制 `userData` 落到 `%APPDATA%/WhaleTag/`。少了这一步 `app.getPath('userData')` 会退化为 `AppData/Roaming/Electron/`,跟打包应用分两套 userData,"无法保存"的错觉根因
 - **单实例锁**:紧跟其后 `app.requestSingleInstanceLock()`;拿不到锁的第二个进程 `app.quit()` 且**不进入** `bootstrap()`,避免重复注册 IPC handler、并发写同一个 `index.db` / `wsd.json`、抢 MCP 端口;持锁实例收到 `second-instance` 就把窗口 `restore/show/focus`(窗口已销毁则重建)。锁文件在 `userData` 内,所以必须在 `pinUserDataToProductName()` 之后取
 - **CSP**:`onHeadersReceived` 设 renderer CSP(`default-src 'self'; img-src 'self' https: http: data: blob: ...`;`whale-extension://` 响应跳过,见 §3)
-- **whale-file 网关**:`protocol.handle('whale-file')` 经 `assertWithinAllowedRoot` 后从磁盘 Range 读;Range 逻辑抽到 `protocol-range.ts`(`createFileRangeResponse`)
-- **冷启动惰性加载**:pdfjs-dist(~1MB+)与 ffmpeg-static **不在** main.ts 顶层 import——pdfjs 经 `nodeRequire`(`createRequire(__filename)`)在首次 PDF 缩略图 / 全文抽取时才 load([src/main/fulltext.ts](../src/main/fulltext.ts) 与 [src/main/thumb-render.ts](../src/main/thumb-render.ts) 的 `getPdfjs()`),ffmpeg-static 只为诊断日志惰性 `import()`([src/main/main.ts](../src/main/main.ts))。sharp / better-sqlite3 / @napi-rs/canvas 仍随 `./ipc` eager 加载(IPC handler 启动即要用)。
+- **whale-file 网关**:`protocol.handle('whale-file')` 依次过不触盘的词法闸 `assertLexicallyWithinAllowedRoot`、异步 `stat`、完整的 `assertWithinAllowedRoot`,再从磁盘按 Range 读(只认单段 `bytes=` 范围);Range 逻辑在 [protocol-range.ts](../src/main/protocol-range.ts)(`createFileRangeResponse`),统一响应头在 [whale-file-headers.ts](../src/main/whale-file-headers.ts);细节见 [docs/02 §3](./02-file-io.md)
+- **冷启动惰性加载**:pdfjs-dist(~1MB+)与 ffmpeg-static **不在** main.ts 顶层 import——pdfjs 经 `nodeRequire`(`createRequire(__filename)`)在首次 PDF 缩略图 / 全文抽取时才 load([src/main/fulltext.ts](../src/main/fulltext.ts) 与 [src/main/thumb-render.ts](../src/main/thumb-render.ts) 的 `getPdfjs()`);ffmpeg-static 在 [src/main/thumbnail.ts](../src/main/thumbnail.ts) 顶层引入、随该域模块(经 `./ipc`)加载,`main.ts` 另有一处诊断用的惰性 `import()`;sharp / @napi-rs/canvas / exifr / jschardet / iconv-lite 经 [src/main/lazy-native.ts](../src/main/lazy-native.ts) 在首次使用时 `nodeRequire`,better-sqlite3 只在索引 utilityProcess 内加载([index-worker.ts](../src/main/index-worker.ts) → [index-db.ts](../src/main/index-db.ts))——这两类都不随主进程 `./ipc` eager 加载。
 
 ## 5. 渲染层桥
 
@@ -78,7 +80,7 @@ folder/
 
 - **所有 FS 操作** = `invoke('fs:*' | 'sidecar:*' | 'thumbnail:*' | ...)`
 - **主进程 → 渲染层事件**:`index:progress` / `fs:dirChanged` / `window:maximizeChange` / `app:update-*` / `app:request-flush`,preload 各自暴露 `onX(cb)` 返回 unsubscribe。**均为固定通道,不泛化整桥**
-- **redux-persist**:`persistRead/persistWrite/persistDelete` 异步 IPC(主进程 `writeFile(.tmp) + rename` + `datasync`;Chromium localStorage 异步 flush 在 OS 强杀 / 3s close-fallback 时会丢数据)。读失败上抛并暂停自动保存,写盘每会话保留一份 `.bak`,从旧 localStorage 迁移成功后即删除旧 blob;详见 [docs/02-file-io.md §8](./02-file-io.md)
+- **redux-persist**:`persistRead/persistWrite/persistDelete` 异步 IPC,主进程 `atomicWriteText` 原子落盘(Chromium localStorage 异步 flush 在 OS 强杀 / 8s close-fallback 时会丢数据);读失败 / `.bak` / localStorage 迁移等语义见 [docs/02 §8](./02-file-io.md)
 
 ## 6. 状态管理
 
@@ -93,24 +95,24 @@ CurrentLocation → DirectoryContent → DirectoryTreeRefresh
   → ConfirmDialog → IOActions → LocationIndex → TagMeta → LocationTagLibrary → ExtensionContext
 ```
 
-`DirectoryContentContextProvider` 是**单一数据源**,统一供给所有 9 视角,详见 [docs/08-data-depth.md](./08-data-depth.md)。
+`DirectoryContentContextProvider` 是**单一数据源**,统一供给所有 9 个常规文件视角,详见 [docs/08-data-depth.md](./08-data-depth.md)。
 
 ## 7. 安全模型
 
 - `contextIsolation: true` `nodeIntegration: false` `sandbox: true`
 - 渲染层**永不**直接碰 Node,只经 `window.whale`
-- 文件 IO 的 IPC 入口在 [src/main/ipc/](../src/main/ipc/)(按域拆分:fs-read / fs-write / fs-roots / dialogs / shell / search-index / meta / thumbnails / extensions / window / persist / lan / app);读写**核心**在 [src/main/services/](../src/main/services/)(`fs-read.ts` / `fs-write.ts`,桌面 IPC 与 MCP 工具共用同一实现,写侧的 `assertWithinAllowedRoot` / 只读 / 自身子树守卫留在核心函数内)。通道的参数 / 返回值契约试点在 [ipc-types.ts](../src/shared/ipc-types.ts) 的 `IpcChannels`(`fs:listDirectory` / `fs:readTextFile` / `app:getVersion`):主进程用 [typed.ts](../src/main/ipc/typed.ts) 的 `typedHandle` 注册、preload 用 `invokeChannel` 调用,渲染层 `WhaleApi` 的同名方法引用同一份类型;`ipc-contract.typecheck.ts` 在 `npm run type-check` 里钉住传错参数 / 写错返回值的反例
+- 文件 IO 的 IPC 入口在 [src/main/ipc/](../src/main/ipc/)(按域拆分:fs-read / fs-write / fs-roots / dialogs / shell / search-index / meta / thumbnails / extensions / window / persist / win-share / app / mcp([src/main/mcp/ipc-mcp.ts](../src/main/mcp/ipc-mcp.ts)));`fs-roots` 在 `setAllowedRoots` 之前先经 known-roots(`acceptRootsFromRenderer`)过滤,只有用户实际选取过的目录才成为位置 root;读写**核心**在 [src/main/services/](../src/main/services/)(`fs-read.ts` / `fs-write.ts`,桌面 IPC 与 MCP 工具共用同一实现,写侧的 `assertWithinAllowedRoot` / 只读 / 自身子树守卫留在核心函数内)。通道的参数 / 返回值契约试点在 [ipc-types.ts](../src/shared/ipc-types.ts) 的 `IpcChannels`(`fs:listDirectory` / `fs:readTextFile` / `app:getVersion`):主进程用 [typed.ts](../src/main/ipc/typed.ts) 的 `typedHandle` 注册、preload 用 `invokeChannel` 调用,渲染层 `WhaleApi` 的同名方法引用同一份类型;`ipc-contract.typecheck.ts` 在 `npm run type-check` 里钉住传错参数 / 写错返回值的反例
 - 扩展 iframe sandbox = `allow-same-origin allow-scripts allow-modals allow-downloads`;渲染层宿主只接受 `event.source === iframe.contentWindow` **且** `event.origin === whale-extension://<extId>` 的消息(共享层 `extensionOrigin`),主进程 `will-frame-navigate` 把子 frame 钉在 `whale-extension:` / `about:` / `blob:` / `data:`
 - 外部链接走 `shell.openExternal` / 系统浏览器,不在扩展内跳转
-- 局域网只读访问(docs/22)是**另一个**网络面:主进程在临时端口上开 HTTP 服务,只接受私网来源与字面 IP 的 Host,只提供只读 API 与 `dist/mobile` 静态资源;它不复用 `whale-file://` 协议、也不经过 `window.whale` 桥,写 / 删 / 打标路径一概不存在
+- Windows 文件夹共享([docs/22](./22-win-share.md))不是应用自带的网络面:主进程只在用户点「应用」时以 UAC 提权跑一段 PowerShell,把文件夹交给 Windows 自己的 SMB 服务共享(共享名 / 访问用户 / 密码),局域网访问由系统提供;WhaleTag 自身除回环地址上的本地 MCP 服务外没有任何网络监听(「添加网络位置」的计算机发现是主进程主动发起的出站 TCP 连接——本机网段各地址的 445 端口,只连不监听)
 
 ## 8. 构建 / 打包
 
 ```bash
 npm ci
 npx electron-rebuild -f -o better-sqlite3  # 安装及 Electron 升级后执行（docs/09 §4）
-npm run dev          # main watch + 渲染层 dev server(:4002) + mobile watch + electronmon
-npm run build        # 生产构建 → release/app/dist/{main,renderer,extensions,mobile}
+npm run dev          # main watch + 渲染层 dev server(:4002) + electronmon
+npm run build        # 生产构建 → release/app/dist/{main,renderer,extensions}
 npm start            # 跑生产构建
 npm run package      # electron-builder 当前平台
 npm run package:win  # NSIS / :mac DMG / :linux AppImage
@@ -119,11 +121,11 @@ npm run type-check   # tsc -p tsconfig.node.json && tsc -p tsconfig.web.json
 npm test             # pretest 先跑 type-check，再由 electron 执行 node:test
 ```
 
-`.erb/configs/webpack.config.{main,renderer,mobile}.{dev,prod}.ts` 多目标;原生模块靠 webpack externals + builder `asarUnpack`。基础配置在 [`webpack.config.base.ts`](../.erb/configs/webpack.config.base.ts) 的 `createBase({ esnext })`——**renderer 与 mobile 传 `esnext: true`**(让动态 `import()` 成为分割点);**主进程 / 扩展必须 CommonJS**(ESM 下 webpack 会把 `createRequire(__filename)` stub 成 undefined,详见 [docs/09 §19](./09-known-issues.md))。移动端是独立的浏览器 bundle(target `web`、入口 `src/mobile/main.tsx` → `dist/mobile`),由主进程的局域网服务同源提供,没有独立 dev server;`npm run build` 与 `npm run dev` 都已包含它的构建 / watch(见 [docs/22](./22-lan-access.md))。dev / prod 两份配置只在真正不同的地方分叉:`webpack.config.{main,mobile}.dev.ts` 都是 `merge(prod, { mode, devtool, output: { clean: false } })`,prod 文件是 entries / output / externals 的唯一来源(renderer 的 dev / prod 因 style-loader / HMR / devServer 与 MiniCss / contenthash / CSP 而有意分开)。类型检查不走 webpack:`npm run type-check` 跑 `tsconfig.node.json`(主进程 + shared + scripts + `.erb/configs`,只加载 ECMAScript 库)与 `tsconfig.web.json`(renderer + extensions + mobile + shared,`moduleResolution: bundler`)两个 project;根 `tsconfig.json` 只给 ts-node(测试)与 ts-loader(transpileOnly)用。lint 是 ESLint 9 flat config(`eslint.config.js`),非测试源码开着 type-aware 规则,同样以这两个 project 为准。
+`.erb/configs/` 下 main / renderer / extensions 各一份 webpack 配置,main 与 renderer 再分 dev / prod;原生模块靠 webpack externals + builder `asarUnpack`。基础配置在 [`webpack.config.base.ts`](../.erb/configs/webpack.config.base.ts) 的 `createBase({ esnext })`——**renderer 传 `esnext: true`**(让动态 `import()` 成为分割点);**主进程 / 扩展必须 CommonJS**(ESM 下 webpack 会把 `createRequire(__filename)` stub 成 undefined,详见 [docs/09 §19](./09-known-issues.md))。dev / prod 两份配置只在真正不同的地方分叉:`webpack.config.main.dev.ts` 是 `merge(prod, { mode, devtool, output: { clean: false } })`,prod 文件是 entries / output / externals 的唯一来源(renderer 的 dev / prod 因 style-loader / HMR / devServer 与 MiniCss / contenthash / CSP 而有意分开)。类型检查不走 webpack:`npm run type-check` 跑 `tsconfig.node.json`(主进程 + shared + scripts + `.erb/configs`,只加载 ECMAScript 库)与 `tsconfig.web.json`(renderer + extensions + shared,`moduleResolution: bundler`)两个 project;根 `tsconfig.json` 只给 ts-node(测试)与 ts-loader(transpileOnly)用。lint 是 ESLint 9 flat config(`eslint.config.js`),非测试源码开着 type-aware 规则,同样以这两个 project 为准。
 
-**renderer 代码分割**:`FileList` / `TaskView` / `SettingsDialogProvider` / `MainLayout` 里的视角组件 `React.lazy` + `<Suspense>`;`SearchBar` 的 `AdvancedSearchDialog` 首次点击才 `lazy` 加载,`advancedEverOpened` 让它在首次打开后保持挂载(关闭再开保留已填输入);`MainLayout` 的 `ExtensionViewPanel` 仅在 `activeView` 为扩展页时加载。这些 lazy 边界都有失败恢复:高级搜索加载失败时工具栏按钮改为重试,扩展页加载失败时保留 `ExtensionTabBar` 并可切换标签或点重试,设置页加载失败时在弹窗内给出重试/关闭(重试会重新创建 lazy 组件,失败不缓存);`Suspense` 的 fallback 不铺白屏,避免一次 chunk 404 把主界面卡死。echarts(Calendar / TagCloud / FolderViz)、leaflet(Mapique)、@xyflow(KnowledgeGraph)各自独立异步 chunk,`FileList` 视角与这些既有边界不变;具体 chunk 体积以当前构建输出为准。`webpack.config.renderer.prod.ts` 的 `output.clean: true` 每次构建清掉旧 contenthash chunk,不累积进安装包。
+**renderer 代码分割**:`FileList` / `TaskView` / `SettingsDialogProvider` / `MainLayout` 里的视角组件 `React.lazy` + `<Suspense>`;`SearchBar` 的 `AdvancedSearchDialog` 首次点击才 `lazy` 加载,`advancedEverOpened` 让它在首次打开后保持挂载(关闭再开保留已填输入);`MainLayout` 的 `ExtensionViewPanel` 仅在 `activeView` 为扩展页时加载。这些 lazy 边界都有失败恢复:高级搜索加载失败时工具栏按钮改为重试,扩展页加载失败时保留 `ExtensionTabBar` 并可切换标签或点重试,设置页加载失败时在弹窗内给出重试/关闭(重试会重新创建 lazy 组件,失败不缓存);`Suspense` 的 fallback 不铺白屏,避免一次 chunk 404 把主界面卡死。echarts(Calendar / TagCloud / FolderViz)、leaflet(Mapique)、@xyflow(KnowledgeGraph)各自独立异步 chunk。`webpack.config.renderer.prod.ts` 的 `output.clean: true` 每次构建清掉旧 contenthash chunk,不累积进安装包。
 
-**dev 启动硬约束**(反复踩过的坑,先看完):
+**dev 启动硬约束**(反复踩过的坑):
 
 ```bash
 unset ELECTRON_RUN_AS_NODE              # 必须清,残留会让 Electron 退化为 Node 解释器
@@ -134,13 +136,13 @@ npm run dev
 
 **症状速查**:见到 `Cannot read properties of undefined (reading 'registerSchemesAsPrivileged')`、或 `process.type === undefined`、或 `require('electron')` 拿到字符串 —— 90% 是 `ELECTRON_RUN_AS_NODE=1` 残留,**先 unset 再查版本兼容**。
 
-**扩展 dist 同步警告**:Electron 在运行时加载的是 `release/app/dist/extensions/<id>/`(见 [`src/main/ipc/extensions.ts`](../src/main/ipc/extensions.ts) `loadExtensionRegistry` 路径),**不是 `src/extensions/<id>/`**。改任何 `src/extensions/*/` 下的 **HTML / CSS / 静态资源**,必须重跑:
+**扩展 dist 同步警告**:Electron 在运行时加载的是 `release/app/dist/extensions/<id>/`(见 [`src/main/ipc/extensions.ts`](../src/main/ipc/extensions.ts) `loadExtensionRegistry` 路径),**不是 `src/extensions/<id>/`**。改任何 `src/extensions/*/` 下的 **HTML / CSS / TS / 静态资源**后必须重跑:
 
 ```bash
 npm run build:extensions       # 重新生成 release/app/dist/extensions/<id>/
 ```
 
-否则 iframe 会加载过期资源，出现 DOM 引用异常或白屏。**`npm run dev` 启动时会构建一次扩展，但不 watch `src/extensions/`**。运行期间修改扩展的 HTML / CSS / TS / 静态资源后，必须重跑 `build:extensions`，再按 `Ctrl+R` 刷新 iframe 或重启窗口；扩展不会热替换。
+再按 `Ctrl+R` 刷新 iframe 或重启窗口（扩展不会热替换）；不重跑则 iframe 加载的是过期资源，出现 DOM 引用异常或白屏。`npm run dev` 启动时会构建一次扩展，但**不 watch `src/extensions/`**。
 
 ## 9. 扩展初始化错误上报
 
@@ -150,13 +152,13 @@ npm run build:extensions       # 重新生成 release/app/dist/extensions/<id>/
 
 ## 10. 测试命令
 
-`electron --test`(Node test runner,经 ts-node)跑 `src` + `scripts` 下所有 `*.test.ts(x)`;规模随迭代增长,以 `npm test` 输出的 suites / tests 计数为准(不在此处写死数字,免得过期)。
+`electron --test`(Node test runner,经 ts-node)跑 `src` + `scripts` 下所有 `*.test.ts(x)`;规模随迭代增长,以 `npm test` 输出的 suites / tests 计数为准。
 
 - **自动发现**:[scripts/run-tests.cjs](../scripts/run-tests.cjs) 用 glob 枚举全部测试文件交给 `electron --test`——**新增测试无需改 package.json**。
-- **默认并行**:`--test-concurrency = min(6, ceil(cpu/2))`(留一半 CPU 给机器,套件里相当一部分用例在等定时器,2 个 worker 也有收益);`WHALE_TEST_CONCURRENCY` 覆盖(上限 64,`1` = 严格串行)。并行意味着**测试之间不得共享进程级状态**:端口用 `listen(0)`,临时目录用 `mkdtemp`。
+- **默认并行**:`--test-concurrency = min(6, ceil(cpu/2))`(留一半 CPU 给机器);`WHALE_TEST_CONCURRENCY` 覆盖(上限 64,`1` = 严格串行)。并行意味着**测试之间不得共享进程级状态**:端口用 `listen(0)`,临时目录用 `mkdtemp`。
 - **看门狗兜底**：某个 worker 4 分钟无输出（`WHALE_TEST_STALL_MS` 可调）即杀掉整棵进程树，并自动按 `WHALE_TEST_CONCURRENCY=1` 串行重跑一次；整套另有 30 分钟硬上限，reporter 用 `spec`。
 - **ABI 前置检查**:runner 启动前先调 `scripts/check-native-abi.cjs`,`better-sqlite3` 无法被当前 Electron 加载就直接退出并打印修法(见 [docs/09 §4](./09-known-issues.md)),不让几十个索引用例各报一次 `NODE_MODULE_VERSION`。
-- **`pretest` 闸门**:`npm test` 先跑 `npm run type-check`（两个 tsconfig project）；类型回归当场红。`build:*` 都带 `transpileOnly`,pretest 是唯一的类型校验点。
+- **`pretest` 闸门**:`npm test` 先跑 `npm run type-check`；类型回归当场红。`build:*` 都带 `transpileOnly`,pretest 是唯一的类型校验点。
 - **静态检查口径**:除 `strict` 外,`tsconfig.json` 还开 `noImplicitReturns` / `noFallthroughCasesInSwitch` / `forceConsistentCasingInFileNames` / `noImplicitOverride`;ESLint 的 `@typescript-eslint/no-explicit-any` 对**生产源码**报错(测试文件豁免,只剩带注释说明的显式 disable)。`scripts/check-version-sync.test.ts` 守住 `package.json` 与 `release/app/package.json` 的版本号一致。
 
 ## 11. 设置面板
@@ -172,12 +174,12 @@ npm run build:extensions       # 重新生成 release/app/dist/extensions/<id>/
 | 通知 | `notifications` | `NotificationsSection` |
 | 标签与工作流 | `tags` | `TagsSection`(内嵌 `WorkflowManagerDialog`) |
 | MCP 服务器 | `mcp` | `McpSection`(本地 MCP 服务,docs/21) |
-| 局域网 | `lan` | `LanSettings`(只读局域网访问,docs/22) |
+| 文件夹共享 | `share` | `WinShareSection`(Windows 文件夹共享,docs/22) |
 | 命令 | `commands` | `UserCommandsSection` |
 | 高级 | `advanced` | `AdvancedSection`(内嵌 `ExtensionsSection` + `FulltextSection`) |
 | 关于 | `about` | `UpdateSection` |
 
-侧栏(`Sidebar.tsx`)底栏只剩 4 个图标:回收站 / 新建 Excalidraw / 新建 Drawio / 设置。`WorkflowManagerDialog` 由 SettingsDialog 在 `tags` 分类 stateful 渲染。
+侧栏(`Sidebar.tsx`)底栏有 4 个图标:回收站 / 新建 Excalidraw / 新建 Drawio / 设置。`WorkflowManagerDialog` 由 SettingsDialog 在 `tags` 分类 stateful 渲染。
 
 ## 12. 渲染层重渲染优化 + 响应式布局
 
@@ -190,19 +192,19 @@ npm run build:extensions       # 重新生成 release/app/dist/extensions/<id>/
 
 **响应式布局(窄窗口)**:
 
-- **视角切换器折叠**:[FileListHeader](../src/renderer/components/FileListHeader.tsx) `ResizeObserver` 测宽——workspace ≥ 720 时 9 个视角全 inline;< 720 时 list/grid/gallery inline + 其余 6 个进 `⋯` 溢出菜单(当前专门视角的图标显示在触发按钮上,活动视角不丢)。
+- **视角切换器折叠**:[FileListHeader](../src/renderer/components/FileListHeader.tsx) `ResizeObserver` 测宽——workspace ≥ 720(带 workbench 视角的位置 ≥ 760)时 9 个视角全 inline;低于阈值时 list/grid/gallery inline + 其余 6 个进 `⋯` 溢出菜单(当前专门视角的图标显示在触发按钮上,活动视角不丢)。
 - **左栏标签页**:[MainLayout](../src/renderer/containers/MainLayout.tsx) viewport ≤ 1400px(`useMediaQuery('(max-width: 1400px)')`)时,Sidebar(位置)+ DirectoryTree(目录树)合成**单个标签页面板**(位置 / 目录树 切换 + `+` 加位置),省 ~260px 给工作区;> 1400px 恢复并排。两组件各加 `embedded` 模式(去标题栏、宽度 100%)。
 
 ## 13. 结构约束与实现注意事项
 
-> 本节补充 §1–12 的当前约束。模块细节见：索引生命周期 → [docs/04 §10](./04-search-index.md)；扩展宿主 → [docs/07 §9](./07-extensions.md)；读侧边界 → [docs/13 §10](./13-security.md)；迁移时序与 persist 链路 → [docs/09 §24](./09-known-issues.md) / [docs/02 §10](./02-file-io.md)。
+> 模块细节见：索引生命周期 → [docs/04 §10](./04-search-index.md)；扩展宿主 → [docs/07 §9](./07-extensions.md)；读侧边界 → [docs/13 §10](./13-security.md)；迁移时序与 persist 链路 → [docs/09 §24](./09-known-issues.md) / [docs/02 §10](./02-file-io.md)。
 
 **主进程结构**
 
 - `src/main/ipc/` 按域持有 handler，[index.ts](../src/main/ipc/index.ts) 只负责 `registerIpcHandlers(appDeps)`；所有 `ipcMain.handle` / `ipcMain.on` 都经它注册。[ipc/app.ts](../src/main/ipc/app.ts) 处理版本、更新与关窗握手，窗口生命周期仍归 main.ts。业务读写放在 [src/main/services/](../src/main/services/)，供桌面 IPC 与 MCP 共用。
 - **测试坑**:`ipc.test.ts` 清理 require.cache 时要同时覆盖 `./ipc`、各域模块，以及加载时读取 Electron stub 的 `./executable-launch` 和 `./services/fs-write`；只清入口会留下旧 stub。**路径坑**:`readHeicWasm` 使用 `__dirname/../../extensions/heic-viewer/libheif.wasm`，`loadExtensionRegistry` 使用 `__dirname/../extensions/registry.json`，层级不同。
 - 缩略图无 drawio / excalidraw kind 分支(`thumbnail.ts` 不处理这两类),`.drawio` / `.excalidraw` 在列表里走 `FileTypeIcon` 的品牌图标,不生成缩略图。
-- index / thumb 两个 worker host 的 reqId 关联 / spawn 生命周期同构,公共层在 [worker-protocol.ts](../src/main/worker-protocol.ts)(newRequest / completeRequest / failRequest / rejectAllPending);spawn / 传输层各写一遍是有意的(utilityProcess vs 外部子进程)。
+- index / thumb 两个 worker host 的 reqId 关联 / spawn 生命周期同构,公共层在 [worker-protocol.ts](../src/main/worker-protocol.ts)(newRequest / completeRequest / failRequest / rejectAllPending);spawn / 传输层各写一遍:两者都以 `utilityProcess.fork` 启动各自的入口(`index-worker.ts` / `thumb-worker.ts`,入口路径分别由 [index-worker-spawn.ts](../src/main/index-worker-spawn.ts) / [thumb-worker-spawn.ts](../src/main/thumb-worker-spawn.ts) 解析)。
 
 **状态管理(§6)**
 
@@ -215,7 +217,7 @@ npm run build:extensions       # 重新生成 release/app/dist/extensions/<id>/
 
 **构建(§8)**
 
-- echarts 按需注册(`echarts/core`,共享 [services/echarts-setup.ts](../src/renderer/services/echarts-setup.ts))。`GraphicComponent`(FolderViz 中心标签 `graphic:` 元素)与 `TreeChart`(FolderViz tree / radial 模式)容易漏注册,已踩过;`echarts-wordcloud` 经 `echarts/lib/echarts` 深路径与 `echarts/core` 共享注册表,实例同一性无问题。当前对齐 `echarts@^5.6.0`:`echarts-wordcloud@2.1.0` 的 peer 仅支持 `^5.0.1`,升到 6.x 会得到 npm invalid 依赖树;两者必须共享同一 5.x 实例,不能只给 wordcloud 嵌套另一版本。
+- echarts 按需注册(`echarts/core`,共享 [services/echarts-setup.ts](../src/renderer/services/echarts-setup.ts))。`GraphicComponent`(FolderViz 中心标签 `graphic:` 元素)与 `TreeChart`(FolderViz tree / radial 模式)容易漏注册;`echarts-wordcloud` 经 `echarts/lib/echarts` 深路径与 `echarts/core` 共享注册表,实例同一性无问题。当前对齐 `echarts@^5.6.0`:`echarts-wordcloud@2.1.0` 的 peer 仅支持 `^5.0.1`,升到 6.x 会得到 npm invalid 依赖树;两者必须共享同一 5.x 实例,不能只给 wordcloud 嵌套另一版本。
 
 **重渲染(§12)**
 
@@ -251,7 +253,7 @@ npm run build:extensions       # 重新生成 release/app/dist/extensions/<id>/
 
 **渲染层启动失败与全局错误**
 
-- React 错误边界只覆盖 root 之下的渲染错误。[boot-guard.ts](../src/renderer/services/boot-guard.ts) 在 `createRoot` 之前安装全局 `error` / `unhandledrejection` 监听与启动看门狗:`Root` 渲染期抛错、`PersistGate` 卡在 rehydrate、React 之外的异步错误,都不再只是 DevTools 里一行字。
+- React 错误边界只覆盖 root 之下的渲染错误。[boot-guard.ts](../src/renderer/services/boot-guard.ts) 在 `createRoot` 之前安装全局 `error` / `unhandledrejection` 监听与启动看门狗:`Root` 渲染期抛错、`PersistGate` 卡在 rehydrate、React 之外的异步错误,都会被捕获并上报。
 - 边界说明:bundle 自身的静态 `import` 在 `index.tsx` 执行之前就会求值,那一层的抛错这层兜底覆盖不到(要覆盖得在 HTML 里内联脚本,当前未做)。
 - 就绪前(以 `BootReady` 的 effect 调用 `markReady` 为准)发生错误、或 15 秒内始终未就绪(`BOOT_WATCHDOG_MS`),会在 `#root` 上覆盖一层纯 DOM 的恢复界面——inline style,不依赖 React / MUI / i18n / theme,因为出错的可能正是其中任意一个——显示原因与 `Reload / 重载` 按钮;`markReady` 只取消启动看门狗,已显示的恢复覆盖层不会因此移除。就绪之后的错误只上报,不遮挡界面。
 - 上报经 preload 的 `reportRendererError` → IPC `app:report-renderer-error` → 主进程 `sanitizeErrorDetail`(任意类型转字符串、逐行保留、去控制字符、上限 4000 字符)写入同一个 `crash.log`。渲染层用滑动窗口限制每分钟最多 20 条(`MAX_REPORTS_PER_MINUTE`),防止错误循环把日志撑爆。错误边界 `componentDidCatch` 也走这条通道,附带 component stack。

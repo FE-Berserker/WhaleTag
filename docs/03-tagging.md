@@ -8,27 +8,27 @@
 
 **只用 `wsd.json`**:标签、描述、颜色写在这里。**不嵌入文件名**(`name[tag1 tag2].ext` 形式),打标绝不改动文件名 / 文件夹结构,便于迁移、版本控制、同步工具不被污染。
 
-`src/shared/tags.ts` 仍保留 `extractTags` 的读侧兼容(识别已有 `[tag]` 文件名),**只作为读取语义,不作为写入手段**。
+`src/shared/tags.ts` 保留 `extractTags` 的读侧兼容(识别已有 `[tag]` 文件名),**只作为读取语义,不作为写入手段**。
 
 ## 2. 聚合 sidecar `.whale/wsd.json`
 
-同目录所有打标签的文件合并到一个目录级 JSON,key 为 basename,**稀疏存储**(没打标的文件不占条目)。首次打标时才创建。
+同目录所有带元数据的文件合并到一个目录级 JSON,形如 `{ version: 1, files: { [basename]: { tags?, color?, description?, created?, modified? } } }`,key 为 basename,**稀疏存储**(`tags` 为空且 color / description / created / modified 全空的文件不占条目——只有描述、颜色或时间戳的文件同样占条目)。首次写入元数据时才创建。
 
 [src/main/sidecar.ts](../src/main/sidecar.ts):
 
 - `readSidecars(dir)` 读 wsd.json(整目录)+ `migrateLatLngInPlace`(老 `lat/lng` 字段转 `geo:lat,lng` tag)
 - `readSidecar(filePath)` 单文件读 —— 优先 wsd.json,缺失回退老 per-file `<file>.json`(搬迁兼容)
-- `readSidecardsForPaths(paths)` 按父目录分组，通过 `Promise.allSettled` 对每个目录调用一次 `readSidecarsDetailed`；目录没有 `wsd.json` 时，由 `withLock + loadFilesOrMigrate` 在同一趟读取中折叠 legacy per-file sidecar（只读位置仅合并到内存），不再逐个文件第二趟重读。
+- `readSidecardsForPaths(paths)` 按父目录分组，通过 `Promise.allSettled` 对每个目录调用一次 `readSidecarsDetailed`；目录没有 `wsd.json` 时，由 `withLock + loadFilesOrMigrate` 在同一趟读取中折叠 legacy per-file sidecar（只读位置仅合并到内存）
 - `writeSidecar` / `removeSidecar` / `moveSidecar` / `copySidecar` 走 read-modify-write + 主进程 per-directory 写锁串行化
-- 写盘 = `atomicWriteJson`(.tmp + fsync + rename)
+- 写盘统一经 `persistWsd` → `atomicWriteJson`(.tmp + fsync + rename):写前过 `assertRealMetaPath`,`.whale` 是链接(junction / symlink)时拒绝写入;空 map 会删除 `wsd.json`,但目录里还留有 legacy sidecar 时保留一个空聚合作屏障。读取时的 lat/lng 迁移在只读位置或 `.whale` 为链接时只合并到内存、不落盘,legacy 文件也不删除、不改名
 
-**per-file 写锁**(`[src/main/dir-lock.ts](../src/main/dir-lock.ts)`):同目录写串行,跨目录并发。
+**per-directory 写锁**(`[src/main/dir-lock.ts](../src/main/dir-lock.ts)`):同目录写串行,跨目录并发。
 
 ## 3. 标签库 / 标签组
 
 - **侧栏标签库**([src/renderer/components/TagLibrary.tsx](../src/renderer/components/TagLibrary.tsx)):可拖、可点击筛选
 - **标签组**([src/renderer/components/TagGroups.tsx](../src/renderer/components/TagGroups.tsx)):组有自己的颜色,组内 tag 自动继承;支持新建、重命名、删除(带确认)、加/删 tag——重命名只改组的本地显示名(`taglibrary` slice 的 `title`,随 redux-persist 落盘),不动 tag 字符串、文件与 `.whale/` sidecar
-- **per-location 标签库描述**:`.whale/wtaglib.json` —— 每 tag 一条描述文字;写入是读-改-写(只改目标 tag),基底经 [merge-read.ts](../src/main/merge-read.ts) 读取:文件损坏时先隔离为 `wtaglib.json.corrupt-<时间戳>` 再从空开始,一次编辑不会丢掉其余 tag 的描述;IO 错误上抛而不是当空覆盖
+- **per-location 标签库描述**:`.whale/wtaglib.json` —— 每 tag 一条描述文字;写入是读-改-写(只改目标 tag),基底经 [merge-read.ts](../src/main/merge-read.ts) 读取:文件损坏时先隔离为 `wtaglib.json.corrupt-<时间戳>` 再从空开始,一次编辑不会丢掉其余 tag 的描述;IO 错误上抛而不是当空覆盖。文件格式 `{ version: 1, descriptions: { [tag]: string } }`;空 / 纯空白描述即删除该条,删掉最后一条时删除 `wtaglib.json`,删除失败则写入显式的空文档,避免旧描述复活
 - **批量打标**保留各文件原 `description`
 
 ## 4. 互斥家族(同源规则)
@@ -47,7 +47,7 @@
 - `withSingleRating(tags)` / `withSingleWorkflow(tags)` / `withSingleQuadrant(tags)` / `withSingleDateTag(tags)` / `withSinglePeriodTag(tags)`
 - `isStaleDateTag(tag, now?)`
 - `isAnyDateShapeTag(tag)`(主进程迁移 + 渲染层 PropertiesTray 用)
-- 所有写路径统一走 `normalizeSmartTags(tags)` 收敛 —— 同族"last wins",跨族不动
+- UI / MCP 的标签变更在调用侧用 `normalizeSmartTags(tags)` 收敛 —— 同族"last wins",跨族不动;`writeSidecar` / `updateFileTags` 是通用底层 API,不自行归一化(`updateFileTags` 只做字符串过滤与去重)
 
 **smartFunctions 验鲜**:`smartFunctionalityOfTag(tag, now)` 对过期日期(`now` 视角下不再鲜)返回 null,降级为 `日期` chip 折叠(见 §6)。
 
@@ -63,9 +63,9 @@
 6. geo → 按坐标哈希取 `GEO_MARKER_PALETTE`,解析不出坐标时回落 `GEO_TAG_COLOR`
 7. `undefined` → 使用默认 outlined
 
-每条分支都有 `getTagColor.test.ts` 单测覆盖。
+[tag-colors.test.ts](../src/renderer/domain/tag-colors.test.ts) 覆盖 rating、per-tag / group、period、geo 与普通 tag 的默认分支;workflow、quadrant、解析不出坐标时的 geo 回退与清色标记(`TAG_COLOR_CLEARED`)目前没有逐项单测。
 
-**清色标记**:用户在 TagMetaDialog 里点「清除颜色」时,[appearance.ts](../src/renderer/reducers/settings/appearance.ts) 不再 `delete tagColors[tag]`,而是写入 `TAG_COLOR_CLEARED`(`''`,见 [tag-colors.ts](../src/renderer/domain/tag-colors.ts))。原因是自动上色用「这个 tag 有没有 key」判断新 tag:删 key 会被下一帧重新染色,清色按钮等于无效。`getTagColor` 对 `''` 仍按未上色处理(落到组色 / 内置色),展示端(TagMetaDialog / PropertiesTray)用 `||` 取值;两处自动上色(TagMetaContextProvider 的批量、TagGroups 加标签)改用 `tag in tagColors` 判定。
+**清色标记**:用户在 TagMetaDialog 里点「清除颜色」时,[appearance.ts](../src/renderer/reducers/settings/appearance.ts) 写入 `TAG_COLOR_CLEARED`(`''`,见 [tag-colors.ts](../src/renderer/domain/tag-colors.ts)),而不是 `delete tagColors[tag]`。原因:自动上色用「这个 tag 有没有 key」判断新 tag,删 key 会被下一帧重新染色,清色按钮等于无效。`getTagColor` 对 `''` 仍按未上色处理(落到组色 / 内置色),展示端(TagMetaDialog / PropertiesTray)用 `||` 取值;两处自动上色(TagMetaContextProvider 的批量、TagGroups 加标签)用 `tag in tagColors` 判定。
 
 **自动上色(M9)**:[TagMetaContextProvider](../src/renderer/hooks/TagMetaContextProvider.tsx) 发现未上色的新 tag 时,`pickTagColor` 按已有颜色数 round-robin 取 `TAG_PALETTE` 的下一个色,并**攒成一个 `setTagColors` 批量 action 一次 dispatch**(累加着算 → 每个 tag 拿到不同色),而非逐个 `setTagColor` 各触发一次 persist 写 —— 打开多新 tag 的目录从 N 次 fsync → 1 次。
 
@@ -75,7 +75,7 @@
 
 | functionality | 存储值(紧凑) | 鲜度判定(`now` 视角) | 过期降级 |
 |---|---|---|---|
-| `now` | `20260704T1430` | **同一分钟内**(`now` 降级前为默认)—— 严格 ≈ 60s,不是 5 min | 折叠到 `日期` chip |
+| `now` | `20260704T1430` | **同一分钟内**(`now` 降级前为默认)—— 严格 ≈ 60s | 折叠到 `日期` chip |
 | `today` | `20260704` | `now` 的本地日期 ≡ 存储值 | 折叠到 `日期` chip |
 | `yesterday` | `20260703` | `now` 的前一天 ≡ 存储值 | 折叠到 `日期` chip |
 | `tomorrow` | `20260705` | `now` 的后一天 ≡ 存储值 | 折叠到 `日期` chip |
@@ -143,14 +143,14 @@ closeDialog(): void;
 [src/renderer/components/InlineTagInput.tsx](../src/renderer/components/InlineTagInput.tsx) chip 编辑器:
 
 - **chip 渲染**:已有标签渲染为可删除 MUI `Chip`,使用 `chipSx(getTagColor(...), false, tagShape)` 着色
-- **提交语义**:`Enter` / `Space` / `Blur` 任一触发 `commit()`,把 `input.trim()` 推给 `onAdd` 并清空输入框。**避开逗号**(geo `geo:lat,lng` 含逗号)。输入法组合期(候选框里的 Enter / Space)一律早退,不提交 —— `isImeComposing(e)` 见 [docs/10 §15](./10-ui.md),同款守卫已铺到行内重命名、搜索框、PromptDialog 等所有 Enter 语义
+- **提交语义**:`Enter` / `Space` / `Blur` 任一触发 `commit()`,把 `input.trim()` 推给 `onAdd` 并清空输入框。**避开逗号**(geo `geo:lat,lng` 含逗号)。输入法组合期(候选框里的 Enter / Space)一律早退,不提交 —— `isImeComposing(e)` 见 [docs/10 §15](./10-ui.md),行内重命名、搜索框、PromptDialog 等所有 Enter 语义都用同一守卫
 - **Backspace + 空输入** → 删除最后一个可见 chip(token-input 标准 affordance)
 - **点容器空白自动 focus** 到 input(`data-tag-input` 选择器);点 chip 的 `×`(`MuiChip-deleteIcon`)不抢焦点
 - **geo 标签隐藏**:`visibleTags = withoutGeoTags(tags)`,由 Mapique 写
 - **只读模式**:`readOnly` 时不渲染 `InputBase`,chip 不带 `×`;无标签时显示 `t('noTagsYet')` 占位
 - **MUI 9 API**:`InputBase` 的 `inputProps={{ 'data-tag-input': true }}` 仍可用;无需 `slotProps` 迁移
 
-`PropertiesTray` 接管单文件 + 多选两路标签编辑流(原 `TagEditDialog` 已删除)。Mapique 详情面板的 chip 行为不变。
+`PropertiesTray` 接管单文件 + 多选两路标签编辑流。Mapique 详情面板的 chip 行为不变。
 
 ## 9. `TagMetaDialog`
 
@@ -158,7 +158,7 @@ closeDialog(): void;
 
 - 改颜色(per-tag override;色板为 `<button>` 可键盘聚焦,`aria-pressed` 标示选中)
 - 重命名
-- 保存失败内联显示错误(Alert,对话框保持打开可重试;此前 `catch {}` 静默吞错)
+- 保存失败内联显示错误(Alert,对话框保持打开可重试)
 
 不影响侧栏 / 标签库其它 chip。
 
@@ -191,14 +191,14 @@ runMigration(allowedRoots): Promise<MigrationResult>
   // 二次运行幂等(只看 changed)
 ```
 
-**触发时机(2026-07-18 修复)**:首次**非空** `fs:setAllowedRoots` 推送时触发 —— [fs-roots.ts](../src/main/ipc/fs-roots.ts) handler 里 `triggerStartupMigration(getAllowedRoots())`(once-guard 防 location 增删的重推送重跑;空推送不消耗 guard,渲染层 rehydration 前可能先推一次 `[]`)。原先在 `bootstrap()` 里跑时 roots 必为空(渲染层尚未挂载),迁移从未真正执行 —— 见 [docs/09 §24](./09-known-issues.md)。
+**触发时机**:首次**非空** `fs:setAllowedRoots` 推送时 —— [fs-roots.ts](../src/main/ipc/fs-roots.ts) handler 里 `triggerStartupMigration(getAllowedRoots())`(once-guard 防 location 增删的重推送重跑;空推送不消耗 guard,渲染层 rehydration 前可能先推一次 `[]`)。不能放在 `bootstrap()` 里:那时 roots 必为空(渲染层尚未挂载),迁移会空跑 —— 见 [docs/09 §24](./09-known-issues.md)。
 
 ## 12. 已知取舍
 
 - `tagDisplayLabel` 不在 `now` 状态下显示 i18n 模板名(因为精度到分钟,显示原 `2026-07-04 14:30` 比"此刻"更有信息量)
 - 期间家族"过期"无专门折叠(与 `date:` 共用 `isAnyDateShapeTag` 边界,但通过 `isPeriodTag` 排除)
 - 文件夹元数据(`.whale/wsm.json` 的 `tags`)也对日期家族做互斥收敛,批量子目录打标时每个子目录各自互斥
-- 裸 4 位(`2026`)/ 6 位(`202606`)数字既是 year/month smart tag 的**规范存储形式**([migrate-date-tags.ts](../src/main/migrate-date-tags.ts) 把 `year-2026` / `month-202606` 重写成裸串),"单日期"收敛也必须认得它们;但用户自建的编码标签(`2019`、`123456`)与之一模一样,收敛时会被当成旧日期清掉。字符串无法区分 provenance,属已知取舍;根治需改为带前缀存储 + 数据迁移,本轮不做
+- 裸 4 位(`2026`)/ 6 位(`202606`)数字既是 year/month smart tag 的**规范存储形式**([migrate-date-tags.ts](../src/main/migrate-date-tags.ts) 把 `year-2026` / `month-202606` 重写成裸串),"单日期"收敛也必须认得它们;但用户自建的编码标签(`2019`、`123456`)与之一模一样,收敛时会被当成旧日期清掉。字符串无法区分 provenance,属已知取舍;根治需改为带前缀存储 + 数据迁移
 - `nextWeek` 在它指向的那个**周一**就会 stale(过了当日 0:00 立刻降级)
 - `NOW_TAG_FRESH_WINDOW_MS` + `isNowTagFresh()` 定义 `now` smart tag 的鲜度窗口，与分钟截断比较严格等价。
 - `TagLibrary.tsx` 使用 react-window：cluster（`smart:` / `period:` / `date:`）是 `List` 第 0 行，普通标签由 [tag-library-pack.ts](../src/renderer/components/tag-library-pack.ts) 按容器宽度贪心打包，行级 `useDynamicRowHeight` 测量高度；大库只挂载可视窗 + overscan。`geo:` 留在普通标签流，DnD 仅作用于可见行内已挂载的 chip。

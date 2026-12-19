@@ -18,19 +18,20 @@ are kept terse and defer to here for the "why".
   process through `app:update-set-auto-check` (the renderer pushes it on
   mount and on every change, `UpdateSection`): main keeps the startup
   check armed or cancels it, so turning the toggle off also suppresses a
-  check that has not fired yet. Before this the setting only changed the
-  UI and the startup request went out regardless.
+  check that has not fired yet.
 - **Download:** explicit user action — the renderer subscribes to
   `app:update-progress` and shows a determinate `LinearProgress`.
   `electron-updater` does *not* auto-download / auto-install.
 - **Install:** "Restart to install" button calls `appQuitAndInstall()`,
   which terminates the running app and runs the OS installer on exit.
-- **Dev mode:** every IPC handler short-circuits with
-  `{ kind: 'unsupported' }` — there's no `app-update.yml` outside a
-  packaged build, so the wire-level error is explicit instead of a
-  silent `electron-updater` failure.
+- **Dev mode:** checking returns `{ kind: 'unsupported' }`, downloading
+  returns `{ kind: 'error', error: 'unsupported' }`, and install is a
+  no-op — there's no `app-update.yml` outside a packaged build, so the
+  wire-level error is explicit instead of a silent `electron-updater`
+  failure. The auto-check setter still records the flag in main-process
+  state (it never initializes `electron-updater`).
 
-## Build / publish chain (already in place)
+## Build / publish chain
 
 - `resources/builder.json` has a `publish` segment
   (`provider: 'github'`, `owner: 'FE-Berserker'`, `repo: 'WhaleTag'`,
@@ -64,9 +65,8 @@ older build see the manifest change on the next startup check.
 
 ## Wire shape
 
-The renderer talks to the main process through `window.whale` — the
-existing `contextBridge` surface. Four new methods + one new event
-subscriber:
+The renderer talks to the main process through the existing
+`contextBridge` surface of `window.whale`:
 
 ```ts
 // main process (auto-update.ts) → renderer (UpdateSection.tsx)
@@ -124,8 +124,8 @@ timer fires.
 
 ## Dev-mode short-circuit
 
-`app.isPackaged` is `false` under `npm run dev`. Every public function
-in `auto-update.ts` checks this and short-circuits:
+`app.isPackaged` is `false` under `npm run dev`. The check / download /
+install entry points each test this and short-circuit:
 
 - `checkForUpdates()` → `{ kind: 'unsupported' }`
 - `downloadUpdate()` → `{ kind: 'error', error: 'unsupported' }`
@@ -147,10 +147,10 @@ idempotent in flight rather than to rely on the UI:
   call joins the running probe instead of racing a second
   `checkForUpdates()` against `electron-updater`.
 - `downloadUpdate()` does the same with `_downloadInFlight`. Without
-  it, the second click landed in `electron-updater`'s own
+  it, a second click hits `electron-updater`'s own
   "download already in progress" rejection and surfaced as an error
-  toast even though the first download was healthy. The shared promise
-  is cleared in `finally`, so a later retry after failure still works.
+  toast although the first download is healthy. The shared promise is
+  cleared in `finally`, so a later retry after failure still works.
 - `quitAndInstall()` wraps `autoUpdater.quitAndInstall()` in
   `try/catch` and logs `[auto-update] quitAndInstall failed:`. Asking
   to install before a download has finished makes `electron-updater`
@@ -163,7 +163,7 @@ idempotent in flight rather than to rely on the UI:
 
 ## Tests
 
-`src/main/auto-update.test.ts` (18 tests, ~0.4 s) stubs both `electron`
+`src/main/auto-update.test.ts` stubs both `electron`
 and `electron-updater` by patching `Module._load` before importing the
 module under test, and drives a `FakeUpdater` extending `EventEmitter`.
 It pins the feed wiring (`FE-Berserker/WhaleTag`, `autoDownload=false`,

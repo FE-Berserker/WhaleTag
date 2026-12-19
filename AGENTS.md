@@ -18,27 +18,27 @@ Whale：本地优先、离线、隐私安全的 Electron 文件管理与打标�
 | `npm run check` | `lint` + 全量 `test`（提交前一条命令） | CI 的 Windows 门禁跑的就是这两步 + `build` |
 | `npm run audit` | 只看运行时依赖的 `npm audit --omit=dev` | CI 的 `runtime-audit` 作业只报告、不拦截 |
 | `npx electron-rebuild -f -o better-sqlite3` | 把原生模块重编译到当前 Electron 的 ABI | `npm ci` 之后必跑一次（见"已知坑"第 7 条） |
-| `npm run build` | 产出 main + extensions + renderer + mobile | |
+| `npm run build` | 产出 main + extensions + renderer | |
 | `npm run package:win` | Windows 打包（electron-builder） | 打包排坑见 docs/14 |
 
-任何代码改动在宣布完成前必须通过 `lint` / `type-check` / `test` 三件套（由 test-runner / lint-guard 执行）；GitHub Actions 的 `ci.yml` 在 PR/main push 跑同样的 Windows 门禁（外加完整 `build` 与一个只报告的运行时依赖审计作业），`packaged-smoke.yml` 提供手动 fresh 打包与四条冒烟（主进程/worker、真实 GUI、Draw.io、Excalidraw/Mermaid）。
+任何代码改动在宣布完成前必须通过 `lint` / `type-check` / `test` 三件套（由 test-runner / lint-guard 执行）；GitHub Actions 的 `ci.yml` 在 PR/main push 跑同样的 Windows 门禁（外加完整 `build` 与一个只报告的运行时依赖审计作业），`packaged-smoke.yml` 提供手动 fresh 打包与六条冒烟（主进程/worker、真实 GUI、GUI 回归、视觉巡检、Draw.io、Excalidraw/Mermaid）。
 
 ## 测试约定
 
 - 框架：Node 内建 `node:test`（`import { describe, it } from 'node:test'`），断言用 `node:assert/strict`，经 Electron `--test` 执行。
 - **共置**：测试文件 `foo.test.ts` 放在被测文件旁边，不集中建 tests/ 目录。
 - **自动发现 + 并行**：`scripts/run-tests.cjs` 扫描 `src/` 与 `scripts/` 下所有 `*.test.ts(x)`，新增测试文件**无需登记清单**（旧的手工清单曾漏 8 个文件，勿走回头路）。runner 默认 `--test-concurrency = min(6, ceil(cpu/2))`，4 分钟无输出即树杀并自动改串行重跑（30 分钟硬上限）；测试之间不要共享进程级状态（端口用 `listen(0)`，临时目录用 `mkdtemp`）。
-- 现状 239 个测试文件（2026-12），覆盖 main/renderer/shared/extensions/mobile/scripts 六层；具体 suites / tests 数以 `npm test` 输出为准。
+- 现状 255 个测试文件（2026-12），覆盖 main/renderer/shared/extensions/scripts 五层；具体 suites / tests 数以 `npm test` 输出为准。
 - **renderer 测试**：jsdom 在 `before` 里用 `globalJsdom()` 创建的测试文件，必须在其后**动态** `await import('@testing-library/react')`（静态 import 会让 react-dom 在 DOM 出现前加载，按键事件走 IE8 兼容分支并报 `attachEvent is not a function`）。
 
 ## 目录职责
 
 - `src/main/`：Electron 主进程——FS IO、SQLite FTS5 索引（utilityProcess worker）、缩略图 worker、自定义协议（`whale-file://` 文件流、`whale-extension://` 扩展）、IPC handlers、原子写盘。
 - `src/renderer/`：React 渲染层——components、redux、domain（**纯前端域逻辑放这里**）、hooks、services、theme、locales（i18n 5 语言）。
-- `src/shared/`：main、renderer、extensions、mobile 共享的契约层（ipc-types、tags、extension-types 等类型与纯函数）。
+- `src/shared/`：main、renderer、extensions 共享的契约层（ipc-types、tags、extension-types 等类型与纯函数）。
 - `src/extensions/`：8 个内置扩展查看器/编辑器（双层 iframe 拓扑），由 `scripts/build-extensions.js` 独立构建。
-- `src/mobile/`：局域网只读访问的移动端页面（独立 webpack 入口与独立 i18n 字典），数据来自 `src/main/lan/` 的 HTTP 服务（docs/22）。
-- `src/main/lan/`、`src/main/mcp/`：局域网只读访问与本地 MCP 服务器两个默认关闭的可选子系统（docs/13、docs/21、docs/22）；改动必须保持只读 / 审批边界。
+- `src/main/win-share/`：Windows 文件夹共享（驱动系统 SMB 共享的 PowerShell 脚本、校验与 IPC；docs/22）；只托管自己创建的共享与账户，密码不得落盘。
+- `src/main/mcp/`：本地 MCP 服务器（默认关闭的可选子系统，docs/13、docs/21）；改动必须保持只读 / 审批边界。
 - `scripts/`：扩展构建、测试运行器、locale 守卫、打包冒烟与基准脚本；其中的 `*.test.ts` 同样被自动发现。
 
 ## 红线（security-auditor / 所有改代码的智能体）
@@ -56,7 +56,7 @@ Whale：本地优先、离线、隐私安全的 Electron 文件管理与打标�
 - 新增模块文档：头部加 `← 返回 [plan.md](../plan.md)`，并登记进 plan.md 索引表。
 - 跨文档引用格式：plan.md → `./docs/0X.md`；docs 互引 → `./0X.md`；docs 指源码 → `../src/...`。
 - 审计追踪类文档（docs/15、19、20）遵守"完成即压缩成 ✅ 1-2 行"的闭环约定。
-- `CHANGELOG.md`：Keep a Changelog 风格，**中文段落 + 英文段落成对**，按 Added/Fixed 分节；发版时补齐。**版本号要同时改 `package.json` 和 `release/app/package.json` 两处**。
+- `CHANGELOG.md`：Keep a Changelog 风格，**中文段落 + 英文段落成对**，按 Added/Fixed 分节；发版时补齐。**版本号要同时改 `package.json` 和 `release/app/package.json` 两处**。只保留 Unreleased 与当前次版本系列（现为 0.7.x）；次版本系列被取代后，各段**原样**移到 `CHANGELOG-archive.md`（两个文件头部互相链接，不改写历史条目）。
 
 ## 提交约定（commit-helper 重点）
 

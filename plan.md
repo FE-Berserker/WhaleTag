@@ -24,13 +24,13 @@
 | [docs/10-ui.md](./docs/10-ui.md) | 11 种主题模式、13 套 `PRESETS` token、`'system'` 必须解析、设置面板 |
 | [docs/13-security.md](./docs/13-security.md) | 当前安全模型(隔离/沙箱/CSP/allowedRoots)+ 不在范围的能力 |
 | [docs/14-packaging.md](./docs/14-packaging.md) | `npm run package:win` 流程、nsis 离线、打包排坑(国内网络) |
-| [docs/15-perf-audit.md](./docs/15-perf-audit.md) | 性能审计与待办清单(§F 例外追踪文档) |
-| [docs/16-cross-platform.md](./docs/16-cross-platform.md) | macOS / Linux 打包可行性(§F 例外评估文档) |
+| [docs/15-perf-audit.md](./docs/15-perf-audit.md) | 性能审计与待办清单(§D 例外:追踪文档)|
+| [docs/16-cross-platform.md](./docs/16-cross-platform.md) | macOS / Linux 打包可行性(§D 例外:评估文档)|
 | [docs/18-auto-update.md](./docs/18-auto-update.md) | 应用自动更新(electron-updater + GitHub Releases) |
-| [docs/19-code-audit.md](./docs/19-code-audit.md) | 代码质量审计与改进清单(§F 例外追踪文档) |
-| [docs/20-relative-links.md](./docs/20-relative-links.md) | drawio/excalidraw 文件链接相对路径方案(§F 例外方案追踪) |
-| [docs/21-mcp.md](./docs/21-mcp.md) | 本地 MCP 服务器（默认关闭且只读）:外部 AI 经 Streamable HTTP + Bearer token 搜索/读取/整理;写操作除删除与添加位置外免审批,删除与添加位置需用户批准 |
-| [docs/22-lan-access.md](./docs/22-lan-access.md) | 局域网只读访问（默认关闭 + 临时 token 配对）:手机/平板浏览/搜索/预览/下载,读取已有索引,不构建索引、缩略图或 `.whale` 缓存 |
+| [docs/19-code-audit.md](./docs/19-code-audit.md) | 代码质量审计与改进清单(§D 例外:追踪文档)|
+| [docs/20-relative-links.md](./docs/20-relative-links.md) | drawio/excalidraw 文件链接相对路径方案(§D 例外:方案追踪)|
+| [docs/21-mcp.md](./docs/21-mcp.md) | 本地 MCP 服务器（默认关闭、只读、仅回环地址 + Bearer token）:外部 AI 搜索/读取/整理已打开的位置;写操作在已配置位置内免审批,删除文件与添加位置需用户批准 |
+| [docs/22-win-share.md](./docs/22-win-share.md) | Windows 文件夹共享（设置里把若干个文件夹交给系统 SMB 共享:共享文件夹列表 + 所有共享共用的一份共享用户名单,一次 UAC;每个共享的访问表在它的工作台里定;密码不落盘）、两端都装 WhaleTag 时的共享看板与「添加网络位置」、共享成员之间按文件存的 `@` 留言 |
 
 > 找不到某模块的现状?直接从对应 `docs/0X-*.md` 入口找,不必翻 git 历史。
 
@@ -38,7 +38,7 @@
 
 ## A. 设计原则
 
-1. **本地优先 / 离线**:无云端后端、无遥测、无强制云;本地 MCP 与 LAN 服务均为可选且默认关闭。
+1. **本地优先 / 离线**:无云端后端、无遥测、无强制云;本地 MCP 服务可选且默认关闭,文件夹共享只在用户显式开启后存在且由 Windows 自己的 SMB 服务提供。
 2. **数据神圣**:任何 IO/删除操作 merge 优先于 wipe;错误必须上抛,绝不静默吞。
 3. **安全默认**:`contextIsolation: true`、`nodeIntegration: false`、`sandbox: true`;渲染层只经 `window.whale`。
 4. **可移植元数据**:标签统一存 sidecar JSON(`.whale/`),不改动文件名与文件夹结构。
@@ -47,7 +47,7 @@
 
 ## B. 架构速览
 
-三进程 ERB 模型:**Main**(全部 FS IO / 缩略图 / 索引 / 扩展宿主协议)→ **Preload**(`contextBridge` 暴露 `window.whale`,渲染层唯一桥)→ **Renderer**(React,web target)。`src/shared/` 放 main、renderer、extensions、mobile 共享的契约与纯函数;只服务渲染层的域逻辑放 `src/renderer/domain/`。Redux 持久化经主进程异步 IPC 写入 `userData/persist/`(tmp+rename);视图偏好、扩展设置等非 Redux 数据仍可使用 localStorage/sessionStorage。位置元数据存 `.whale/`(sidecar + 索引 + 缩略图 + 修订),递归视图另有 `.wscache/` 目录缓存;相对路径存储便于整体迁移。
+三进程 ERB 模型:**Main**(全部 FS IO / 缩略图 / 索引 / 扩展宿主协议)→ **Preload**(`contextBridge` 暴露 `window.whale`,渲染层唯一桥)→ **Renderer**(React,web target)。`src/shared/` 放 main、renderer、extensions 共享的契约与纯函数;只服务渲染层的域逻辑放 `src/renderer/domain/`。Redux 持久化经主进程异步 IPC 写入 `userData/persist/`(tmp+rename);视图偏好、扩展设置等非 Redux 数据仍可使用 localStorage/sessionStorage。位置元数据存 `.whale/`(sidecar + 索引 + 缩略图 + 修订),递归视图另有 `.wscache/` 目录缓存;相对路径存储便于整体迁移。
 
 详见 [docs/01-architecture.md](./docs/01-architecture.md)。
 
@@ -69,3 +69,4 @@
 - **新增模块** → `docs/0X-name.md`,头部加 `← 返回 [plan.md](../plan.md)`,并加到本文件"模块文档索引"表。
 - **跨文档引用**:`plan.md` → `./docs/0X.md`;docs 互引 → `./0X.md`;docs 指源码 → `../src/...`。
 - **不做未来计划**:roadmap 与待办落进相应 `docs/0X-*.md` 的"已知取舍 / 遗留"或开新章节,不在 plan.md 与 docs 主体保留"未来做 X"段落。
+- **例外**:docs/15、16、19、20 是审计 / 评估追踪文档,待办与取舍状态留在各自文件里;其余编号文档只写当前行为。
