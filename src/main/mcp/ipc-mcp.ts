@@ -1,4 +1,4 @@
-import { ipcMain } from 'electron';
+import { typedHandle } from '../ipc/typed';
 import {
   getMcpStatus,
   applyMcpConfigChange,
@@ -15,21 +15,21 @@ import {
  * status and pushes decisions, it never holds the authoritative state.
  */
 export function registerMcpHandlers(): void {
-  ipcMain.handle('mcp:getStatus', () => getMcpStatus());
+  typedHandle('mcp:getStatus', () => getMcpStatus());
 
-  ipcMain.handle(
+  typedHandle(
     'mcp:setEnabled',
     (_event, enabled: boolean) => applyMcpConfigChange('enabled', enabled)
   );
 
-  ipcMain.handle(
+  typedHandle(
     'mcp:setReadOnly',
     (_event, readOnly: boolean) => applyMcpConfigChange('readOnly', readOnly)
   );
 
-  ipcMain.handle('mcp:regenerateToken', () => applyMcpConfigChange('token'));
+  typedHandle('mcp:regenerateToken', () => applyMcpConfigChange('token'));
 
-  ipcMain.handle(
+  typedHandle(
     'mcp:resolveApproval',
     (event, reqId: unknown, allowed: unknown) => {
       if (!isMcpApprovalSender(event.sender)) {
@@ -49,14 +49,14 @@ export function registerMcpHandlers(): void {
 
   // A window (re)loading mid-approval pulls the current queue on mount so
   // its dialogs survive a dev reload (pending approvals auto-deny after 60s).
-  ipcMain.handle('mcp:pendingApprovals', (event) => {
+  typedHandle('mcp:pendingApprovals', (event) => {
     if (!isMcpApprovalSender(event.sender)) {
       throw new Error('Refused: sender is not a WhaleTag approval surface');
     }
     return pendingApprovals();
   });
 
-  ipcMain.handle(
+  typedHandle(
     'mcp:completeAddLocation',
     (_event, reqId: string, error?: string) => ({
       ok: true as const,

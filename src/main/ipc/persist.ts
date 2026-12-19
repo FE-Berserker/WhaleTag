@@ -1,5 +1,5 @@
-import { ipcMain } from 'electron';
 import { persistRead, persistWrite, persistDelete } from '../persist-storage';
+import { typedHandle } from './typed';
 
 /**
  * redux-persist storage handlers backed by a main-process JSON file.
@@ -14,11 +14,11 @@ import { persistRead, persistWrite, persistDelete } from '../persist-storage';
  */
 
 export function registerPersistHandlers(): void {
-  ipcMain.handle('persist:read', (_event, key: string) => persistRead(key));
-  ipcMain.handle('persist:write', (_event, key: string, value: string) =>
+  typedHandle('persist:read', (_event, key) => persistRead(key));
+  typedHandle('persist:write', (_event, key, value) =>
     persistWrite(key, value)
   );
-  ipcMain.handle('persist:delete', (_event, key: string) =>
+  typedHandle('persist:delete', (_event, key) =>
     persistDelete(key)
   );
 }

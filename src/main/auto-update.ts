@@ -7,6 +7,7 @@ import {
 import { getWhaleAppVersion } from './app-version';
 import type {
   AppUpdateCheckResult,
+  AppUpdateDownloadResult,
   AppUpdateInfo,
 } from '../shared/ipc-types';
 
@@ -72,10 +73,7 @@ let _checkInFlight: Promise<AppUpdateCheckResult> | null = null;
 // it used to start two downloads; `electron-updater` rejects the second with
 // "download already in progress", which the renderer surfaced as an error
 // toast while the first download was still running fine.
-let _downloadInFlight: Promise<{
-  kind: 'downloading' | 'error';
-  error?: string;
-}> | null = null;
+let _downloadInFlight: Promise<AppUpdateDownloadResult> | null = null;
 
 /** Wire `electron-updater` events into our local subscriber Set. Idempotent. */
 function wireAutoUpdaterEvents(): void {
@@ -216,10 +214,7 @@ export async function checkForUpdates(): Promise<AppUpdateCheckResult> {
  * `electron-updater` deduplicates internally if the same version is
  * already in progress; we just translate errors.
  */
-export async function downloadUpdate(): Promise<{
-  kind: 'downloading' | 'error';
-  error?: string;
-}> {
+export async function downloadUpdate(): Promise<AppUpdateDownloadResult> {
   if (!app.isPackaged) {
     return { kind: 'error', error: 'unsupported' };
   }

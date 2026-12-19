@@ -1,5 +1,5 @@
 import path from 'path';
-import { ipcMain } from 'electron';
+import { typedHandle } from './typed';
 import {
   readSidecarsDetailed,
   readSidecardsForPathsDetailed,
@@ -51,20 +51,20 @@ export function registerMetaHandlers(): void {
   // many subdirs) in one IPC round trip. Falls back to per-file legacy reads
   // for subdirs whose aggregated wsd.json doesn't exist yet (plan §N1).
   // Reads are confined like every other handler in this file (docs/13 §2, §10).
-  ipcMain.handle(
+  typedHandle(
     'sidecar:readManyDetailed',
     (_event, dirPath: string, names: string[]) => {
       assertWithinAllowedRoot(dirPath);
       return readSidecarsDetailed(dirPath, names);
     }
   );
-  ipcMain.handle('sidecar:readForPathsDetailed', (_event, filePaths: string[]) => {
+  typedHandle('sidecar:readForPathsDetailed', (_event, filePaths: string[]) => {
     assertEachWithinAllowedRoot(filePaths);
     return readSidecardsForPathsDetailed(filePaths);
   });
   // Recovery is a separate explicit channel: only the renderer's confirmed
   // corrupt-issue action calls it. The service repeats all root/hash checks.
-  ipcMain.handle(
+  typedHandle(
     'sidecar:recoverCorrupt',
     (_event, request: RecoverCorruptSidecarRequest) => {
       assertWithinAllowedRoot(request.dirPath);
@@ -73,7 +73,7 @@ export function registerMetaHandlers(): void {
     }
   );
 
-  ipcMain.handle(
+  typedHandle(
     'sidecar:write',
     (_event, filePath: string, meta: SidecarMeta) => {
       assertWithinAllowedRoot(filePath); // writes <dir>/.whale/
@@ -91,12 +91,12 @@ export function registerMetaHandlers(): void {
   // ---- Folder metadata (`.whale/wsm.json`): tags/color/description + view prefs ----
   // Reads are confined too (docs/13 §13): the metadata of a directory is still
   // data about a location the user did not grant access to.
-  ipcMain.handle('folderMeta:read', (_event, dirPath: string) => {
+  typedHandle('folderMeta:read', (_event, dirPath: string) => {
     assertWithinAllowedRoot(dirPath);
     return readFolderMeta(dirPath);
   });
 
-  ipcMain.handle(
+  typedHandle(
     'folderMeta:write',
     (_event, dirPath: string, patch: Partial<FolderMeta>) => {
       assertWithinAllowedRoot(dirPath); // writes under <dir>/.whale/
@@ -106,12 +106,12 @@ export function registerMetaHandlers(): void {
   );
 
   // ---- Per-location tag library (`.whale/wtaglib.json`): one description per tag ----
-  ipcMain.handle('tagLibrary:read', (_event, locationRoot: string) => {
+  typedHandle('tagLibrary:read', (_event, locationRoot: string) => {
     assertWithinAllowedRoot(locationRoot); // wtaglib lives under <root>/.whale/
     return readTagLibrary(locationRoot);
   });
 
-  ipcMain.handle(
+  typedHandle(
     'tagLibrary:setDescription',
     (
       _event,
@@ -125,7 +125,7 @@ export function registerMetaHandlers(): void {
     }
   );
 
-  ipcMain.handle(
+  typedHandle(
     'tagLibrary:clearDescription',
     (_event, locationRoot: string, tag: string) => {
       assertWithinAllowedRoot(locationRoot);

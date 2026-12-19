@@ -8,6 +8,17 @@ import { setAllowedRoots } from '../allowed-roots';
 
 const require_ = createRequire(__filename);
 const FS_READ_MODULE = './fs-read';
+// `typedHandle` binds `ipcMain` when its module loads, so a fresh rig needs a
+// fresh copy of it too — a cached one would register into an earlier rig.
+const TYPED_MODULE = './typed';
+
+function forget(spec: string): void {
+  try {
+    delete require_.cache[require_.resolve(spec)];
+  } catch {
+    // The module has not been loaded yet.
+  }
+}
 
 type Handler = (event: unknown, ...args: unknown[]) => Promise<unknown> | unknown;
 
@@ -33,11 +44,8 @@ function registerHandlers(): Map<string, Handler> {
     paths: existing?.paths ?? [],
   } as NodeJS.Module;
 
-  try {
-    delete require_.cache[require_.resolve(FS_READ_MODULE)];
-  } catch {
-    // The module has not been loaded yet.
-  }
+  forget(FS_READ_MODULE);
+  forget(TYPED_MODULE);
   require_(FS_READ_MODULE).registerFsReadHandlers();
   return handlers;
 }
@@ -64,11 +72,8 @@ describe('fs:readFileBase64', () => {
       else delete require_.cache[modulePath];
     }
     savedElectron.clear();
-    try {
-      delete require_.cache[require_.resolve(FS_READ_MODULE)];
-    } catch {
-      // Nothing to clear.
-    }
+    forget(FS_READ_MODULE);
+    forget(TYPED_MODULE);
     await Promise.all([
       fsp.rm(root, { recursive: true, force: true }),
       fsp.rm(outside, { recursive: true, force: true }),

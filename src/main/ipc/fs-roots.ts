@@ -1,5 +1,4 @@
 import path from 'path';
-import { ipcMain } from 'electron';
 import { acceptRootsFromRenderer } from '../known-roots';
 import {
   setAllowedRoots,
@@ -10,6 +9,7 @@ import { foldPath } from '../path-fold';
 import { closeIndexDb } from '../index-worker-host';
 import { syncWatchedRoots } from '../dir-watcher';
 import { triggerStartupMigration } from '../migrate-date-tags';
+import { typedHandle } from './typed';
 
 /**
  * Location-root handlers: the parent probe + the renderer's
@@ -18,9 +18,7 @@ import { triggerStartupMigration } from '../migrate-date-tags';
  */
 
 export function registerFsRootsHandlers(): void {
-  ipcMain.handle('fs:parentDir', (_event, dirPath: string) =>
-    path.dirname(dirPath)
-  );
+  typedHandle('fs:parentDir', (_event, dirPath) => path.dirname(dirPath));
 
   // Raw (un-folded) roots from the previous push. index-db keys its
   // connection cache by the exact renderer-pushed strings, so removed
@@ -34,9 +32,9 @@ export function registerFsRootsHandlers(): void {
   // is filtered through the main-process record of directories the user
   // actually picked (known-roots.ts) — otherwise a compromised renderer could
   // register `/` and defeat the whole boundary.
-  ipcMain.handle(
+  typedHandle(
     'fs:setAllowedRoots',
-    (_event, roots: string[], readOnlyRoots?: string[]) => {
+    (_event, roots, readOnlyRoots) => {
       const { accepted: next, refused } = acceptRootsFromRenderer(roots ?? []);
       for (const raw of refused) {
         console.warn(

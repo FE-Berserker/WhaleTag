@@ -50,12 +50,12 @@ export function registerAppHandlers(deps: AppHandlerDeps): void {
   // package.json (not Electron's `app.getVersion()` which can report the
   // Electron runtime version when the app is launched via a script path).
   typedHandle('app:getVersion', () => getWhaleAppVersion());
-  ipcMain.handle('app:update-check', () => checkForUpdates());
-  ipcMain.handle('app:update-download', () => downloadUpdate());
+  typedHandle('app:update-check', () => checkForUpdates());
+  typedHandle('app:update-download', () => downloadUpdate());
   // Settings → About pushes its `autoUpdateCheck` flag here. Without this the
   // startup check always ran with its default (enabled) and ignoring the
   // toggle; the value also (dis)arms an already-scheduled startup check.
-  ipcMain.handle('app:update-set-auto-check', (_event, enabled: boolean) => {
+  typedHandle('app:update-set-auto-check', (_event, enabled) => {
     setAutoUpdateCheckEnabled(enabled === true);
   });
   ipcMain.on('app:update-quit-and-install', () => quitAndInstall());

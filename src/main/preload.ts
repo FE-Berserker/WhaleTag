@@ -6,6 +6,7 @@ import type {
   AppUpdateInfoPayload,
   IndexProgressEvent,
   DirChangedEvent,
+  ExifProcessedRecord,
   RecoverCorruptSidecarRequest,
   IpcChannels,
 } from '../shared/ipc-types';
@@ -32,10 +33,6 @@ import type {
   McpApprovalRequest,
   McpApprovalSettlement,
 } from '../shared/mcp-types';
-import type {
-  ExtensionRegistry,
-  RevisionInfo,
-} from '../shared/extension-types';
 
 /**
  * `ipcRenderer.invoke` for a channel listed in `IpcChannels`
@@ -56,37 +53,36 @@ function invokeChannel<C extends keyof IpcChannels>(
  * renderer never touches Node/Electron directly — only the `window.whale`
  * surface defined here.
  *
- * Every method is a thin `ipcRenderer.invoke` over a channel handled by the
- * domain modules under ipc/.
+ * Every `invoke` method goes through `invokeChannel`, so the channel, its
+ * arguments and its result are the contract the main-side `typedHandle`
+ * registers under. Event subscriptions and fire-and-forget calls stay plain
+ * `ipcRenderer.on` / `send`.
  */
 const whaleApi: WhaleApi = {
   // Read / navigate
-  parentDir: (dirPath: string) =>
-    ipcRenderer.invoke('fs:parentDir', dirPath),
-  listDirectory: (dirPath: string) =>
-    invokeChannel('fs:listDirectory', dirPath),
-  listDirectoryRecursive: (dirPath: string, options?: { maxDepth?: number }) =>
-    ipcRenderer.invoke('fs:listDirectoryRecursive', dirPath, options),
-  readTextFile: (filePath: string) =>
-    invokeChannel('fs:readTextFile', filePath),
-  readFile: (filePath: string) => ipcRenderer.invoke('fs:readFile', filePath),
-  readFileBase64: (filePath: string) =>
-    ipcRenderer.invoke('fs:readFileBase64', filePath),
-  openDirectoryDialog: () => ipcRenderer.invoke('dialog:openDirectory'),
-  openImageFileDialog: () => ipcRenderer.invoke('dialog:openImageFile'),
+  parentDir: (dirPath) => invokeChannel('fs:parentDir', dirPath),
+  listDirectory: (dirPath) => invokeChannel('fs:listDirectory', dirPath),
+  listDirectoryRecursive: (dirPath, options) =>
+    invokeChannel('fs:listDirectoryRecursive', dirPath, options),
+  readTextFile: (filePath) => invokeChannel('fs:readTextFile', filePath),
+  // (`fs:readFile`, the byte-array read every consumer has moved off — the
+  // `whale-file://` protocol streams, base64 carries the rest — is gone.)
+  readFileBase64: (filePath) => invokeChannel('fs:readFileBase64', filePath),
+  openDirectoryDialog: () => invokeChannel('dialog:openDirectory'),
+  openImageFileDialog: () => invokeChannel('dialog:openImageFile'),
 
   // Lets the renderer register its configured location roots so the main
   // process can confine writes to them (defense-in-depth).
-  setAllowedRoots: (roots: string[], readOnlyRoots?: string[]) =>
-    ipcRenderer.invoke('fs:setAllowedRoots', roots, readOnlyRoots),
+  setAllowedRoots: (roots, readOnlyRoots) =>
+    invokeChannel('fs:setAllowedRoots', roots, readOnlyRoots),
 
   // Mutations
   rename: (oldPath: string, newPath: string) =>
-    ipcRenderer.invoke('fs:rename', oldPath, newPath),
+    invokeChannel('fs:rename', oldPath, newPath),
   move: (oldPath: string, newPath: string) =>
-    ipcRenderer.invoke('fs:move', oldPath, newPath),
+    invokeChannel('fs:move', oldPath, newPath),
   copy: (sourcePath: string, destPath: string) =>
-    ipcRenderer.invoke('fs:copy', sourcePath, destPath),
+    invokeChannel('fs:copy', sourcePath, destPath),
   // Drag-in import. The preload resolves each dropped File to its path with
   // webUtils (File.path is gone in Electron ≥32) and is the ONLY place a
   // source path for `fs:importExternal` can originate: the renderer passes
@@ -99,153 +95,151 @@ const whaleApi: WhaleApi = {
       const resolved = webUtils.getPathForFile(file);
       if (resolved) sources.push(resolved);
     }
-    return ipcRenderer.invoke('fs:importExternal', sources, destDir);
+    return invokeChannel('fs:importExternal', sources, destDir);
   },
   deletePath: (targetPath: string, useTrash?: boolean) =>
-    ipcRenderer.invoke('fs:delete', targetPath, useTrash),
+    invokeChannel('fs:delete', targetPath, useTrash),
   confirmPermanentDelete: (paths: string[]) =>
-    ipcRenderer.invoke('fs:confirmPermanentDelete', paths),
+    invokeChannel('fs:confirmPermanentDelete', paths),
   trashAvailable: (paths: string[]) =>
-    ipcRenderer.invoke('fs:trashAvailable', paths),
+    invokeChannel('fs:trashAvailable', paths),
   createDirectory: (dirPath: string) =>
-    ipcRenderer.invoke('fs:mkdir', dirPath),
+    invokeChannel('fs:mkdir', dirPath),
   createTextFile: (filePath: string, content: string) =>
-    ipcRenderer.invoke('fs:createTextFile', filePath, content),
+    invokeChannel('fs:createTextFile', filePath, content),
   openNative: (targetPath: string) =>
-    ipcRenderer.invoke('fs:openNative', targetPath),
+    invokeChannel('fs:openNative', targetPath),
   runCommand: (template: string, targetPath: string) =>
-    ipcRenderer.invoke('shell:runCommand', template, targetPath),
+    invokeChannel('shell:runCommand', template, targetPath),
   // Allow-list for `runCommand`: pushed whenever Settings → Commands changes.
   setUserCommandTemplates: (templates: string[]) =>
-    ipcRenderer.invoke('shell:setCommandTemplates', templates),
+    invokeChannel('shell:setCommandTemplates', templates),
 
   // Zip a folder into a sibling `<dir>.zip`; resolves with the archive path.
   zipDirectory: (dirPath: string) =>
-    ipcRenderer.invoke('fs:zipDirectory', dirPath),
+    invokeChannel('fs:zipDirectory', dirPath),
 
   // Zip a set of selected entries into a user-named archive.
   zipEntries: (paths: string[], zipPath: string) =>
-    ipcRenderer.invoke('fs:zipEntries', paths, zipPath),
+    invokeChannel('fs:zipEntries', paths, zipPath),
 
   // Opens the OS recycle bin / trash so the user can find deleted files.
-  openTrash: () => ipcRenderer.invoke('shell:openTrash'),
+  openTrash: () => invokeChannel('shell:openTrash'),
 
   // Reveal a file/folder in the OS file manager.
   revealPath: (targetPath: string) =>
-    ipcRenderer.invoke('shell:revealPath', targetPath),
+    invokeChannel('shell:revealPath', targetPath),
   // H.23 P1-7: highlight the file inside its parent (Explorer/Finder/Nautilus).
   revealAndSelect: (targetPath: string) =>
-    ipcRenderer.invoke('shell:revealAndSelect', targetPath),
+    invokeChannel('shell:revealAndSelect', targetPath),
 
   // EXIF / GPS extraction for the Mapique perspective.
-  extractGps: (filePath: string) => ipcRenderer.invoke('exif:extractGps', filePath),
+  extractGps: (filePath: string) => invokeChannel('exif:extractGps', filePath),
   // P3-4: EXIF extraction cache persisted in `index.db`.
   loadExifProcessed: (rootPath: string) =>
-    ipcRenderer.invoke('exif:load-processed', rootPath),
-  markExifProcessedMany: (rootPath: string, records: unknown) =>
-    ipcRenderer.invoke('exif:mark-processed-many', rootPath, records),
+    invokeChannel('exif:load-processed', rootPath),
+  markExifProcessedMany: (rootPath: string, records: ExifProcessedRecord[]) =>
+    invokeChannel('exif:mark-processed-many', rootPath, records),
   clearExifProcessed: (rootPath: string) =>
-    ipcRenderer.invoke('exif:clear-processed', rootPath),
+    invokeChannel('exif:clear-processed', rootPath),
 
   // Index (SQLite — plan §6.6 P2)
   buildLocationIndex: (rootPath: string) =>
-    ipcRenderer.invoke('index:build', rootPath),
+    invokeChannel('index:build', rootPath),
   queryIndex: (rootPath: string, q: string) =>
-    ipcRenderer.invoke('index:query', rootPath, q),
+    invokeChannel('index:query', rootPath, q),
   advancedIndex: (rootPath: string, q: SearchQuery) =>
-    ipcRenderer.invoke('index:advanced', rootPath, q),
+    invokeChannel('index:advanced', rootPath, q),
   indexTags: (rootPath: string) =>
-    ipcRenderer.invoke('index:tags', rootPath),
+    invokeChannel('index:tags', rootPath),
   indexStatus: (rootPath: string) =>
-    ipcRenderer.invoke('index:status', rootPath),
+    invokeChannel('index:status', rootPath),
 
   // Full-text index
   buildFulltextIndex: (rootPath: string) =>
-    ipcRenderer.invoke('fulltext:build', rootPath),
+    invokeChannel('fulltext:build', rootPath),
   searchFulltext: (rootPath: string, query: string) =>
-    ipcRenderer.invoke('fulltext:search', rootPath, query),
+    invokeChannel('fulltext:search', rootPath, query),
   hasFulltextIndex: (rootPath: string) =>
-    ipcRenderer.invoke('fulltext:has', rootPath),
+    invokeChannel('fulltext:has', rootPath),
   syncFulltextPaths: (paths: string[]) =>
-    ipcRenderer.invoke('fulltext:syncPaths', paths),
+    invokeChannel('fulltext:syncPaths', paths),
 
   // Sidecar metadata
   readSidecarsDetailed: (dirPath: string, names: string[]) =>
-    ipcRenderer.invoke('sidecar:readManyDetailed', dirPath, names),
+    invokeChannel('sidecar:readManyDetailed', dirPath, names),
   readSidecardsForPathsDetailed: (filePaths: string[]) =>
-    ipcRenderer.invoke('sidecar:readForPathsDetailed', filePaths),
+    invokeChannel('sidecar:readForPathsDetailed', filePaths),
   recoverCorruptSidecar: (request: RecoverCorruptSidecarRequest) =>
-    ipcRenderer.invoke('sidecar:recoverCorrupt', request),
+    invokeChannel('sidecar:recoverCorrupt', request),
   writeSidecar: (filePath: string, meta: SidecarMeta) =>
-    ipcRenderer.invoke('sidecar:write', filePath, meta),
+    invokeChannel('sidecar:write', filePath, meta),
 
   // Folder metadata
   readFolderMeta: (dirPath: string) =>
-    ipcRenderer.invoke('folderMeta:read', dirPath),
+    invokeChannel('folderMeta:read', dirPath),
   writeFolderMeta: (dirPath: string, patch: Partial<FolderMeta>) =>
-    ipcRenderer.invoke('folderMeta:write', dirPath, patch),
+    invokeChannel('folderMeta:write', dirPath, patch),
 
   // Per-location tag library (`.whale/wtaglib.json`)
   readTagLibrary: (locationRoot: string) =>
-    ipcRenderer.invoke('tagLibrary:read', locationRoot),
+    invokeChannel('tagLibrary:read', locationRoot),
   setTagLibraryDescription: (
     locationRoot: string,
     tag: string,
     description: string
   ) =>
-    ipcRenderer.invoke(
+    invokeChannel(
       'tagLibrary:setDescription',
       locationRoot,
       tag,
       description
     ),
   clearTagLibraryDescription: (locationRoot: string, tag: string) =>
-    ipcRenderer.invoke('tagLibrary:clearDescription', locationRoot, tag),
+    invokeChannel('tagLibrary:clearDescription', locationRoot, tag),
 
   // File thumbnails
   getThumbnail: (filePath: string) =>
-    ipcRenderer.invoke('thumbnail:get', filePath),
+    invokeChannel('thumbnail:get', filePath),
 
   // Folder thumbnails / backgrounds
   loadFolderThumbnail: (dirPath: string) =>
-    ipcRenderer.invoke('thumbnail:loadFolder', dirPath),
+    invokeChannel('thumbnail:loadFolder', dirPath),
   loadFolderBackground: (dirPath: string) =>
-    ipcRenderer.invoke('thumbnail:loadFolderBackground', dirPath),
+    invokeChannel('thumbnail:loadFolderBackground', dirPath),
   setFolderThumbnail: (dirPath: string, sourcePath: string) =>
-    ipcRenderer.invoke('thumbnail:setFolderThumbnail', dirPath, sourcePath),
+    invokeChannel('thumbnail:setFolderThumbnail', dirPath, sourcePath),
   setFolderBackground: (dirPath: string, sourcePath: string) =>
-    ipcRenderer.invoke('thumbnail:setFolderBackground', dirPath, sourcePath),
+    invokeChannel('thumbnail:setFolderBackground', dirPath, sourcePath),
   clearFolderThumbnail: (dirPath: string) =>
-    ipcRenderer.invoke('thumbnail:clearFolderThumbnail', dirPath),
+    invokeChannel('thumbnail:clearFolderThumbnail', dirPath),
   clearFolderBackground: (dirPath: string) =>
-    ipcRenderer.invoke('thumbnail:clearFolderBackground', dirPath),
+    invokeChannel('thumbnail:clearFolderBackground', dirPath),
 
   // Phase 4 — Extension system (viewers / editors / revisions)
   loadExtensionRegistry: () =>
-    ipcRenderer.invoke('ext:loadRegistry') as Promise<ExtensionRegistry | null>,
+    invokeChannel('ext:loadRegistry'),
   deleteRevision: (filePath: string, revisionPath: string) =>
-    ipcRenderer.invoke('ext:deleteRevision', filePath, revisionPath),
+    invokeChannel('ext:deleteRevision', filePath, revisionPath),
   writeFileWithRevision: (filePath: string, content: string) =>
-    ipcRenderer.invoke('ext:writeFile', filePath, content),
+    invokeChannel('ext:writeFile', filePath, content),
   listRevisions: (filePath: string) =>
-    ipcRenderer.invoke('ext:listRevisions', filePath) as Promise<RevisionInfo[]>,
+    invokeChannel('ext:listRevisions', filePath),
   restoreRevision: (filePath: string, revisionPath: string) =>
-    ipcRenderer.invoke('ext:restoreRevision', filePath, revisionPath),
+    invokeChannel('ext:restoreRevision', filePath, revisionPath),
   cleanupRevisions: (maxAgeDays: number) =>
-    ipcRenderer.invoke('ext:cleanupRevisions', maxAgeDays),
-  getHeicWasm: () => ipcRenderer.invoke('ext:getHeicWasm'),
+    invokeChannel('ext:cleanupRevisions', maxAgeDays),
+  getHeicWasm: () => invokeChannel('ext:getHeicWasm'),
 
-  saveImageDialog: (defaultPath: string) =>
-    ipcRenderer.invoke('dialog:saveImage', defaultPath),
+  saveImageDialog: (defaultPath) => invokeChannel('dialog:saveImage', defaultPath),
   writeBinaryFile: (filePath: string, base64: string) =>
-    ipcRenderer.invoke('fs:writeBinaryFile', filePath, base64),
-  captureRegion: (rect: { x: number; y: number; width: number; height: number }) =>
-    ipcRenderer.invoke('window:captureRegion', rect),
+    invokeChannel('fs:writeBinaryFile', filePath, base64),
+  captureRegion: (rect) => invokeChannel('window:captureRegion', rect),
   // Frameless title-bar window controls.
-  windowMinimize: () => ipcRenderer.invoke('window:minimize'),
-  windowMaximizeToggle: () => ipcRenderer.invoke('window:maximizeToggle'),
-  windowClose: () => ipcRenderer.invoke('window:close'),
-  windowIsMaximized: () => ipcRenderer.invoke('window:isMaximized'),
+  windowMinimize: () => invokeChannel('window:minimize'),
+  windowMaximizeToggle: () => invokeChannel('window:maximizeToggle'),
+  windowClose: () => invokeChannel('window:close'),
+  windowIsMaximized: () => invokeChannel('window:isMaximized'),
   onWindowMaximizeChange: (
     callback: (maximized: boolean) => void
   ): (() => void) => {
@@ -258,15 +252,15 @@ const whaleApi: WhaleApi = {
     ipcRenderer.send('drag:startFile', filePath),
 
   // Local MCP server (docs/21) — status polling + approval decisions.
-  mcpGetStatus: () => ipcRenderer.invoke('mcp:getStatus'),
+  mcpGetStatus: () => invokeChannel('mcp:getStatus'),
   mcpSetEnabled: (enabled: boolean) =>
-    ipcRenderer.invoke('mcp:setEnabled', enabled),
+    invokeChannel('mcp:setEnabled', enabled),
   mcpSetReadOnly: (readOnly: boolean) =>
-    ipcRenderer.invoke('mcp:setReadOnly', readOnly),
-  mcpRegenerateToken: () => ipcRenderer.invoke('mcp:regenerateToken'),
+    invokeChannel('mcp:setReadOnly', readOnly),
+  mcpRegenerateToken: () => invokeChannel('mcp:regenerateToken'),
   mcpResolveApproval: (reqId: string, allowed: boolean) =>
-    ipcRenderer.invoke('mcp:resolveApproval', reqId, allowed),
-  mcpPendingApprovals: () => ipcRenderer.invoke('mcp:pendingApprovals'),
+    invokeChannel('mcp:resolveApproval', reqId, allowed),
+  mcpPendingApprovals: () => invokeChannel('mcp:pendingApprovals'),
   onMcpApprovalRequest: (cb: (req: McpApprovalRequest) => void) => {
     const listener = (_e: unknown, payload: McpApprovalRequest): void =>
       cb(payload);
@@ -288,7 +282,7 @@ const whaleApi: WhaleApi = {
     return () => ipcRenderer.off('mcp:addLocation', listener);
   },
   mcpCompleteAddLocation: (reqId: string, error?: string) =>
-    ipcRenderer.invoke('mcp:completeAddLocation', reqId, error),
+    invokeChannel('mcp:completeAddLocation', reqId, error),
 
   // Windows folder sharing (docs/22): read-only status + one UAC-gated apply.
   getWinShareStatus: () => invokeChannel('share:getStatus'),
@@ -330,23 +324,21 @@ const whaleApi: WhaleApi = {
   requestQuit: () => ipcRenderer.send('app:request-quit'),
 
   // Redux-persist storage backed by main-process JSON file IO (async invoke).
-  persistRead: (key: string) => ipcRenderer.invoke('persist:read', key),
-  persistWrite: (key: string, value: string) =>
-    ipcRenderer.invoke('persist:write', key, value),
-  persistDelete: (key: string) =>
-    ipcRenderer.invoke('persist:delete', key),
+  persistRead: (key) => invokeChannel('persist:read', key),
+  persistWrite: (key, value) => invokeChannel('persist:write', key, value),
+  persistDelete: (key) => invokeChannel('persist:delete', key),
 
   // Application auto-update (electron-updater + GitHub Releases). The
   // main-side state machine lives in `auto-update.ts`; preload is a thin
   // bridge to the IPC channels declared in the `WhaleApi` interface.
   appGetVersion: () => invokeChannel('app:getVersion'),
-  appCheckForUpdates: () => ipcRenderer.invoke('app:update-check'),
-  appDownloadUpdate: () => ipcRenderer.invoke('app:update-download'),
+  appCheckForUpdates: () => invokeChannel('app:update-check'),
+  appDownloadUpdate: () => invokeChannel('app:update-download'),
   // The About toggle lived only in redux-persist; main never saw it, so the
   // startup check fired even when the user had turned it off. Pushed on
   // mount and on every change (see UpdateSection).
-  appSetAutoUpdateCheck: (enabled: boolean) =>
-    ipcRenderer.invoke('app:update-set-auto-check', enabled),
+  appSetAutoUpdateCheck: (enabled) =>
+    invokeChannel('app:update-set-auto-check', enabled),
   appQuitAndInstall: () => ipcRenderer.send('app:update-quit-and-install'),
   // Fire-and-forget diagnostics: renderer boot/global errors land in the same
   // `<userData>/crash.log` as process crashes (see renderer/services/boot-guard).

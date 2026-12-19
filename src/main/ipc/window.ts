@@ -1,6 +1,7 @@
 import { ipcMain, nativeImage, BrowserWindow } from 'electron';
 import { assertWithinAllowedRoot } from '../allowed-roots';
 import { getCanvas } from '../lazy-native';
+import { typedHandle } from './typed';
 
 /**
  * Window-control handlers (`window:*`) + the native file-drag bridge
@@ -32,9 +33,9 @@ function getDragFallbackIcon(): Electron.NativeImage {
 }
 
 export function registerWindowHandlers(): void {
-  ipcMain.handle(
+  typedHandle(
     'window:captureRegion',
-    async (event, rect: { x: number; y: number; width: number; height: number }) => {
+    async (event, rect) => {
       const win = BrowserWindow.fromWebContents(event.sender);
       if (!win) {
         throw new Error('No source window available for captureRegion');
@@ -46,19 +47,19 @@ export function registerWindowHandlers(): void {
 
   // Frameless title-bar window controls. Each resolves the focused window from
   // the sender so the handlers work regardless of which window called them.
-  ipcMain.handle('window:minimize', (event) => {
+  typedHandle('window:minimize', (event) => {
     BrowserWindow.fromWebContents(event.sender)?.minimize();
   });
-  ipcMain.handle('window:maximizeToggle', (event) => {
+  typedHandle('window:maximizeToggle', (event) => {
     const win = BrowserWindow.fromWebContents(event.sender);
     if (!win) return;
     if (win.isMaximized()) win.unmaximize();
     else win.maximize();
   });
-  ipcMain.handle('window:close', (event) => {
+  typedHandle('window:close', (event) => {
     BrowserWindow.fromWebContents(event.sender)?.close();
   });
-  ipcMain.handle('window:isMaximized', (event) =>
+  typedHandle('window:isMaximized', (event) =>
     BrowserWindow.fromWebContents(event.sender)?.isMaximized() ?? false
   );
 

@@ -31,6 +31,9 @@ import { CASE_INSENSITIVE_FS } from '../path-fold';
 
 const require_ = createRequire(__filename);
 const TARGET = './fs-roots';
+// `typedHandle` binds `ipcMain` when its module loads, so a fresh rig needs a
+// fresh copy of it too — a cached one would register into an earlier rig.
+const TYPED_MODULE = './typed';
 const SAVED_CACHE = new Map<string, NodeJS.Module | undefined>();
 
 type Handler = (event: unknown, ...args: unknown[]) => unknown;
@@ -104,7 +107,13 @@ function buildRig(): RootsRig {
     },
   });
   // A fresh copy of the handler module gives a fresh `lastSyncedRoots`.
-  delete require_.cache[require_.resolve(TARGET)];
+  for (const spec of [TARGET, TYPED_MODULE]) {
+    try {
+      delete require_.cache[require_.resolve(spec)];
+    } catch {
+      // The module has not been loaded yet.
+    }
+  }
   require_(TARGET).registerFsRootsHandlers();
   return rig;
 }

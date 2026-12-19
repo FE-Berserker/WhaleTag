@@ -146,7 +146,6 @@ describe('preload bridge — exposed shape', () => {
 
     const expected = [
       'listDirectory',
-      'readFile',
       'setAllowedRoots',
       'importExternalFiles',
       'setUserCommandTemplates',

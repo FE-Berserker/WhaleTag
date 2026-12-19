@@ -64,6 +64,9 @@ let senderWindow: unknown = { id: 1 };
  *  state is empty again — the closest thing to "a new process start". */
 function freshShellModule(): typeof import('./shell') {
   delete require_.cache[require_.resolve('./shell')];
+  // `./typed` captures `ipcMain` when it loads; drop it with the module so
+  // the handlers land in this rig's stub.
+  delete require_.cache[require_.resolve('./typed')];
   return require_('./shell') as typeof import('./shell');
 }
 

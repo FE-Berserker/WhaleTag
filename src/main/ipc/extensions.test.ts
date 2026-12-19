@@ -75,6 +75,12 @@ before(() => {
   } catch {
     // Not loaded yet.
   }
+  try {
+    // `./typed` binds `ipcMain` at load — forget it with the module.
+    delete require_.cache[require_.resolve('./typed')];
+  } catch {
+    // Not loaded yet.
+  }
   ({ loadExtensionRegistry, writeFileWithRevision } = require_('./extensions'));
 });
 

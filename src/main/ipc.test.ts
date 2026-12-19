@@ -549,7 +549,7 @@ describe('shell:revealAndSelect handler', () => {
 });
 
 /**
- * Read-side confinement (docs/13 §13): `fs:readFile` / `fs:readTextFile` /
+ * Read-side confinement (docs/13 §13): `fs:readFileBase64` / `fs:readTextFile` /
  * `fs:openNative` must refuse paths outside the configured locations —
  * previously they were bare `fsp.readFile` / `shell.openPath`, so an
  * extension iframe (`openLinkExternally`) could read or
@@ -576,16 +576,11 @@ describe('read-side allowedRoots guards', () => {
     await fsp.rm(root, { recursive: true, force: true });
   });
 
-  it('fs:readFile reads a file inside an allowed root', async () => {
+  it('fs:readFileBase64 reads inside, refuses outside', async () => {
     const inside = path.join(root, 'a.txt');
     await fsp.writeFile(inside, 'hello');
-    const handler = rig.ipcHandlers.get('fs:readFile')!;
-    const buf = (await handler({}, inside)) as Buffer;
-    assert.equal(buf.toString('utf8'), 'hello');
-  });
-
-  it('fs:readFile refuses a path outside every allowed root', async () => {
-    const handler = rig.ipcHandlers.get('fs:readFile')!;
+    const handler = rig.ipcHandlers.get('fs:readFileBase64')!;
+    assert.equal(Buffer.from((await handler({}, inside)) as string, 'base64').toString('utf8'), 'hello');
     await assert.rejects(
       async () => handler({}, path.join(os.tmpdir(), 'whale-outside.bin')),
       /Refused/
@@ -699,11 +694,10 @@ describe('read-side allowedRoots guards', () => {
 
   it('read guards fail closed when no roots are registered', async () => {
     setAllowedRoots([]);
-    const handler = rig.ipcHandlers.get('fs:readFile')!;
-    await assert.rejects(
-      async () => handler({}, path.join(root, 'a.txt')),
-      /Refused/
-    );
+    for (const channel of ['fs:readFileBase64', 'fs:readTextFile']) {
+      const handler = rig.ipcHandlers.get(channel)!;
+      await assert.rejects(async () => handler({}, path.join(root, 'a.txt')), /Refused/, channel);
+    }
   });
 });
 

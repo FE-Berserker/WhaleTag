@@ -1,5 +1,4 @@
 import { promises as fsp } from 'fs';
-import { ipcMain } from 'electron';
 import { loadRecursiveScan } from '../recursive-cache';
 import { assertWithinAllowedRoot } from '../allowed-roots';
 import {
@@ -11,7 +10,7 @@ import { typedHandle } from './typed';
 
 /**
  * Read-side `fs:*` handlers: directory listing (flat + recursive) and text /
- * binary file reads. The operations themselves live in
+ * base64 file reads. The operations themselves live in
  * `src/main/services/fs-read.ts`, shared with the MCP tools; this module binds
  * them to `ipcMain` and owns the desktop transport's half of the
  * confinement. Every path-taking handler here is confined to the configured
@@ -28,9 +27,9 @@ export function registerFsReadHandlers(): void {
     return listDirectory(dirPath);
   });
 
-  ipcMain.handle(
+  typedHandle(
     'fs:listDirectoryRecursive',
-    (_event, dirPath: string, options?: { maxDepth?: number }) => {
+    (_event, dirPath, options) => {
       assertWithinAllowedRoot(dirPath);
       return loadRecursiveScan(dirPath, options?.maxDepth ?? 3, listDirectoryRecursive);
     }
@@ -43,20 +42,17 @@ export function registerFsReadHandlers(): void {
 
   // Read-side confinement (docs/13 §13): reads, like writes, are confined to
   // configured locations.
-  ipcMain.handle('fs:readFile', (_event, filePath: string) => {
-    assertWithinAllowedRoot(filePath);
-    return fsp.readFile(filePath);
-  });
-
   // Encode in Main so binary embeds cross IPC as one string rather than a
   // large numeric byte array that the renderer must convert one byte at a time.
-  ipcMain.handle('fs:readFileBase64', async (_event, filePath: string) => {
+  typedHandle('fs:readFileBase64', async (_event, filePath) => {
     assertWithinAllowedRoot(filePath);
     const buf = await fsp.readFile(filePath);
     return buf.toString('base64');
   });
 
-  // `fs:pathExists` used to live here: an unconfined `existsSync` that no
-  // renderer code ever called. Removed in 2026-11 rather than confined —
-  // dead IPC surface is attack surface.
+  // `fs:pathExists` (an unconfined `existsSync`) went in 2026-11 and
+  // `fs:readFile` (the byte-array read, typed `ArrayBuffer` but delivering a
+  // `Uint8Array`) in 2026-12: no renderer code called either — the lightbox
+  // and the extensions stream through `whale-file://`, everything else reads
+  // base64 — and dead IPC surface is attack surface.
 }

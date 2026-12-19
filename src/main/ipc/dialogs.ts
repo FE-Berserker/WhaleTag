@@ -1,6 +1,7 @@
-import { ipcMain, dialog } from 'electron';
+import { dialog } from 'electron';
 import { rememberPickedRoot } from '../known-roots';
 import { rememberPickedFile } from '../picked-sources';
+import { typedHandle } from './typed';
 
 /**
  * Native file/folder dialog handlers (`dialog:*`). Split out of the old
@@ -39,12 +40,12 @@ async function openImageFileDialog(): Promise<string | null> {
 }
 
 export function registerDialogHandlers(): void {
-  ipcMain.handle('dialog:openDirectory', () => openDirectoryDialog());
-  ipcMain.handle('dialog:openImageFile', () => openImageFileDialog());
+  typedHandle('dialog:openDirectory', () => openDirectoryDialog());
+  typedHandle('dialog:openImageFile', () => openImageFileDialog());
 
-  ipcMain.handle(
+  typedHandle(
     'dialog:saveImage',
-    async (_event, defaultPath: string) => {
+    async (_event, defaultPath) => {
       const result = await dialog.showSaveDialog({
         defaultPath,
         filters: [

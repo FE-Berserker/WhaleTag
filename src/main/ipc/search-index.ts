@@ -1,9 +1,10 @@
-import { ipcMain } from 'electron';
+import { typedHandle } from './typed';
 import { extractGps } from '../exif';
 import { request } from '../index-worker-host';
 import { noteManualFulltextRebuild, noteManualRebuild, setFulltextRoots } from '../dir-watcher';
 import { assertWithinAllowedRoot } from '../allowed-roots';
 import type { SearchQuery } from '../../shared/search-query';
+import type { ExifProcessedRecord } from '../../shared/ipc-types';
 
 /**
  * Search-index + EXIF handlers: thin forwarders to the index utilityProcess
@@ -17,7 +18,7 @@ import type { SearchQuery } from '../../shared/search-query';
 
 export function registerSearchIndexHandlers(): void {
   // ---- EXIF / GPS (Mapique perspective) ----
-  ipcMain.handle('exif:extractGps', (_event, filePath: string) => {
+  typedHandle('exif:extractGps', (_event, filePath: string) => {
     assertWithinAllowedRoot(filePath); // reads the full file's bytes
     return extractGps(filePath);
   });
@@ -26,7 +27,7 @@ export function registerSearchIndexHandlers(): void {
   // for the current root; writes are batched below. The renderer reads
   // on directory mount to skip files already known to lack GPS, and writes
   // back after each folder's extraction pass.
-  ipcMain.handle('exif:load-processed', (_event, rootPath: string) => {
+  typedHandle('exif:load-processed', (_event, rootPath: string) => {
     assertWithinAllowedRoot(rootPath);
     return request('exif:load-processed', { rootPath });
   });
@@ -34,24 +35,24 @@ export function registerSearchIndexHandlers(): void {
   // per image. Used by the Mapique EXIF extractor for a whole folder at once.
   // P0-2: forwarded to the worker; the worker keeps the single-transaction
   // property (one WAL fsync per call, not per record).
-  ipcMain.handle(
+  typedHandle(
     'exif:mark-processed-many',
     (
       _event,
       rootPath: string,
-      records: { path: string; status: 'ok' | 'none'; lat: number | null; lng: number | null; triedAt: number }[]
+      records: ExifProcessedRecord[]
     ) => {
       assertWithinAllowedRoot(rootPath);
       return request('exif:mark-processed-many', { rootPath, records });
     }
   );
-  ipcMain.handle('exif:clear-processed', (_event, rootPath: string) => {
+  typedHandle('exif:clear-processed', (_event, rootPath: string) => {
     assertWithinAllowedRoot(rootPath);
     return request('exif:clear-processed', { rootPath });
   });
 
   // ---- Index (SQLite, plan §6.6 P2) ----
-  ipcMain.handle('index:build', async (_event, rootPath: string) => {
+  typedHandle('index:build', async (_event, rootPath: string) => {
     assertWithinAllowedRoot(rootPath); // writes <root>/.whale/index.db
     const count = await request('index:build', { rootPath });
     // A full rebuild by hand clears a failing-rebuild state the dir-watcher
@@ -62,23 +63,23 @@ export function registerSearchIndexHandlers(): void {
 
   // Filename/path/tags fuzzy search (FTS5 trigram) — replaces the old in-memory
   // Fuse load+search. Returns IndexEntry[]; the renderer highlights client-side.
-  ipcMain.handle('index:query', (_event, rootPath: string, q: string) => {
+  typedHandle('index:query', (_event, rootPath: string, q: string) => {
     assertWithinAllowedRoot(rootPath);
     return request('index:query', { rootPath, q });
   });
 
   // Structured (advanced) search — the SearchQuery compiled to a SQL WHERE.
-  ipcMain.handle('index:advanced', (_event, rootPath: string, q: SearchQuery) => {
+  typedHandle('index:advanced', (_event, rootPath: string, q: SearchQuery) => {
     assertWithinAllowedRoot(rootPath);
     return request('index:advanced', { rootPath, q });
   });
 
-  ipcMain.handle('index:tags', (_event, rootPath: string) => {
+  typedHandle('index:tags', (_event, rootPath: string) => {
     assertWithinAllowedRoot(rootPath);
     return request('index:tags', { rootPath });
   });
 
-  ipcMain.handle('index:status', (_event, rootPath: string) => {
+  typedHandle('index:status', (_event, rootPath: string) => {
     assertWithinAllowedRoot(rootPath);
     return request('index:status', { rootPath });
   });
@@ -87,19 +88,19 @@ export function registerSearchIndexHandlers(): void {
   // buildFulltextIndex applies an incremental delta (insert changed/new, delete
   // removed, leave unchanged rows untouched), so there's no stale-incremental
   // state to clear first.
-  ipcMain.handle('fulltext:build', async (_event, rootPath: string) => {
+  typedHandle('fulltext:build', async (_event, rootPath: string) => {
     assertWithinAllowedRoot(rootPath);
     const count = await request('fulltext:build', { rootPath });
     noteManualFulltextRebuild(rootPath);
     return count;
   });
 
-  ipcMain.handle('fulltext:search', (_event, rootPath: string, query: string) => {
+  typedHandle('fulltext:search', (_event, rootPath: string, query: string) => {
     assertWithinAllowedRoot(rootPath);
     return request('fulltext:search', { rootPath, q: query });
   });
 
-  ipcMain.handle('fulltext:has', (_event, rootPath: string) => {
+  typedHandle('fulltext:has', (_event, rootPath: string) => {
     assertWithinAllowedRoot(rootPath);
     return request('fulltext:has', { rootPath });
   });
@@ -107,7 +108,7 @@ export function registerSearchIndexHandlers(): void {
   // docs/04 §10: the renderer pushes `settings.fulltextPaths` here so the
   // dir-watcher can schedule incremental `fulltext:build`s when the location
   // watchers see changes inside these roots.
-  ipcMain.handle('fulltext:syncPaths', (_event, paths: string[]) => {
+  typedHandle('fulltext:syncPaths', (_event, paths: string[]) => {
     for (const p of paths ?? []) assertWithinAllowedRoot(p);
     setFulltextRoots(paths ?? []);
   });

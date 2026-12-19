@@ -1,6 +1,6 @@
 import path from 'path';
 import { existsSync, promises as fsp } from 'fs';
-import { ipcMain } from 'electron';
+import { typedHandle } from './typed';
 import {
   backupRevision,
   listRevisions,
@@ -26,9 +26,9 @@ import type { ExtensionRegistry } from '../../shared/extension-types';
 
 export function registerExtensionHandlers(): void {
   // ---- Phase 4: Extension system (viewers / editors / revisions) ----
-  ipcMain.handle('ext:loadRegistry', () => loadExtensionRegistry());
+  typedHandle('ext:loadRegistry', () => loadExtensionRegistry());
 
-  ipcMain.handle(
+  typedHandle(
     'ext:deleteRevision',
     (_event, filePath: string, revisionPath: string) => {
       assertWithinAllowedRoot(filePath);
@@ -37,7 +37,7 @@ export function registerExtensionHandlers(): void {
     }
   );
 
-  ipcMain.handle(
+  typedHandle(
     'ext:writeFile',
     (_event, filePath: string, content: string) => {
       // Editor saves are the most common write; confine them like every other
@@ -48,12 +48,12 @@ export function registerExtensionHandlers(): void {
     }
   );
 
-  ipcMain.handle('ext:listRevisions', (_event, filePath: string) => {
+  typedHandle('ext:listRevisions', (_event, filePath: string) => {
     assertWithinAllowedRoot(filePath);
     return listRevisions(filePath);
   });
 
-  ipcMain.handle(
+  typedHandle(
     'ext:restoreRevision',
     (_event, filePath: string, revisionPath: string) => {
       assertWithinAllowedRoot(filePath); // rewrites the file itself
@@ -62,7 +62,7 @@ export function registerExtensionHandlers(): void {
     }
   );
 
-  ipcMain.handle('ext:cleanupRevisions', (_event, maxAgeDays: number) => {
+  typedHandle('ext:cleanupRevisions', async (_event, maxAgeDays: number) => {
     if (
       typeof maxAgeDays !== 'number' ||
       !Number.isFinite(maxAgeDays) ||
@@ -74,12 +74,12 @@ export function registerExtensionHandlers(): void {
     // Read-only locations are skipped: pruning their `.whale/revisions/` is
     // still a write inside a location the user protected.
     const roots = getAllowedRoots().filter((root) => !isReadOnlyPath(root));
-    return Promise.all(
+    await Promise.all(
       roots.map((root) => cleanupRevisionsForLocation(root, maxAgeDays))
     );
   });
 
-  ipcMain.handle('ext:getHeicWasm', () => readHeicWasm());
+  typedHandle('ext:getHeicWasm', () => readHeicWasm());
 }
 
 // ---------------------------------------------------------------------------

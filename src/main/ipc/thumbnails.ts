@@ -1,4 +1,4 @@
-import { ipcMain } from 'electron';
+import { typedHandle } from './typed';
 import {
   getThumbnail,
   loadFolderThumbnail,
@@ -27,17 +27,17 @@ export function registerThumbnailHandlers(): void {
   // ---- Image thumbnails (`.whale/thumbs/<file>.jpg`) ----
   // One channel for "cached, else generate, then load": the renderer used to
   // issue three IPCs per uncached cell and every one re-ran the guard.
-  ipcMain.handle('thumbnail:get', (_event, filePath: string) => {
+  typedHandle('thumbnail:get', (_event, filePath: string) => {
     assertWithinAllowedRoot(filePath); // reads <dir>/.whale/thumbs/, may write one
     return getThumbnail(filePath);
   });
 
   // ---- Folder thumbnails / backgrounds (`.whale/wst.jpg` / `.whale/wsb.jpg`) ----
-  ipcMain.handle('thumbnail:loadFolder', (_event, dirPath: string) => {
+  typedHandle('thumbnail:loadFolder', (_event, dirPath: string) => {
     assertWithinAllowedRoot(dirPath);
     return loadFolderThumbnail(dirPath);
   });
-  ipcMain.handle('thumbnail:loadFolderBackground', (_event, dirPath: string) => {
+  typedHandle('thumbnail:loadFolderBackground', (_event, dirPath: string) => {
     assertWithinAllowedRoot(dirPath);
     return loadFolderBackground(dirPath);
   });
@@ -47,7 +47,7 @@ export function registerThumbnailHandlers(): void {
   // native image dialog: main hands that path to the renderer and accepts it
   // back once (picked-sources.ts). A source the renderer names on its own is
   // refused, whatever it points to.
-  ipcMain.handle(
+  typedHandle(
     'thumbnail:setFolderThumbnail',
     (_event, dirPath: string, sourcePath: string) => {
       assertWithinAllowedRoot(dirPath);
@@ -56,7 +56,7 @@ export function registerThumbnailHandlers(): void {
       return setFolderThumbnail(dirPath, sourcePath);
     }
   );
-  ipcMain.handle(
+  typedHandle(
     'thumbnail:setFolderBackground',
     (_event, dirPath: string, sourcePath: string) => {
       assertWithinAllowedRoot(dirPath);
@@ -65,7 +65,7 @@ export function registerThumbnailHandlers(): void {
       return setFolderBackground(dirPath, sourcePath);
     }
   );
-  ipcMain.handle(
+  typedHandle(
     'thumbnail:clearFolderThumbnail',
     (_event, dirPath: string) => {
       assertWithinAllowedRoot(dirPath);
@@ -73,7 +73,7 @@ export function registerThumbnailHandlers(): void {
       return clearFolderThumbnail(dirPath);
     }
   );
-  ipcMain.handle(
+  typedHandle(
     'thumbnail:clearFolderBackground',
     (_event, dirPath: string) => {
       assertWithinAllowedRoot(dirPath);

@@ -8,7 +8,9 @@ import { getAllowedRoots, setAllowedRoots, setReadOnlyRoots } from '../allowed-r
 import { clearPickedFiles, rememberPickedFile } from '../picked-sources';
 
 const require_ = createRequire(__filename);
-const MODULE_SPECS = ['./thumbnails', './search-index', './extensions', './meta'];
+// `./typed` binds `ipcMain` at load: forget it too, or the handlers register
+// into a previous rig's stub.
+const MODULE_SPECS = ['./typed', './thumbnails', './search-index', './extensions', './meta'];
 
 type Handler = (event: unknown, ...args: unknown[]) => Promise<unknown> | unknown;
 type CallLog = unknown[][];

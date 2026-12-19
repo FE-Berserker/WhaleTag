@@ -1,5 +1,6 @@
 import { fileURLToPath } from 'url';
-import { BrowserWindow, ipcMain, shell, type IpcMainInvokeEvent } from 'electron';
+import { BrowserWindow, shell, type IpcMainInvokeEvent } from 'electron';
+import { typedHandle } from './typed';
 import { assertWithinAllowedRoot } from '../allowed-roots';
 import { confirmLaunch, needsLaunchConfirmation } from '../executable-launch';
 import {
@@ -69,22 +70,22 @@ function requestingWindow(event: InvokeEvent): BrowserWindow | null {
 }
 
 export function registerFsWriteHandlers(): void {
-  ipcMain.handle(
+  typedHandle(
     'fs:rename',
     (_event, oldPath: string, newPath: string) => renameEntry(oldPath, newPath)
   );
 
-  ipcMain.handle(
+  typedHandle(
     'fs:move',
     (_event, oldPath: string, newPath: string) => moveEntry(oldPath, newPath)
   );
 
-  ipcMain.handle(
+  typedHandle(
     'fs:copy',
     (_event, sourcePath: string, destPath: string) => copyEntry(sourcePath, destPath)
   );
 
-  ipcMain.handle(
+  typedHandle(
     'fs:importExternal',
     (_event, sources: string[], destDir: string) =>
       importExternal(sources, destDir)
@@ -95,7 +96,7 @@ export function registerFsWriteHandlers(): void {
   // one call. The renderer normally asks first (`fs:confirmPermanentDelete`)
   // and registers a single-use consent per path; a delete without one prompts
   // here, so no code path can erase anything unattended (docs/13).
-  ipcMain.handle(
+  typedHandle(
     'fs:delete',
     async (event, targetPath: string, useTrash = true) => {
       if (!useTrash) {
@@ -112,7 +113,7 @@ export function registerFsWriteHandlers(): void {
     }
   );
 
-  ipcMain.handle('fs:confirmPermanentDelete', async (event, paths: string[]) => {
+  typedHandle('fs:confirmPermanentDelete', async (event, paths: string[]) => {
     const approved = await confirmPermanentDelete(
       paths,
       requestingWindow(event)
@@ -125,24 +126,24 @@ export function registerFsWriteHandlers(): void {
   // network shares and removable drives have none). Pure drive-type lookup —
   // no existence probe — so the renderer can word its delete confirm before
   // the operation instead of discovering the refusal afterwards.
-  ipcMain.handle('fs:trashAvailable', async (_event, paths: string[]) => {
+  typedHandle('fs:trashAvailable', async (_event, paths: string[]) => {
     for (const target of paths) {
       if (!(await isTrashAvailable(target))) return false;
     }
     return true;
   });
 
-  ipcMain.handle('fs:mkdir', (_event, dirPath: string) =>
+  typedHandle('fs:mkdir', (_event, dirPath: string) =>
     createDirectory(dirPath)
   );
 
-  ipcMain.handle(
+  typedHandle(
     'fs:createTextFile',
     (_event, filePath: string, content: string) =>
       createTextFile(filePath, content)
   );
 
-  ipcMain.handle(
+  typedHandle(
     'fs:writeBinaryFile',
     (_event, filePath: string, base64: string) =>
       writeBinaryFile(filePath, base64)
@@ -152,7 +153,7 @@ export function registerFsWriteHandlers(): void {
   // (non-http) and `openNative` messages funnel here; the OS handler must not
   // be launchable on paths outside configured locations. `file://` URLs are
   // converted to a filesystem path BEFORE the check.
-  ipcMain.handle('fs:openNative', async (event, targetPath: string) => {
+  typedHandle('fs:openNative', async (event, targetPath: string) => {
     const target = openTargetPath(targetPath);
     assertWithinAllowedRoot(target);
     // `shell.openPath` RUNS executables and scripts rather than showing a
@@ -167,11 +168,11 @@ export function registerFsWriteHandlers(): void {
     return openNative(target);
   });
 
-  ipcMain.handle('fs:zipDirectory', (_event, dirPath: string) =>
+  typedHandle('fs:zipDirectory', (_event, dirPath: string) =>
     zipDirectory(dirPath)
   );
 
-  ipcMain.handle(
+  typedHandle(
     'fs:zipEntries',
     (_event, paths: string[], zipPath: string) => zipEntries(paths, zipPath)
   );

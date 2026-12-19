@@ -1,9 +1,10 @@
 import { promises as fsp } from 'fs';
 import path from 'path';
-import { app, BrowserWindow, dialog, ipcMain, shell } from 'electron';
+import { app, BrowserWindow, dialog, shell } from 'electron';
 import { exec, execFile } from 'child_process';
 import { atomicWriteJson } from '../atomic-write';
 import { assertLexicallyWithinAllowedRoot } from '../allowed-roots';
+import { typedHandle } from './typed';
 import { runUserCommand, setUserCommandTemplates } from '../shell-command';
 import { linuxRevealSteps } from '../desktop-linux';
 import { COMMAND_NOT_APPROVED } from '../../shared/shell-types';
@@ -90,7 +91,7 @@ async function approveTemplate(
 export function registerShellHandlers(): void {
   // Opens the OS recycle bin / trash so users can see & restore files deleted
   // via shell.trashItem (Whale has no in-app trash — it relies on the OS one).
-  ipcMain.handle('shell:openTrash', () => {
+  typedHandle('shell:openTrash', () => {
     const cmd =
       process.platform === 'win32'
         ? 'explorer.exe shell:RecycleBinFolder'
@@ -122,7 +123,7 @@ export function registerShellHandlers(): void {
   // SMB session with the user's credentials (docs/13). Symlinks are NOT
   // resolved here — revealing a link that points outside its location is
   // harmless.
-  ipcMain.handle('shell:revealPath', async (_event, targetPath: string) => {
+  typedHandle('shell:revealPath', async (_event, targetPath: string) => {
     assertLexicallyWithinAllowedRoot(targetPath);
     const stat = await fsp.stat(targetPath);
     if (stat.isDirectory()) {
@@ -154,7 +155,7 @@ export function registerShellHandlers(): void {
   //         instead of silently no-op'ing (the pre-fix `run` helper always
   //         resolved, which is what made this regression invisible).
   //         Same filesystem-free lexical gate as `shell:revealPath`.
-  ipcMain.handle(
+  typedHandle(
     'shell:revealAndSelect',
     async (_event, targetPath: string) => {
       assertLexicallyWithinAllowedRoot(targetPath);
@@ -242,7 +243,7 @@ export function registerShellHandlers(): void {
   // Push the user's configured command templates (Settings → Commands). The
   // renderer sends this on boot and on every settings change; `shell:runCommand`
   // only executes templates present in this list (see shell-command.ts).
-  ipcMain.handle('shell:setCommandTemplates', (_event, templates: unknown) => {
+  typedHandle('shell:setCommandTemplates', (_event, templates: unknown) => {
     setUserCommandTemplates(templates);
   });
 
@@ -255,7 +256,7 @@ export function registerShellHandlers(): void {
   // real authorization is the main-process dialog in approveTemplate(). An
   // injected renderer can therefore not silently execute code: the user sees
   // the exact command line before it runs.
-  ipcMain.handle(
+  typedHandle(
     'shell:runCommand',
     async (event, template: string, targetPath: string) => {
       const win = BrowserWindow.fromWebContents(event.sender);
