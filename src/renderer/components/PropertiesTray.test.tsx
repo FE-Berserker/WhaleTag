@@ -14,7 +14,10 @@ import { createStore } from 'redux';
 
 let Provider: typeof import('react-redux').Provider;
 
-import type { DirEntry } from '../../shared/ipc-types';
+import type { DirEntry, WhaleLocation } from '../../shared/ipc-types';
+import type { ShareLocationRole } from '../../shared/win-share-types';
+import { DndProvider } from 'react-dnd';
+import { drivenBackend } from '-/services/dnd-testing';
 
 const require_ = createRequire(__filename);
 const savedModules = new Map<string, NodeJS.Module | undefined>();
@@ -29,6 +32,9 @@ const directoryContent = {
   tagsByName: new Map<string, string[]>(),
   descByName: new Map<string, string>(),
 };
+let currentLocation: WhaleLocation | null = null;
+let shareRoleImpl: (path: string | null) => ShareLocationRole | null = () => null;
+const messageRequests: unknown[] = [];
 let renameEntryImpl: (path: string, name: string) => Promise<void> = async () =>
   undefined;
 
@@ -76,6 +82,9 @@ before(async () => {
   inject('-/hooks/DirectoryContentContextProvider', {
     useDirectoryContent: () => directoryContent,
   });
+  inject('-/hooks/CurrentLocationContextProvider', {
+    useCurrentLocationContext: () => ({ currentLocation }),
+  });
   inject('-/hooks/TagMetaContextProvider', {
     useTagMetaContext: () => ({
       save: async (entry: DirEntry, meta: unknown) => {
@@ -91,6 +100,26 @@ before(async () => {
         return renameEntryImpl(path, name);
       },
     }),
+  });
+  // The message panel of a shared location is another component's business
+  // (ShareMessages.test.tsx); only the question whether to show it is answered here.
+  inject('-/hooks/useShareRole', {
+    useShareRole: (path: string | null) => shareRoleImpl(path),
+  });
+  inject('-/services/ipc-api', {
+    ipcApi: {
+      getShareMessages: async (request: unknown) => {
+        messageRequests.push(request);
+        return {
+          messages: [],
+          participants: [],
+          identity: 'alice',
+          identityLocked: true,
+          canWrite: true,
+          readIds: [],
+        };
+      },
+    },
   });
   inject('-/components/PeriodTagDialog', {
     usePeriodTagDialog: () => ({ openDialog: () => undefined }),
@@ -130,6 +159,9 @@ afterEach(() => {
   renameEntryImpl = async () => undefined;
   directoryContent.tagsByName = new Map();
   directoryContent.descByName = new Map();
+  currentLocation = null;
+  shareRoleImpl = () => null;
+  messageRequests.length = 0;
 });
 after(() => {
   if (componentId) delete require_.cache[componentId];
@@ -179,6 +211,7 @@ function renderTray(
   const tray = (nextEntries: DirEntry[]) => (
     <Provider store={store}>
       <I18nextProvider i18n={i18next}>
+        <DndProvider backend={drivenBackend}>
         <PropertiesTrayComponent
           entries={nextEntries}
           thumbCache={new Map()}
@@ -190,6 +223,7 @@ function renderTray(
           onDelete={() => undefined}
           onError={options.onError}
         />
+        </DndProvider>
       </I18nextProvider>
     </Provider>
   );
@@ -607,5 +641,46 @@ describe('PropertiesTray edit buffers across a directory refresh', () => {
     );
     assert.equal(descriptionField(view).value, 'b notes');
     assert.deepEqual(renameCalls, []);
+  });
+
+  it('shows the message panel under one file of a shared location, and not otherwise', async () => {
+    currentLocation = {
+      id: 'loc-1',
+      name: 'Team',
+      path: '/root',
+      type: 'local',
+      isReadOnly: false,
+      createdAt: '2026-01-01T00:00:00.000Z',
+    };
+    shareRoleImpl = () => ({ kind: 'admin', folderPath: '/root' });
+    const { view, rerenderWith } = renderTray(320, false, { entries: [fresh(entries[0])] });
+    await view.findByTestId('share-messages');
+    assert.deepEqual(messageRequests, [{ locationPath: '/root', file: '/root/a.txt' }]);
+    // A caption of its own above the panel, named like everywhere else in the app.
+    const captions = Array.from(view.container.querySelectorAll('.MuiTypography-caption')).map(
+      (n) => n.textContent
+    );
+    assert.ok(captions.includes(i18next.t('msgFileTitle')));
+
+    // Two files selected: the panel is about one file.
+    rerenderWith([fresh(entries[0]), fresh(entries[1])]);
+    await waitFor(() => assert.equal(view.queryByTestId('share-messages'), null));
+
+    // The shared folder is a part of the location: a file beside it gets no panel.
+    shareRoleImpl = () => ({ kind: 'admin', folderPath: '/root/team' });
+    messageRequests.length = 0;
+    rerenderWith([{ ...fresh(entries[0]), name: 'd.txt', path: '/root/team/d.txt' }]);
+    await view.findByTestId('share-messages');
+    assert.deepEqual(messageRequests, [{ locationPath: '/root', file: '/root/team/d.txt' }]);
+    rerenderWith([{ ...fresh(entries[0]), name: 'c.txt', path: '/root/c.txt' }]);
+    await waitFor(() => assert.equal(view.queryByTestId('share-messages'), null));
+
+    // An ordinary location: no panel, also once the share is gone.
+    shareRoleImpl = () => ({ kind: 'admin', folderPath: '/root' });
+    rerenderWith([fresh(entries[0])]);
+    await view.findByTestId('share-messages');
+    shareRoleImpl = () => null;
+    rerenderWith([fresh(entries[0])]);
+    await waitFor(() => assert.equal(view.queryByTestId('share-messages'), null));
   });
 });

@@ -6,7 +6,7 @@ import KeyboardIcon from '@mui/icons-material/Keyboard';
 import NotificationsIcon from '@mui/icons-material/Notifications';
 import StyleIcon from '@mui/icons-material/Style';
 import HubIcon from '@mui/icons-material/Hub';
-import LanIcon from '@mui/icons-material/Lan';
+import FolderSharedIcon from '@mui/icons-material/FolderShared';
 import TerminalIcon from '@mui/icons-material/Terminal';
 import SettingsIcon from '@mui/icons-material/Settings';
 import InfoOutlinedIcon from '@mui/icons-material/InfoOutlined';
@@ -21,7 +21,7 @@ export type SettingsSectionId =
   | 'notifications'
   | 'tags'
   | 'mcp'
-  | 'lan'
+  | 'share'
   | 'commands'
   | 'advanced'
   | 'about';
@@ -46,7 +46,7 @@ export const SECTIONS: SettingsSectionMeta[] = [
   { id: 'notifications', labelKey: 'settingsSectionNotifications', descKey: 'settingsSectionDescNotifications', Icon: NotificationsIcon },
   { id: 'tags', labelKey: 'settingsSectionTags', descKey: 'settingsSectionDescTags', Icon: StyleIcon },
   { id: 'mcp', labelKey: 'settingsSectionMcp', descKey: 'settingsSectionDescMcp', Icon: HubIcon },
-  { id: 'lan', labelKey: 'settingsSectionLan', descKey: 'settingsSectionDescLan', Icon: LanIcon },
+  { id: 'share', labelKey: 'settingsSectionShare', descKey: 'settingsSectionDescShare', Icon: FolderSharedIcon },
   { id: 'commands', labelKey: 'settingsSectionCommands', descKey: 'settingsSectionDescCommands', Icon: TerminalIcon },
   { id: 'advanced', labelKey: 'settingsSectionAdvanced', descKey: 'settingsSectionDescAdvanced', Icon: SettingsIcon },
   { id: 'about', labelKey: 'settingsSectionAbout', descKey: 'settingsSectionDescAbout', Icon: InfoOutlinedIcon },
@@ -75,7 +75,7 @@ export const NAV_GROUPS: {
   },
   {
     titleKey: 'settingsGroupIntegrations',
-    ids: ['mcp', 'lan', 'commands'],
+    ids: ['mcp', 'share', 'commands'],
   },
   {
     titleKey: 'settingsGroupSystem',
@@ -97,7 +97,7 @@ export interface SettingsSearchEntry {
 /**
  * Search index: one entry per user-visible setting, labelled with the control's
  * own text so the results read like the UI. Sections whose internals are not
- * row-anchored (MCP/LAN/commands) still get entries that jump to the section.
+ * row-anchored (MCP/folder sharing/commands) still get entries that jump to the section.
  */
 export const SEARCH_ENTRIES: SettingsSearchEntry[] = [
   {
@@ -242,11 +242,11 @@ export const SEARCH_ENTRIES: SettingsSearchEntry[] = [
     keywords: ['mcp', 'ai', 'server', '模型', '服务器'],
   },
   {
-    id: 'lan',
-    section: 'lan',
-    titleKey: 'lanTitle',
-    hintKey: 'lanHint',
-    keywords: ['lan', 'wifi', 'phone', 'qr', '局域网', '二维码', '手机'],
+    id: 'share',
+    section: 'share',
+    titleKey: 'settingsSectionShare',
+    hintKey: 'shareHint',
+    keywords: ['share', 'smb', 'network', 'windows', '共享', '局域网'],
   },
   {
     id: 'user-commands',

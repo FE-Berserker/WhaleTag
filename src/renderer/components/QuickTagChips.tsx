@@ -22,7 +22,7 @@ import { PERIOD_COLOR } from '../domain/tag-colors';
  *    user-defined values like "not-started" that don't need resolution.
  */
 
-const QUICK_CHIP_SX = {
+export const QUICK_CHIP_SX = {
   display: 'inline-flex',
   alignItems: 'center',
   border: 1,

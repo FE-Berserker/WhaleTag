@@ -36,10 +36,12 @@ import {
 } from '-/hooks/DirectoryContentContextProvider';
 import { useIOActionsContext } from '-/hooks/IOActionsContextProvider';
 import { useTagMetaContext } from '-/hooks/TagMetaContextProvider';
+import { useShareRole } from '-/hooks/useShareRole';
 import { useExtensionActions } from '-/hooks/ExtensionContextProvider';
 import { selectExtension } from '-/services/extension-dispatch';
 import { GRID_CELL_FOOTER, GRID_CELL_GAP } from '-/components/GridCell';
 import PropertiesTray from '-/components/PropertiesTray';
+import ShareBoard from '-/components/ShareBoard';
 import { SidecarIssuesAlert } from './file-list/SidecarIssuesAlert';
 import type { CorruptSidecarIssue } from './file-list/SidecarIssuesAlert';
 import { createKeyDownHandler } from './file-list/keyboard';
@@ -143,6 +145,11 @@ function FileList() {
     descByName,
     geoByName,
   } = useDirectoryContentContext();
+  // The workbench (docs/22 §6.2) is one more perspective of the view switcher,
+  // offered while the location takes part in a share. `shareRole` is
+  // `undefined` until that is known, which must not touch the view yet.
+  const shareRole = useShareRole(currentLocation?.path ?? null);
+  const workbench = viewMode === 'workbench' && shareRole !== null;
   const {
     refreshTree,
     renameEntry,
@@ -489,6 +496,23 @@ function FileList() {
     setFocusIndex,
     focusStore,
   } = useFileListSelection({ visible, currentDirectoryPath, ensureTrayVisible });
+
+  // A folder remembered as workbench whose share is gone shows its files again
+  // and remembers that: `null` means the location was found to take part in no
+  // share. While the answer is on its way (`undefined`) the view is kept.
+  useEffect(() => {
+    if (viewMode === 'workbench' && shareRole === null) setViewMode('list');
+  }, [viewMode, shareRole, setViewMode]);
+
+  // Entering the workbench drops the selection: the rows are out of sight then,
+  // and the toolbar must not act on files the user cannot see.
+  const changeView = useCallback(
+    (mode: ViewMode) => {
+      if (mode === 'workbench') clearSelection();
+      setViewMode(mode);
+    },
+    [clearSelection, setViewMode]
+  );
 
   // Keep both playlist identities stable across unrelated FileList renders.
   // MediaLightbox also memoizes its filtered playlist, so this completes the
@@ -879,7 +903,9 @@ function FileList() {
   // react-window unmounts off-screen rows — so without this the caret could
   // walk past the last visible row and disappear.
   useEffect(() => {
-    if (focusIndex === null) return;
+    // A focus index the list has no row for (the entries are not there yet)
+    // is left alone: react-window throws on an index past its last row.
+    if (focusIndex === null || focusIndex >= visible.length) return;
     if (viewMode === 'grid') {
       gridRef.current?.scrollToCell({
         rowIndex: Math.floor(focusIndex / gridColumns),
@@ -897,7 +923,7 @@ function FileList() {
         behavior: 'auto',
       });
     }
-  }, [focusIndex, viewMode, gridColumns]);
+  }, [focusIndex, viewMode, gridColumns, visible.length]);
 
   return (
     <Box
@@ -966,7 +992,8 @@ function FileList() {
         setSort={setSort}
         sortKeys={SORT_KEYS}
         viewMode={viewMode}
-        setViewMode={setViewMode}
+        setViewMode={changeView}
+        workbench={Boolean(shareRole)}
         entrySize={entrySize}
         setEntrySize={setEntrySize}
         minEntrySize={MIN_ENTRY_SIZE}
@@ -1009,7 +1036,9 @@ function FileList() {
         columnLabels={columnLabels}
       />
 
-      {loading && entries.length === 0 ? (
+      {workbench && currentLocation ? (
+        <ShareBoard location={currentLocation} />
+      ) : loading && entries.length === 0 ? (
         <Stack sx={{ py: 6, alignItems: 'center' }}>
           <CircularProgress />
         </Stack>

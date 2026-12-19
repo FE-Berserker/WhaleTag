@@ -13,6 +13,7 @@
  *       ├── wst.jpg      # folder thumbnail
  *       ├── wsb.jpg      # folder background
  *       ├── _migration-state.json  # one-shot migration flags (per location root)
+ *       ├── wss.json     # folder share description (written by the sharing WhaleTag)
  *       └── thumbs/
  *           └── my-file.txt.jpg    # file thumbnail
  */
@@ -36,6 +37,16 @@ export const FOLDER_BACKGROUND_FILE = 'wsb.jpg';
  * on every start.
  */
 export const MIGRATION_STATE_FILE = '_migration-state.json';
+
+/**
+ * What a sharing WhaleTag leaves in the shared folder, so that another
+ * WhaleTag opening that folder as a location recognises it as a share
+ * (`src/main/win-share/board.ts`). Same rule as the migration flag: it lives
+ * in `.whale/` and MUST stay in `sidecar.ts`'s `RESERVED_META_FILES`, or the
+ * legacy-sidecar reader folds it into `wsd.json` and deletes the file the
+ * first time the folder is opened — and the member-side share board with it.
+ */
+export const FOLDER_SHARE_FILE = 'wss.json';
 
 /** Subdirectory of `.whale/` holding per-file image thumbnails (`.jpg`). */
 export const THUMBS_DIR = 'thumbs';
@@ -241,7 +252,13 @@ export interface AggregatedSidecar {
   files: Record<string, SidecarMeta>;
 }
 
-/** File-area layout: a flat list (rows), a thumbnail grid (cards), a media gallery, a task board (Kanban + Matrix sub-switch), a calendar, a map, a directory visualization, a tag cloud, or a tag↔file knowledge graph. */
+/**
+ * File-area layout: a flat list (rows), a thumbnail grid (cards), a media
+ * gallery, a task board (Kanban + Matrix sub-switch), a calendar, a map, a
+ * directory visualization, a tag cloud, a tag↔file knowledge graph, or the
+ * workbench (the share board of a location that takes part in folder sharing,
+ * docs/22 §6.2). The workbench is offered for such a location only.
+ */
 export type ViewMode =
   | 'list'
   | 'grid'
@@ -252,7 +269,8 @@ export type ViewMode =
   | 'folderviz'
   | 'tagcloud'
   | 'mindmap' // legacy (H.19 rename — migrate to 'knowledge-graph' at read time)
-  | 'knowledge-graph';
+  | 'knowledge-graph'
+  | 'workbench';
 
 /**
  * One-time forward migration for renamed ViewMode literals. Anything written
@@ -276,7 +294,7 @@ export function migrateViewMode(value: string | undefined | null): ViewMode | un
   // Trust the value if it's a known current literal; otherwise drop it.
   const known: ReadonlySet<ViewMode> = new Set([
     'list', 'grid', 'gallery', 'task', 'calendar',
-    'mapique', 'folderviz', 'tagcloud', 'knowledge-graph',
+    'mapique', 'folderviz', 'tagcloud', 'knowledge-graph', 'workbench',
   ]);
   return known.has(value as ViewMode) ? (value as ViewMode) : undefined;
 }

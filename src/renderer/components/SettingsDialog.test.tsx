@@ -53,12 +53,12 @@ function Empty(): null {
   return null;
 }
 
-function LanSettingsStub() {
-  return <div>LAN pairing content</div>;
+function WinShareSectionStub() {
+  return <div>Windows share content</div>;
 }
 
 function renderDialog(
-  section: 'general' | 'keyboard' | 'notifications' | 'lan',
+  section: 'general' | 'keyboard' | 'notifications' | 'share',
   onClose: () => void = () => undefined
 ) {
   return render(
@@ -97,12 +97,12 @@ before(async () => {
           settings: 'Settings',
           settingsSectionGeneral: 'General',
           settingsSectionKeyboard: 'Keyboard',
-          settingsSectionLan: 'LAN',
+          settingsSectionShare: 'Folder sharing',
           settingsSectionDescGeneral:
             'Theme, language and how files behave.',
           settingsSectionDescKeyboard: 'Key bindings for the file list.',
-          settingsSectionDescLan:
-            'Read-only access from another device on your network.',
+          settingsSectionDescShare:
+            'Share one folder with Windows file sharing.',
           settingsSectionDescNotifications:
             'Remind you about tasks when WhaleTag starts.',
           settingsSearchPlaceholder: 'Search settings…',
@@ -158,7 +158,7 @@ before(async () => {
   ]) {
     inject(spec, { __esModule: true, default: Empty });
   }
-  inject('./LanSettings', { __esModule: true, default: LanSettingsStub });
+  inject('./WinShareSection', { __esModule: true, default: WinShareSectionStub });
 
   SettingsDialog = (await import('./SettingsDialog')).default;
 });
@@ -193,21 +193,21 @@ describe('SettingsDialog accessibility', () => {
   });
 
   it('exposes the sections as a vertical tablist and routes to the panel', () => {
-    const { getAllByRole, getByRole, getByText } = renderDialog('lan');
+    const { getAllByRole, getByRole, getByText } = renderDialog('share');
 
     const tablist = getByRole('tablist', { name: 'Settings' });
     assert.equal(tablist.getAttribute('aria-orientation'), 'vertical');
     assert.equal(getAllByRole('tab').length, 11);
 
-    const lanTab = getByRole('tab', { name: 'LAN' });
-    assert.equal(lanTab.getAttribute('aria-selected'), 'true');
+    const shareTab = getByRole('tab', { name: 'Folder sharing' });
+    assert.equal(shareTab.getAttribute('aria-selected'), 'true');
     // Roving tabindex: only the active tab is in the page's tab order.
-    assert.equal(lanTab.getAttribute('tabindex'), '0');
-    assert.equal(lanTab.getAttribute('aria-controls'), 'settings-section-panel');
+    assert.equal(shareTab.getAttribute('tabindex'), '0');
+    assert.equal(shareTab.getAttribute('aria-controls'), 'settings-section-panel');
     const panel = getByRole('tabpanel');
     assert.equal(panel.getAttribute('id'), 'settings-section-panel');
-    assert.equal(panel.getAttribute('aria-labelledby'), lanTab.id);
-    getByText('LAN pairing content');
+    assert.equal(panel.getAttribute('aria-labelledby'), shareTab.id);
+    getByText('Windows share content');
   });
 
   it('moves selection with Arrow/Home/End inside the tablist', () => {

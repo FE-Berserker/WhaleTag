@@ -1144,7 +1144,7 @@ async function main() {
           'notifications',
           'tags',
           'mcp',
-          'lan',
+          'share',
           'commands',
           'advanced',
           'about',

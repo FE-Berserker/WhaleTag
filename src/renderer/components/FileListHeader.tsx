@@ -37,6 +37,7 @@ import AccountTreeIcon from '@mui/icons-material/AccountTree';
 import MapIcon from '@mui/icons-material/Map';
 import CloudIcon from '@mui/icons-material/Cloud';
 import HubIcon from '@mui/icons-material/Hub';
+import DashboardIcon from '@mui/icons-material/Dashboard';
 import MoreHorizIcon from '@mui/icons-material/MoreHoriz';
 import DensitySmall from '@mui/icons-material/DensitySmall';
 import DensityMedium from '@mui/icons-material/DensityMedium';
@@ -84,6 +85,12 @@ export interface FileListHeaderProps {
   // —— View toggle ——
   viewMode: ViewMode;
   setViewMode: (m: ViewMode) => void;
+  /**
+   * Offered for a location that takes part in folder sharing only: adds the
+   * workbench (its share board, docs/22 §6.2) to the view switcher. Absent →
+   * no such toggle, exactly the views every other location has.
+   */
+  workbench?: boolean;
   // —— Zoom (grid + gallery only) ——
   entrySize: number;
   setEntrySize: (n: number) => void;
@@ -236,6 +243,7 @@ function FileListHeader(props: FileListHeaderProps) {
     sortKeys,
     viewMode,
     setViewMode,
+    workbench = false,
     entrySize,
     setEntrySize,
     minEntrySize,
@@ -257,11 +265,13 @@ function FileListHeader(props: FileListHeaderProps) {
   const [sortAnchor, setSortAnchor] = useState<HTMLElement | null>(null);
   const [viewMenuAnchor, setViewMenuAnchor] = useState<HTMLElement | null>(null);
 
-  // The 6 specialized perspectives fold into an overflow menu so the view
+  // The specialized perspectives fold into an overflow menu so the view
   // switcher never overflows the header at narrow window widths — list / grid
   // / gallery stay inline (the common file-browsing views). When a specialized
   // view is active, its icon shows on the overflow trigger (highlighted) so the
-  // active perspective is always visible instead of buried in the menu.
+  // active perspective is always visible instead of buried in the menu. The
+  // workbench is a perspective like the others; it only exists for a location
+  // that takes part in folder sharing.
   const specializedViews: { value: ViewMode; Icon: ElementType; label: string }[] = [
     { value: 'task', Icon: AssignmentIcon, label: t('viewTask') },
     { value: 'calendar', Icon: CalendarMonthIcon, label: t('viewCalendar') },
@@ -270,13 +280,16 @@ function FileListHeader(props: FileListHeaderProps) {
     { value: 'tagcloud', Icon: CloudIcon, label: t('viewTagCloud') },
     { value: 'knowledge-graph', Icon: HubIcon, label: t('viewKnowledgeGraph') },
   ];
+  if (workbench) {
+    specializedViews.push({ value: 'workbench', Icon: DashboardIcon, label: t('viewWorkbench') });
+  }
   const activeSpecialized = specializedViews.find((v) => v.value === viewMode);
   const ActiveSpecializedIcon = activeSpecialized?.Icon;
 
   // Measure the header (= workspace column) width so the view switcher shows
-  // all 9 perspectives inline when there's room and folds the 6 specialized
-  // ones into the overflow menu when narrow. Start at Infinity so the first
-  // paint shows everything (no flash of folded items). Mirrors FileToolbar.
+  // every perspective inline when there's room and folds the specialized ones
+  // into the overflow menu when narrow. Start at Infinity so the first paint
+  // shows everything (no flash of folded items). Mirrors FileToolbar.
   const headerRef = useRef<HTMLDivElement | null>(null);
   const [headerWidth, setHeaderWidth] = useState(Infinity);
   useEffect(() => {
@@ -288,10 +301,11 @@ function FileListHeader(props: FileListHeaderProps) {
     ro.observe(el);
     return () => ro.disconnect();
   }, []);
-  // Wide (≥720): all 9 inline. Narrow: list / grid / gallery inline + the rest
-  // in the overflow menu. 720 ≈ where the 9 icons + the list column headers
-  // stop fitting comfortably.
-  const foldViews = headerWidth < 720;
+  // Wide (≥720): everything inline. Narrow: list / grid / gallery inline + the
+  // rest in the overflow menu. 720 ≈ where the 9 icons + the list column
+  // headers stop fitting comfortably; the workbench adds one icon, so it needs
+  // a little more room before it folds.
+  const foldViews = headerWidth < (workbench ? 760 : 720);
 
   const closeSortMenu = useCallback(() => {
     setSortAnchor(null);
@@ -343,7 +357,7 @@ function FileListHeader(props: FileListHeaderProps) {
           buttons in `RowColumnLabels` are already gated by `viewMode === 'list'`
           at the call site, so this is the only Sort entry point that needs an
           explicit viewMode guard here. */}
-      {viewMode !== 'tagcloud' && viewMode !== 'knowledge-graph' ? (
+      {viewMode !== 'tagcloud' && viewMode !== 'knowledge-graph' && viewMode !== 'workbench' ? (
         <>
           <Button
             size="small"
@@ -516,8 +530,8 @@ function FileListHeader(props: FileListHeaderProps) {
         </Tooltip>
       ) : null}
 
-      {/* View toggle. Wide (workspace ≥720): all 9 perspectives inline.
-          Narrow: list / grid / gallery inline + the 6 specialized ones in the
+      {/* View toggle. Wide (workspace ≥720): every perspective inline.
+          Narrow: list / grid / gallery inline + the specialized ones in the
           overflow menu so the switcher never overflows the header. */}
       <ToggleButtonGroup
         size="small"

@@ -9,6 +9,8 @@
  *   2. extra keys (stale keys left behind after an en rename/removal)
  *   3. interpolation placeholder drift (`{{name}}` present in en but not in
  *      the translation — would render a broken string at runtime)
+ *   4. duplicate keys (`JSON.parse` keeps only the last value, so the earlier
+ *      one silently disappears at runtime)
  *
  * Plural keys (`foo_one` / `foo_other` / ...) are resolved per target
  * language via `Intl.PluralRules`: a language whose only plural category is
@@ -139,6 +141,30 @@ test('all locales: no i18next-reserved option key (lng/ns) used as placeholder',
           );
         }
       }
+    }
+  }
+  assert.deepEqual(problems, [], problems.join('\n'));
+});
+
+// `JSON.parse` keeps only the LAST value of a repeated key, so a duplicate key
+// hides the earlier translation at runtime and no key-parity check can see it
+// (both files "agree"). Two features once both defined `shareUsers`; the
+// folder-sharing settings row then showed the share board's label while its
+// test — a hand-written stub — still asserted the old one. The locale files are
+// flat (one `"key": "value"` entry per line, two-space indent), so an indented
+// `"key":` at the start of a line is a key; values never start a line.
+test('all locales: no duplicate keys (JSON.parse keeps only the last value)', () => {
+  const problems: string[] = [];
+  const keyAtLineStart = /^ {2}"([^"\\]+)"\s*:/gm;
+  for (const lng of [BASELINE, ...targetLngs]) {
+    const text = fs.readFileSync(path.join(LOCALES_DIR, lng, 'common.json'), 'utf8');
+    const count = new Map<string, number>();
+    let m: RegExpExecArray | null;
+    while ((m = keyAtLineStart.exec(text)) !== null) {
+      count.set(m[1], (count.get(m[1]) ?? 0) + 1);
+    }
+    for (const [key, n] of count) {
+      if (n > 1) problems.push(`${lng}: "${key}" is defined ${n} times`);
     }
   }
   assert.deepEqual(problems, [], problems.join('\n'));

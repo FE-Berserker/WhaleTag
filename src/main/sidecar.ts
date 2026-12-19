@@ -8,6 +8,7 @@ import {
   FOLDER_INDEX_FILE,
   FOLDER_FULLTEXT_FILE,
   MIGRATION_STATE_FILE,
+  FOLDER_SHARE_FILE,
   SIDECAR_VERSION,
   type SidecarMeta,
   type AggregatedSidecar,
@@ -65,6 +66,9 @@ const RESERVED_META_FILES = new Set([
   // reader folded it into wsd.json and deleted it, so the flag was cleared on
   // every start and the migration re-ran (and re-backed-up) forever.
   MIGRATION_STATE_FILE,
+  // The share description of a shared folder only looks like a legacy sidecar
+  // too. Folding it away took the member-side share board with it.
+  FOLDER_SHARE_FILE,
 ]);
 
 /** Path of a directory's aggregated sidecar file. */
@@ -484,30 +488,6 @@ async function loadFilesOrMigrate(dirPath: string): Promise<SidecarFiles> {
   const wsd = await loadWsd(dirPath);
   if (wsd?.files) return wsd.files;
   return migrateLegacySidecars(dirPath);
-}
-
-/**
- * Strictly read-only sidecar batch read for the LAN server. Unlike
- * readSidecars(), this never takes a write lock, imports legacy JSON files,
- * persists lat/lng conversions, or creates .whale/wsd.json. Legacy entries are
- * returned in memory when no aggregate exists; malformed metadata still throws
- * rather than being silently replaced.
- */
-export async function readSidecarsReadOnly(
-  dirPath: string,
-  names: readonly string[]
-): Promise<Record<string, SidecarMeta>> {
-  if (names.length === 0) return {};
-  const loaded = await loadWsd(dirPath);
-  const files = loaded?.files ?? (await readLegacySidecars(dirPath)).files;
-  const wanted = new Set(names);
-  const out: Record<string, SidecarMeta> = {};
-  for (const [name, stored] of Object.entries(files)) {
-    if (!wanted.has(name)) continue;
-    const converted = migrateLatLngToTag(stored);
-    if (converted.next) setEntry(out, name, converted.next);
-  }
-  return out;
 }
 
 /** Reads a file's sidecar; null if the file has none. Triggers migration on miss. */

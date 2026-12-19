@@ -95,8 +95,7 @@ export async function listDirectory(dirPath: string): Promise<DirEntry[]> {
  * The two sorts are not redundant: names are pre-ordered by the cheap Dirent
  * type to choose *which* entries survive the limit, then re-sorted by the
  * authoritative `stat` result (a symlink to a directory reports
- * `isDirectory() === false` from `readdir`). Same shape as the LAN listing
- * (src/main/lan/server.ts).
+ * `isDirectory() === false` from `readdir`).
  */
 export async function listDirectoryLimited(
   dirPath: string,

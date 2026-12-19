@@ -30,6 +30,7 @@
  */
 
 import { lstatSync } from 'fs';
+import { lstat } from 'fs/promises';
 import path from 'path';
 import { META_DIR } from '../shared/whale-meta';
 import { CASE_INSENSITIVE_FS } from './path-fold';
@@ -90,20 +91,11 @@ type MetaWalk =
  * unreadable segment throw its own error (fail closed).
  */
 function walkMetaPath(owner: string, target: string): MetaWalk {
-  const base = path.resolve(owner);
-  const full = path.resolve(base, target);
-  const rel = path.relative(base, full);
-  if (
-    rel.length === 0 ||
-    rel === '..' ||
-    rel.startsWith(`..${path.sep}`) ||
-    path.isAbsolute(rel)
-  ) {
+  const segments = metaPathSegments(owner, target);
+  if (segments === null) {
     return { kind: 'escapes' };
   }
-  let current = base;
-  for (const segment of rel.split(path.sep)) {
-    current = path.join(current, segment);
+  for (const current of segments) {
     let stat: ReturnType<typeof lstatSync>;
     try {
       stat = lstatSync(current);
@@ -116,6 +108,24 @@ function walkMetaPath(owner: string, target: string): MetaWalk {
     if (stat.isSymbolicLink()) return { kind: 'link', link: current };
   }
   return { kind: 'real' };
+}
+
+/**
+ * `owner` plus every folder from it down to `target` (target included), in
+ * order; null when `target` is `owner` itself or lies outside it.
+ */
+function metaPathSegments(owner: string, target: string): string[] | null {
+  const base = path.resolve(owner);
+  const rel = path.relative(base, path.resolve(base, target));
+  if (
+    rel.length === 0 ||
+    rel === '..' ||
+    rel.startsWith(`..${path.sep}`) ||
+    path.isAbsolute(rel)
+  ) {
+    return null;
+  }
+  return rel.split(path.sep).map((_, i, all) => path.join(base, ...all.slice(0, i + 1)));
 }
 
 /**
@@ -163,4 +173,25 @@ export function metaPathIsReal(owner: string, target: string): boolean {
   } catch {
     return false;
   }
+}
+
+/**
+ * `metaPathIsReal` without the blocking call: the walk awaits each `lstat` on
+ * the thread pool instead of stalling the main thread. For locations on a
+ * network share, where one offline server would otherwise freeze the app.
+ */
+export async function metaPathIsRealAsync(owner: string, target: string): Promise<boolean> {
+  const segments = metaPathSegments(owner, target);
+  if (segments === null) return false;
+  for (const current of segments) {
+    let stat: Awaited<ReturnType<typeof lstat>>;
+    try {
+      stat = await lstat(current);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return true;
+      return false;
+    }
+    if (stat.isSymbolicLink()) return false;
+  }
+  return true;
 }

@@ -11,6 +11,9 @@ export interface TagDragItem {
   tag: string;
   /** Smart tags only: the functionality to resolve into a concrete tag at drop. */
   functionality?: string;
+  /** Share user chips only: the account the chip names. Its tag is the `@name`:
+   *  on a file it tags the file, on the message board it writes to the account. */
+  mention?: string;
 }
 
 /** react-dnd item type for a file/folder row dragged to move it. */

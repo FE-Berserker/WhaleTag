@@ -31,8 +31,12 @@ import InlineTagInput from '-/components/InlineTagInput';
 import TagMetaDialog from '-/components/TagMetaDialog';
 import { usePeriodTagDialog } from '-/components/PeriodTagDialog';
 import { QuickAddRows } from './properties-tray/QuickAddRows';
+import ShareMessages from './ShareMessages';
 import { formatSize, formatDate } from '-/services/format';
 import { useDirectoryContent } from '-/hooks/DirectoryContentContextProvider';
+import { useCurrentLocationContext } from '-/hooks/CurrentLocationContextProvider';
+import { useShareRole } from '-/hooks/useShareRole';
+import { fileInSharedFolder } from '-/domain/share-network';
 import { stripTagsFromName } from '-/services/tags';
 import { outlinedTagChipSx } from '-/services/tag-display';
 import { useTagDisplayLabels } from '-/hooks/useTagDisplayLabels';
@@ -215,6 +219,9 @@ export default function PropertiesTray({
   // H.24 R1: tagsByName/descByName now live on DirectoryContentContext
   // (path-keyed, single source of truth across depth=1 and depth>1).
   const { tagsByName, descByName } = useDirectoryContent();
+  const { currentLocation } = useCurrentLocationContext();
+  // One file of a location that takes part in a share gets the message panel (docs/22 §8).
+  const shareRole = useShareRole(entries.length === 1 ? (currentLocation?.path ?? null) : null);
   const { save, saveMany } = useTagMetaContext();
   const { renameEntry } = useIOActionsContext();
   const tagColors = useSelector(
@@ -261,6 +268,14 @@ export default function PropertiesTray({
   const single = entries.length === 1 ? entries[0] : null;
   const selectionKey = single?.path ?? null;
   const singleName = single?.name;
+  // The message panel goes with a file inside the shared folder: a share's
+  // messages are about those, and the main process answers any other with an
+  // error.
+  const messageable =
+    single !== null &&
+    currentLocation != null &&
+    shareRole != null &&
+    fileInSharedFolder(shareRole, currentLocation.path, single.path);
 
   // The edit buffers belong to the selected entry, not to the latest refresh.
   // `entries` and `descByName` take new identities on every directory refresh
@@ -718,6 +733,21 @@ export default function PropertiesTray({
                 sx={{ mt: 0.5 }}
               />
             </Box>
+
+            {messageable ? (
+                <Box>
+                  <Typography variant="caption" color="text.secondary">
+                    {t('msgFileTitle')}
+                </Typography>
+                <Box sx={{ mt: 0.5 }}>
+                  <ShareMessages
+                    key={`${currentLocation.path}:${single.path}`}
+                    location={currentLocation}
+                    file={single.path}
+                  />
+                </Box>
+              </Box>
+            ) : null}
 
             <Stack direction="row" spacing={1} sx={{ justifyContent: 'flex-end' }}>
               <Tooltip title={t('open')}>

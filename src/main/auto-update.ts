@@ -22,8 +22,9 @@ import type {
  *    `delayMs` after `initAutoUpdater()` and only if the user has the
  *    `autoUpdateCheck` setting enabled (Settings → About). The manual
  *    button in Settings always works regardless of the flag.
- *  - Dev-mode (`!app.isPackaged`): every IPC handler short-circuits with
- *    `{ kind: 'unsupported' }`. There's no `app-update.yml` to read,
+ *  - Dev-mode (`!app.isPackaged`): check returns `{ kind: 'unsupported' }`,
+ *    download returns `{ kind: 'error', error: 'unsupported' }`, install is a
+ *    no-op. There's no `app-update.yml` to read,
  *    so `electron-updater` would silently fail anyway — we make the
  *    failure mode explicit so the renderer's UI can show "not available
  *    in dev builds" instead of a confusing spinner.

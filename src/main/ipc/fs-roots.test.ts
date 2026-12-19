@@ -41,7 +41,6 @@ interface RootsRig {
   push: (roots: string[], readOnlyRoots?: string[]) => void;
   closedDbs: string[];
   watched: string[][];
-  lanStops: number;
   migrations: string[][];
 }
 
@@ -75,7 +74,6 @@ function buildRig(): RootsRig {
     push: () => undefined,
     closedDbs: [],
     watched: [],
-    lanStops: 0,
     migrations: [],
   };
   rig.push = (roots, readOnlyRoots) => {
@@ -102,12 +100,6 @@ function buildRig(): RootsRig {
   injectMock('../migrate-date-tags', {
     triggerStartupMigration: (roots: string[]) => {
       rig.migrations.push(roots);
-      return Promise.resolve();
-    },
-  });
-  injectMock('../lan', {
-    stopLanServer: () => {
-      rig.lanStops += 1;
       return Promise.resolve();
     },
   });
@@ -243,29 +235,25 @@ describe('ipc/fs-roots', () => {
       assert.equal(isReadOnlyPath(path.join(rootB, 'b.txt')), false);
     });
 
-    it('closes the index of a removed location and invalidates LAN sessions', () => {
+    it('closes the index of a removed location', () => {
       const rig = buildRig();
       rig.push([rootA, rootB]);
-      const lanStopsBefore = rig.lanStops;
 
       rig.push([rootA]);
 
       assert.deepEqual(rig.closedDbs, [rootB]);
-      assert.equal(rig.lanStops, lanStopsBefore + 1);
       assert.equal(isConfiguredRoot(rootA), true);
       assert.equal(isConfiguredRoot(rootB), false);
       assert.deepEqual(rig.watched.at(-1), [rootA]);
     });
 
-    it('leaves the index and LAN sessions alone when the same locations come back in another order', () => {
+    it('leaves the index alone when the same locations come back in another order', () => {
       const rig = buildRig();
       rig.push([rootA, rootB]);
-      const lanStopsBefore = rig.lanStops;
 
       rig.push([rootB, rootA]);
 
       assert.deepEqual(rig.closedDbs, []);
-      assert.equal(rig.lanStops, lanStopsBefore);
       assert.equal(isConfiguredRoot(rootA), true);
       assert.equal(isConfiguredRoot(rootB), true);
     });
@@ -273,12 +261,10 @@ describe('ipc/fs-roots', () => {
     it('treats a trailing separator as the same location', () => {
       const rig = buildRig();
       rig.push([rootA, rootB]);
-      const lanStopsBefore = rig.lanStops;
 
       rig.push([`${rootA}${path.sep}`, rootB]);
 
       assert.deepEqual(rig.closedDbs, []);
-      assert.equal(rig.lanStops, lanStopsBefore);
     });
 
     it(
@@ -287,26 +273,12 @@ describe('ipc/fs-roots', () => {
       () => {
         const rig = buildRig();
         rig.push([rootA, rootB]);
-        const lanStopsBefore = rig.lanStops;
 
         rig.push([rootA.toUpperCase(), rootB]);
 
         assert.deepEqual(rig.closedDbs, []);
-        assert.equal(rig.lanStops, lanStopsBefore);
       }
     );
-
-    it('invalidates LAN sessions when a location is added', () => {
-      const rig = buildRig();
-      rig.push([rootA]);
-      rememberPickedRoot(rootB);
-      const lanStopsBefore = rig.lanStops;
-
-      rig.push([rootA, rootB]);
-
-      assert.deepEqual(rig.closedDbs, []);
-      assert.equal(rig.lanStops, lanStopsBefore + 1);
-    });
 
     it('hands the accepted roots to the watcher and the startup migration on every push', () => {
       const rig = buildRig();

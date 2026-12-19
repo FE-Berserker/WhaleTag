@@ -30,6 +30,7 @@ import RestoreFromTrashIcon from '@mui/icons-material/RestoreFromTrash';
 import SettingsIcon from '@mui/icons-material/Settings';
 import GestureIcon from '@mui/icons-material/Gesture';
 import AccountTreeIcon from '@mui/icons-material/AccountTree';
+import LanIcon from '@mui/icons-material/Lan';
 
 import { RootState } from '-/reducers';
 import { COLUMN_HEADER_HEIGHT } from '-/theme';
@@ -58,6 +59,8 @@ import TagLibrary from '-/components/TagLibrary';
 
 interface SidebarProps {
   onAddLocation: () => void;
+  /** Opens "Add network location": a folder another computer shares (docs/22). */
+  onAddNetworkLocation?: () => void;
   /** Embedded (narrow-window tab mode): drop the title / add-button header
    *  and fill the parent panel (width 100%, no right border) — MainLayout's
    *  tab bar replaces this component's own header. The actions bar is also
@@ -306,7 +309,7 @@ function LocationRow({
               fontSize="small"
               color="disabled"
               sx={{ mr: 0.5, flexShrink: 0 }}
-              data-testid={`sidebar-row-readonly-${loc.id}`}
+            data-testid={`sidebar-row-readonly-${loc.id}`}
             />
           </Tooltip>
         ) : null}
@@ -326,7 +329,11 @@ function LocationRow({
 }
 
 /** Left rail: list of configured locations, switch + remove, plus "add". */
-export default function Sidebar({ onAddLocation, embedded = false }: SidebarProps) {
+export default function Sidebar({
+  onAddLocation,
+  onAddNetworkLocation,
+  embedded = false,
+}: SidebarProps) {
   const { t } = useTranslation();
   const dispatch = useDispatch();
   // P2-4 (perf audit): select the narrow field, not the whole slice. The
@@ -449,6 +456,17 @@ export default function Sidebar({ onAddLocation, embedded = false }: SidebarProp
               <CreateNewFolderIcon fontSize="small" />
             </IconButton>
           </Tooltip>
+          {onAddNetworkLocation ? (
+            <Tooltip title={t('addNetworkLocation')}>
+              <IconButton
+                size="small"
+                aria-label={t('addNetworkLocation')}
+                onClick={onAddNetworkLocation}
+              >
+                <LanIcon fontSize="small" />
+              </IconButton>
+            </Tooltip>
+          ) : null}
         </Box>
       )}
       <Box
@@ -494,7 +512,7 @@ export default function Sidebar({ onAddLocation, embedded = false }: SidebarProp
           </List>
         )}
       </Box>
-      <TagGroups />
+      <TagGroups location={currentLocation} />
       <TagLibrary />
       {embedded ? null : (
         <>
@@ -690,6 +708,19 @@ export default function Sidebar({ onAddLocation, embedded = false }: SidebarProp
           </ListItemIcon>
           <ListItemText>{t('addLocation')}</ListItemText>
         </MenuItem>
+        {onAddNetworkLocation ? (
+          <MenuItem
+            onClick={() => {
+              setEmptyCtxMenu(null);
+              onAddNetworkLocation();
+            }}
+          >
+            <ListItemIcon>
+              <LanIcon fontSize="small" />
+            </ListItemIcon>
+            <ListItemText>{t('addNetworkLocation')}</ListItemText>
+          </MenuItem>
+        ) : null}
       </Menu>
     </Box>
   );

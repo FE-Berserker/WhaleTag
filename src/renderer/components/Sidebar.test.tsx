@@ -68,6 +68,7 @@ before(async () => {
           remove: 'Remove',
           openTrash: 'Open Trash',
           settings: 'Settings',
+          addNetworkLocation: 'Add network location',
         },
       },
     },
@@ -140,7 +141,11 @@ after(() => {
   cleanupDom?.();
 });
 
-function renderSidebar() {
+function renderSidebar(
+  props: {
+    onAddNetworkLocation?: () => void;
+  } = {}
+) {
   const store = createStore(() => ({
     locations: { items: [location] },
     settings: {
@@ -152,7 +157,7 @@ function renderSidebar() {
   return render(
     <Provider store={store}>
       <I18nextProvider i18n={i18next}>
-        <SidebarComponent onAddLocation={() => undefined} />
+        <SidebarComponent onAddLocation={() => undefined} {...props} />
       </I18nextProvider>
     </Provider>
   );
@@ -218,5 +223,16 @@ describe('Sidebar actions', () => {
     view.getByRole('button', { name: 'Open Trash' });
     view.getByRole('button', { name: 'Settings' });
     view.getByRole('button', { name: 'Add Location' });
+  });
+
+  it('offers "Add network location" next to "Add Location" when the host provides one', () => {
+    let opened = 0;
+    const view = renderSidebar({ onAddNetworkLocation: () => opened++ });
+    fireEvent.click(view.getByRole('button', { name: 'Add network location' }));
+    assert.equal(opened, 1);
+    // Without the callback nothing is offered.
+    cleanup();
+    const plain = renderSidebar();
+    assert.equal(plain.queryByRole('button', { name: 'Add network location' }), null);
   });
 });

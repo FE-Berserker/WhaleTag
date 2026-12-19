@@ -20,7 +20,7 @@ import SearchIcon from '@mui/icons-material/Search';
 import ClearIcon from '@mui/icons-material/Clear';
 
 import McpSection from './McpSection';
-import LanSettings from './LanSettings';
+import WinShareSection from './WinShareSection';
 import UserCommandsSection from './UserCommandsSection';
 import UpdateSection from './UpdateSection';
 import WorkflowManagerDialog from './WorkflowManagerDialog';
@@ -209,8 +209,8 @@ export default function SettingsDialog({
         return <TagsSection onOpenWorkflowManager={() => setWorkflowOpen(true)} />;
       case 'mcp':
         return <McpSection />;
-      case 'lan':
-        return <LanSettings />;
+      case 'share':
+        return <WinShareSection />;
       case 'commands':
         return <UserCommandsSection />;
       case 'advanced':

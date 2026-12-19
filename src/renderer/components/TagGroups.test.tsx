@@ -6,12 +6,15 @@ import { createRequire } from 'module';
 import { cleanup, fireEvent, render } from '@testing-library/react';
 import i18next from 'i18next';
 import { I18nextProvider, initReactI18next } from 'react-i18next';
+import type { WhaleLocation } from '../../shared/ipc-types';
 
 const require_ = createRequire(__filename);
 const savedModules = new Map<string, NodeJS.Module | undefined>();
 let cleanupDom: (() => void) | undefined;
 let TagGroups: typeof import('./TagGroups').default;
 let dispatchCalls: unknown[] = [];
+/** What the location's share holds, for the user chips. */
+let shareUsers: { name: string; role: string }[] = [];
 
 const state = {
   taglibrary: {
@@ -76,6 +79,13 @@ before(async () => {
     StageChip: Empty,
     PeriodChip: Empty,
   });
+  inject('-/hooks/useShareParticipants', {
+    useShareParticipants: (location: { path: string } | null) =>
+      location === null ? [] : shareUsers,
+  });
+  inject('-/components/ShareUserChips', {
+    ShareUserChip: ({ name }: { name: string }) => <span>@{name}</span>,
+  });
   for (const spec of [
     '-/components/PromptDialog',
     '-/components/TagMetaDialog',
@@ -88,6 +98,7 @@ before(async () => {
 
 beforeEach(() => {
   dispatchCalls = [];
+  shareUsers = [];
 });
 
 afterEach(cleanup);
@@ -137,5 +148,38 @@ describe('TagGroups accessibility', () => {
 
     fireEvent.keyDown(toggle, { key: ' ' });
     assert.equal(toggle.getAttribute('aria-expanded'), 'true');
+  });
+});
+
+describe('TagGroups: share user chips', () => {
+  const location: WhaleLocation = {
+    id: 'loc-1',
+    name: 'Team',
+    path: 'C:\\Users\\me\\Team',
+    type: 'local',
+    isReadOnly: false,
+    createdAt: '2026-01-01T00:00:00.000Z',
+  };
+
+  it("lists the location's share accounts as @chips, and nothing without a share", () => {
+    shareUsers = [
+      { name: 'alice', role: 'owner' },
+      { name: 'bob', role: 'member' },
+    ];
+    const plain = render(
+      <I18nextProvider i18n={i18next}>
+        <TagGroups />
+      </I18nextProvider>
+    );
+    assert.equal(plain.queryByTestId('share-user-chips'), null);
+
+    cleanup();
+    const shared = render(
+      <I18nextProvider i18n={i18next}>
+        <TagGroups location={location} />
+      </I18nextProvider>
+    );
+    assert.equal(shared.getByTestId('share-user-chips').textContent, '@alice@bob');
+    assert.equal(shared.getByText('shareUsers').textContent, 'shareUsers');
   });
 });

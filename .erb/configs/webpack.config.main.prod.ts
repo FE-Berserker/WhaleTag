@@ -49,7 +49,7 @@ export default merge(createBase({ cacheName: 'main-prod' }), {
     filename: '[name].js',
     library: { type: 'commonjs2' },
     // Drop entries from an earlier build (e.g. a removed worker) so they
-    // cannot be packaged by accident. Same policy as the renderer / mobile.
+    // cannot be packaged by accident. Same policy as the renderer.
     clean: true,
   },
   node: {

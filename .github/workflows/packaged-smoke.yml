@@ -27,8 +27,6 @@ jobs:
         run: npm run test:gui
       - name: Capture all perspectives and settings sections
         run: npm run test:visual:packaged
-      - name: Smoke read-only LAN desktop and mobile clients
-        run: npm run test:lan
       - name: Smoke Draw.io render/edit and host Save readback
         run: node scripts/packaged-drawio-smoke.js
       - name: Smoke Excalidraw edit/save and Mermaid preview/insert

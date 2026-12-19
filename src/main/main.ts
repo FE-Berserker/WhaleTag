@@ -28,7 +28,6 @@ import { killThumbWorker } from './thumb-worker-host';
 // search / tagging / packaging to external AI clients. Opt-in, bearer-token
 // gated — see docs/21-mcp.md.
 import { initMcpServer, shutdownMcpServer } from './mcp/mcp-server';
-import { shutdownLanServer } from './lan';
 // Phase 6: application auto-update via electron-updater + GitHub Releases.
 // The update logic + startup-delayed check + dev-mode short-circuit live in
 // this module; the `app:update-*` IPC bindings are in ipc/app.ts. See
@@ -636,9 +635,7 @@ function bootstrap(): void {
         // (bounded) — quitting while the listener still accepts a tool call
         // would run a write after the windows are gone.
         await Promise.race([
-          Promise.all([shutdownMcpServer(), shutdownLanServer()]).then(
-            () => undefined
-          ),
+          shutdownMcpServer(),
           new Promise<void>((resolve) => {
             setTimeout(resolve, 2_000).unref();
           }),
@@ -1007,4 +1004,3 @@ function registerWhaleFileProtocol(): void {
     }
   });
 }
-

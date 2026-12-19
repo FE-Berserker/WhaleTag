@@ -311,6 +311,33 @@ describe('createKeyDownHandler — history / view switching', () => {
   });
 });
 
+describe('createKeyDownHandler — workbench', () => {
+  it('suspends every list shortcut while the workbench takes the place of the rows', () => {
+    // The workbench (a location's share board, docs/22 §6.2) replaces the
+    // file rows. Delete must not delete a selection the user cannot see, F2
+    // must not rename the first row, ← must not step the folder history back.
+    const { deps, calls } = makeDeps({
+      viewMode: 'workbench',
+      focusIndex: 1,
+      canGoBack: true,
+      keybindings: { ...DEFAULT_KEYBINDINGS, Tab: 'switchView' },
+    });
+    const handler = createKeyDownHandler(deps);
+    for (const key of ['Delete', 'F2', 'Space', 'ArrowLeft', 'ArrowRight', 'Tab']) {
+      const { prevented } = fire(handler, key);
+      assert.equal(prevented, false, `${key} must not be swallowed`);
+    }
+
+    assert.equal(calls.deleted, 0);
+    assert.equal(calls.back, 0);
+    assert.deepEqual(calls.open, []);
+    assert.deepEqual(calls.rename, []);
+    assert.deepEqual(calls.select, []);
+    assert.deepEqual(calls.focus, []);
+    assert.deepEqual(calls.view, []);
+  });
+});
+
 describe('createKeyDownHandler — input-like targets', () => {
   it('ignores every shortcut while the user is typing in a text field', () => {
     const input = document.createElement('input');

@@ -1,7 +1,7 @@
 {
   // Everything webpack bundles for a browser context: the React renderer, the
-  // eight extension viewers and the LAN mobile page, plus the shared contract
-  // layer (also compiled by tsconfig.node.json). `moduleResolution: bundler`
+  // eight extension viewers, plus the shared contract layer (also compiled by
+  // tsconfig.node.json). `moduleResolution: bundler`
   // is how these files are actually resolved at build time (ts-loader emits
   // ESM for them, see webpack.config.base.ts).
   //
@@ -20,8 +20,6 @@
     "src/renderer/**/*.tsx",
     "src/extensions/**/*.ts",
     "src/extensions/**/*.tsx",
-    "src/mobile/**/*.ts",
-    "src/mobile/**/*.tsx",
     "src/shared/**/*.ts"
   ],
   "exclude": ["node_modules", "release/build", "release/app/dist"]

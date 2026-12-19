@@ -34,7 +34,10 @@ import {
 } from '-/reducers/taglibrary';
 import { useTagMetaContext } from '-/hooks/TagMetaContextProvider';
 import { useLocationTagLibrary } from '-/hooks/LocationTagLibraryContextProvider';
+import { useShareParticipants } from '-/hooks/useShareParticipants';
 import { DND_TYPE_TAG, type TagDragItem } from '-/services/dnd';
+import type { WhaleLocation } from '../../shared/ipc-types';
+import { ShareUserChip } from './ShareUserChips';
 import {
   TAG_PALETTE,
   pickTagColor,
@@ -188,9 +191,15 @@ type DialogState =
  * Tag Groups: user-defined, persisted collections of reusable tags. Each group
  * is collapsible; its tags are draggable onto files to apply them (reusing the
  * same DnD as the discovered Tag Library). Colors are shared via
- * settings.tagColors.
+ * settings.tagColors. Under the smart tags, a location that takes part in
+ * a share has a chip for each account of the share (docs/22 §8).
  */
-export default function TagGroups() {
+export default function TagGroups({
+  location,
+}: {
+  /** The location in view; its share's accounts get chips. */
+  location?: WhaleLocation | null;
+}) {
   const { t } = useTranslation();
   const dispatch = useDispatch();
   const confirm = useConfirm();
@@ -205,6 +214,7 @@ export default function TagGroups() {
   );
   const { descriptions: tagDescriptions } = useLocationTagLibrary();
   const { activeTag, setActiveTag } = useTagMetaContext();
+  const shareUsers = useShareParticipants(location ?? null);
 
   const [dialog, setDialog] = useState<DialogState>(null);
   const [collapsed, setCollapsed] = useState(false);
@@ -341,6 +351,25 @@ export default function TagGroups() {
               hint={t('periodHint')}
             />
           </Stack>
+
+          {shareUsers.length > 0 ? (
+            <>
+              <Stack direction="row" sx={{ alignItems: 'center', gap: 0.5, mb: 0.5 }}>
+                <Typography variant="caption" color="text.secondary">
+                  {t('shareUsers')}
+                </Typography>
+              </Stack>
+              <Stack
+                direction="row"
+                sx={{ flexWrap: 'wrap', gap: 0.75, mb: 1 }}
+                data-testid="share-user-chips"
+              >
+                {shareUsers.map((user) => (
+                  <ShareUserChip key={user.name} name={user.name} hint={t('shareUserTagHint')} />
+                ))}
+              </Stack>
+            </>
+          ) : null}
 
           <Stack direction="row" sx={{ alignItems: 'center', gap: 0.5, mb: 0.5 }}>
             <Typography variant="caption" color="text.secondary">

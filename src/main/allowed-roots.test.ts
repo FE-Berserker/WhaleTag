@@ -188,8 +188,8 @@ describe('protected app data folder', () => {
       // spelling it was given…
       setProtectedDirs([short]);
       assert.equal(isProtectedDir(short), true);
-      // …and a guard asking with the long name — the way the LAN server does —
-      // recognises it too.
+      // …and a guard asking with the long name — the way folder sharing does
+      // after resolving a folder with native realpath — recognises it too.
       assert.equal(
         isProtectedDir(path.join(long, 'known-roots.json')),
         true,

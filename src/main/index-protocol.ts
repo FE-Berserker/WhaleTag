@@ -25,9 +25,7 @@ export type IndexWorkerOp =
   | 'index:refreshPaths'
   | 'index:query'
   | 'index:advanced'
-  | 'index:readonly-advanced'
   | 'index:tags'
-  | 'index:readonly-tags'
   | 'index:status'
   | 'index:close'
   | 'index:shutdown'
@@ -55,12 +53,7 @@ export type IndexWorkerArg =
       op: 'index:advanced';
       arg: { rootPath: string; q: SearchQuery; pathPrefix?: string };
     }
-  | {
-      op: 'index:readonly-advanced';
-      arg: { rootPath: string; q: SearchQuery; pathPrefix?: string };
-    }
   | { op: 'index:tags'; arg: { rootPath: string } }
-  | { op: 'index:readonly-tags'; arg: { rootPath: string } }
   | { op: 'index:status'; arg: { rootPath: string } }
   | { op: 'index:close'; arg: { rootPath: string } }
   | { op: 'index:shutdown'; arg: Record<string, never> }
@@ -88,15 +81,7 @@ export type IndexWorkerResult =
   | { op: 'index:refreshPaths'; result: { count: number } }
   | { op: 'index:query'; result: IndexEntry[] }
   | { op: 'index:advanced'; result: IndexEntry[] }
-  | {
-      op: 'index:readonly-advanced';
-      result: { entries: IndexEntry[]; indexUnavailable: boolean };
-    }
   | { op: 'index:tags'; result: string[] }
-  | {
-      op: 'index:readonly-tags';
-      result: { tags: string[]; indexUnavailable: boolean };
-    }
   /** `error` is set when `.whale` is a link: the index reads as not built
    *  (`exists: false`) and the message says what to fix (meta-dir.ts). */
   | {

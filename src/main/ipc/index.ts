@@ -10,7 +10,7 @@ import { registerExtensionHandlers } from './extensions';
 import { registerWindowHandlers } from './window';
 import { registerPersistHandlers } from './persist';
 import { registerMcpHandlers } from '../mcp/ipc-mcp';
-import { registerLanHandlers } from './lan';
+import { registerWinShareHandlers } from './win-share';
 import { registerAppHandlers, type AppHandlerDeps } from './app';
 
 /**
@@ -40,5 +40,5 @@ export function registerIpcHandlers(appDeps: AppHandlerDeps): void {
   registerWindowHandlers();
   registerPersistHandlers();
   registerMcpHandlers();
-  registerLanHandlers();
+  registerWinShareHandlers();
 }

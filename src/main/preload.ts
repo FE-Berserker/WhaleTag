@@ -21,6 +21,13 @@ type AppUpdateEventPayload =
 import type { SidecarMeta, FolderMeta } from '../shared/whale-meta';
 import type { SearchQuery } from '../shared/search-query';
 import type {
+  ShareDeleteRequest,
+  ShareIdentityRequest,
+  ShareMessagesRequest,
+  SharePostRequest,
+  ShareReadRequest,
+} from '../shared/share-messages';
+import type {
   McpAddLocationRequest,
   McpApprovalRequest,
   McpApprovalSettlement,
@@ -250,11 +257,6 @@ const whaleApi: WhaleApi = {
   startFileDrag: (filePath: string) =>
     ipcRenderer.send('drag:startFile', filePath),
 
-  // Read-only LAN server: explicit start/stop only; token is never persisted.
-  getLanStatus: () => ipcRenderer.invoke('lan:getStatus'),
-  startLanServer: () => ipcRenderer.invoke('lan:start'),
-  stopLanServer: () => ipcRenderer.invoke('lan:stop'),
-
   // Local MCP server (docs/21) — status polling + approval decisions.
   mcpGetStatus: () => ipcRenderer.invoke('mcp:getStatus'),
   mcpSetEnabled: (enabled: boolean) =>
@@ -287,6 +289,23 @@ const whaleApi: WhaleApi = {
   },
   mcpCompleteAddLocation: (reqId: string, error?: string) =>
     ipcRenderer.invoke('mcp:completeAddLocation', reqId, error),
+
+  // Windows folder sharing (docs/22): read-only status + one UAC-gated apply.
+  getWinShareStatus: () => invokeChannel('share:getStatus'),
+  applyWinShare: (req) => invokeChannel('share:apply', req),
+  // The share board of a location, and finding / opening the shares of other computers.
+  describeShareLocation: (locationPath) => invokeChannel('share:describeLocation', locationPath),
+  getShareBoard: (locationPath) => invokeChannel('share:getBoard', locationPath),
+  discoverShareHosts: () => invokeChannel('share:discoverHosts'),
+  listRemoteShares: (host) => invokeChannel('share:listRemoteShares', host),
+  connectShare: (req) => invokeChannel('share:connectShare', req),
+  // Messages of a shared folder; each call answers with the panel's whole view.
+  getShareMessages: (req: ShareMessagesRequest) => invokeChannel('share:getMessages', req),
+  postShareMessage: (req: SharePostRequest) => invokeChannel('share:postMessage', req),
+  readShareMessages: (req: ShareReadRequest) => invokeChannel('share:readMessages', req),
+  deleteShareMessage: (req: ShareDeleteRequest) => invokeChannel('share:deleteMessage', req),
+  setShareMessageIdentity: (req: ShareIdentityRequest) =>
+    invokeChannel('share:setMessageIdentity', req),
 
   onIndexProgress: (cb: (ev: IndexProgressEvent) => void) => {
     const listener = (_e: unknown, payload: IndexProgressEvent): void =>

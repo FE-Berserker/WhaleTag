@@ -142,6 +142,10 @@ export function createKeyDownHandler(deps: FileListKeyDownDeps) {
     if (isInputLike(e.target)) return;
     // A modal over the list owns the keyboard (see `isWithinDialog`).
     if (modalOpen || isWithinDialog(e.target)) return;
+    // The workbench replaces the rows with a page of its own controls. List
+    // shortcuts must not run behind it: Delete would still delete a selection
+    // the user cannot see, F2 would rename the first row.
+    if (viewMode === 'workbench') return;
 
     const action = resolveAction(keybindings, e);
 

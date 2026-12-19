@@ -41,9 +41,9 @@ jobs:
       - run: npm test
         env:
           WHALE_TEST_CONCURRENCY: 4
-      # Every bundle is compiled here, not only the mobile one: the test suite
-      # never loads the renderer or extension builds, so a broken webpack
-      # config would otherwise surface only in the manual packaged smoke.
+      # Every bundle is compiled here: the test suite never loads the renderer
+      # or extension builds, so a broken webpack config would otherwise
+      # surface only in the manual packaged smoke.
       - run: npm run build
 
   # Security advisories in what ships to users (`dependencies` only; dev-only

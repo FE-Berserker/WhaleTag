@@ -201,25 +201,6 @@ function getDb(rootPath: string): DB {
   return db;
 }
 
-/**
- * Opens an existing index without creating or migrating anything. LAN reads
- * deliberately use a short-lived connection instead of getDb(): getDb() sets
- * WAL mode and executes SCHEMA, both of which are writes. A missing database
- * returns null so callers can report indexUnavailable without even creating
- * the .whale directory.
- */
-function getReadOnlyDb(rootPath: string): DB | null {
-  if (!existsSync(dbPath(rootPath))) return null;
-  // An index behind a link is not this location's: refuse to read it either.
-  assertIndexIsReal(rootPath);
-  const db = new Database(dbPath(rootPath), {
-    readonly: true,
-    fileMustExist: true,
-  });
-  db.pragma('query_only = ON');
-  return db;
-}
-
 /** Closes one root's db (e.g. when its location is removed). */
 export function closeDb(rootPath: string): void {
   const db = openDbs.get(rootPath);
@@ -739,22 +720,6 @@ export function advancedQuery(
   return advancedQueryWithDb(getDb(rootPath), q, pathPrefix);
 }
 
-/** Advanced query over an existing index, or null when no index exists. */
-export function advancedQueryReadOnly(
-  rootPath: string,
-  q: SearchQuery,
-  pathPrefix = ''
-): IndexEntry[] | null {
-  normalizePathPrefix(pathPrefix);
-  const db = getReadOnlyDb(rootPath);
-  if (!db) return null;
-  try {
-    return advancedQueryWithDb(db, q, pathPrefix);
-  } finally {
-    db.close();
-  }
-}
-
 function distinctTagsWithDb(db: DB): string[] {
   const rows = prepareCached(db, "SELECT tags FROM files WHERE tags != ''").all() as Pick<
     FileRow,
@@ -772,17 +737,6 @@ function distinctTagsWithDb(db: DB): string[] {
 /** All distinct tags across the index (for the advanced-search tag picker). */
 export function distinctTags(rootPath: string): string[] {
   return distinctTagsWithDb(getDb(rootPath));
-}
-
-/** Distinct tags over an existing index, or null when no index exists. */
-export function distinctTagsReadOnly(rootPath: string): string[] | null {
-  const db = getReadOnlyDb(rootPath);
-  if (!db) return null;
-  try {
-    return distinctTagsWithDb(db);
-  } finally {
-    db.close();
-  }
 }
 
 /** Prior fulltext signatures (path → { mtime, size }) for incremental rebuild.

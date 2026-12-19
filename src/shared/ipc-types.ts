@@ -5,6 +5,14 @@
 import type { LocationType, SidecarMeta, FolderMeta } from './whale-meta';
 import type { SearchQuery } from './search-query';
 import type {
+  ShareDeleteRequest,
+  ShareIdentityRequest,
+  ShareMessagesRequest,
+  ShareMessagesView,
+  SharePostRequest,
+  ShareReadRequest,
+} from './share-messages';
+import type {
   ExtensionRegistry,
   RevisionInfo,
 } from './extension-types';
@@ -14,7 +22,17 @@ import type {
   McpApprovalSettlement,
   McpStatus,
 } from './mcp-types';
-import type { LanStatus } from './lan-types';
+import type {
+  RemoteShareList,
+  ShareBoard,
+  ShareConnectRequest,
+  ShareConnectResult,
+  ShareLocationRole,
+  SmbHost,
+  WinShareApplyRequest,
+  WinShareApplyResult,
+  WinShareStatus,
+} from './win-share-types';
 
 export interface DirEntry {
   /** Display name, e.g. "report.pdf". */
@@ -163,6 +181,18 @@ export interface IpcChannels {
   'fs:listDirectory': { args: [dirPath: string]; result: DirEntry[] };
   'fs:readTextFile': { args: [filePath: string]; result: string };
   'app:getVersion': { args: []; result: string };
+  'share:getStatus': { args: []; result: WinShareStatus };
+  'share:apply': { args: [req: WinShareApplyRequest]; result: WinShareApplyResult };
+  'share:describeLocation': { args: [locationPath: string]; result: ShareLocationRole | null };
+  'share:getBoard': { args: [locationPath: string]; result: ShareBoard | null };
+  'share:discoverHosts': { args: []; result: SmbHost[] };
+  'share:listRemoteShares': { args: [host: string]; result: RemoteShareList };
+  'share:connectShare': { args: [req: ShareConnectRequest]; result: ShareConnectResult };
+  'share:getMessages': { args: [req: ShareMessagesRequest]; result: ShareMessagesView };
+  'share:postMessage': { args: [req: SharePostRequest]; result: ShareMessagesView };
+  'share:readMessages': { args: [req: ShareReadRequest]; result: ShareMessagesView };
+  'share:deleteMessage': { args: [req: ShareDeleteRequest]; result: ShareMessagesView };
+  'share:setMessageIdentity': { args: [req: ShareIdentityRequest]; result: ShareMessagesView };
 }
 
 /** The `window.whale` method shape for one channel of `IpcChannels`. */
@@ -419,12 +449,6 @@ export interface WhaleApi {
    *  Fire-and-forget; must be called during the renderer's dragstart. */
   startFileDrag: (filePath: string) => void;
 
-  // Opt-in read-only LAN web access. State and pairing secret stay in main
-  // memory; every application launch starts stopped.
-  getLanStatus: () => Promise<LanStatus>;
-  startLanServer: () => Promise<LanStatus>;
-  stopLanServer: () => Promise<LanStatus>;
-
   // Local MCP server (Settings → Integrations). Config is main-process
   // owned (docs/21); these poll status and push decisions only.
   /** Snapshot: running / port / endpoint / token / readOnly / sessions. */
@@ -457,6 +481,31 @@ export interface WhaleApi {
     reqId: string,
     error?: string
   ) => Promise<{ ok: true; settled: boolean }>;
+
+  // Windows folder sharing (Settings → Folder sharing, docs/22). Main owns
+  // the intended state; apply raises one UAC prompt and makes Windows match.
+  /** Persisted intent next to what Windows currently has. */
+  getWinShareStatus: () => Promise<WinShareStatus>;
+  /** Apply the whole draft; creating or changing accounts needs the password set. */
+  applyWinShare: (req: WinShareApplyRequest) => Promise<WinShareApplyResult>;
+  /** How a location relates to sharing (the shared folder, or somebody else's share); null for an ordinary one. */
+  describeShareLocation: (locationPath: string) => Promise<ShareLocationRole | null>;
+  /** What the share board shows for a location; null for an ordinary one. */
+  getShareBoard: (locationPath: string) => Promise<ShareBoard | null>;
+  /** Computers of the local network that answer on the SMB port. */
+  discoverShareHosts: () => Promise<SmbHost[]>;
+  /** The disk shares of another computer. */
+  listRemoteShares: (host: string) => Promise<RemoteShareList>;
+  /** Open a session to another computer's share; the password is handed to Windows, not stored by WhaleTag. */
+  connectShare: (req: ShareConnectRequest) => Promise<ShareConnectResult>;
+  // Messages of a shared folder (docs/22 §8). Every call returns the panel's
+  // whole view; `file` in a request narrows the messages to one file.
+  getShareMessages: (req: ShareMessagesRequest) => Promise<ShareMessagesView>;
+  postShareMessage: (req: SharePostRequest) => Promise<ShareMessagesView>;
+  readShareMessages: (req: ShareReadRequest) => Promise<ShareMessagesView>;
+  deleteShareMessage: (req: ShareDeleteRequest) => Promise<ShareMessagesView>;
+  /** Choose the account this WhaleTag posts as on somebody else's share. */
+  setShareMessageIdentity: (req: ShareIdentityRequest) => Promise<ShareMessagesView>;
 
   /**
    * Lifecycle hook: the main process fires this right before the window closes

@@ -21,6 +21,7 @@ import {
   useMediaQuery,
 } from '@mui/material';
 import CreateNewFolderIcon from '@mui/icons-material/CreateNewFolder';
+import LanIcon from '@mui/icons-material/Lan';
 
 import { useCurrentLocationContext } from '-/hooks/CurrentLocationContextProvider';
 import { addLocation } from '-/reducers/locations';
@@ -31,6 +32,7 @@ import TitleBar from '-/components/TitleBar';
 import FileList from '-/components/FileList';
 import WelcomePanel from '-/components/WelcomePanel';
 import AddLocationDialog from '-/components/AddLocationDialog';
+import AddNetworkLocationDialog from '-/components/AddNetworkLocationDialog';
 import ErrorBoundary from '-/components/ErrorBoundary';
 import ExtensionTabBar from '-/components/ExtensionTabBar';
 import { PeriodTagDialogProvider } from '-/components/PeriodTagDialog';
@@ -61,6 +63,8 @@ export default function MainLayout() {
   // concrete 'light' | 'dark' — resolve 'system' before handing it down.
   const resolvedThemeMode = useResolvedThemeMode(themeMode);
   const [addOpen, setAddOpen] = useState(false);
+  // "Add network location" (a folder another computer shares); see docs/22.
+  const [addNetworkOpen, setAddNetworkOpen] = useState(false);
   const [extensionAttempt, setExtensionAttempt] = useState(0);
   const extensionFailedRef = useRef(false);
   // A rejected React.lazy stays rejected forever. Keep the same lazy component
@@ -82,7 +86,6 @@ export default function MainLayout() {
     if (!activeTabId && extensionFailedRef.current) retryExtension();
   }, [activeTabId, retryExtension]);
   const { t } = useTranslation();
-
   // Narrow viewport: collapse the Sidebar (locations) + DirectoryTree into one
   // tabbed panel so the left side takes a single column (~240px) instead of
   // two (~500px), giving the workspace room. Each renders "embedded" (no own
@@ -99,6 +102,13 @@ export default function MainLayout() {
   const handleAdd = (name: string, path: string, readOnly: boolean) => {
     dispatch(addLocation(name, path, readOnly));
     setAddOpen(false);
+  };
+
+  const handleAddNetwork = (name: string, path: string) => {
+    // Windows enforces the real right of the account; the location is not
+    // flagged read-only here.
+    dispatch(addLocation(name, path, false));
+    setAddNetworkOpen(false);
   };
 
   return (
@@ -172,6 +182,11 @@ export default function MainLayout() {
                       <CreateNewFolderIcon fontSize="small" />
                     </IconButton>
                   </Tooltip>
+                  <Tooltip title={t('addNetworkLocation')}>
+                    <IconButton size="small" onClick={() => setAddNetworkOpen(true)}>
+                      <LanIcon fontSize="small" />
+                    </IconButton>
+                  </Tooltip>
                 </Box>
                 {/* Both mounted, one shown via display — preserves the tree's
                     scroll / expand state across tab switches (unmounting the
@@ -192,7 +207,11 @@ export default function MainLayout() {
                       display: activeTab === 'locations' ? 'flex' : 'none',
                     }}
                   >
-                    <Sidebar embedded onAddLocation={() => setAddOpen(true)} />
+                    <Sidebar
+                      embedded
+                      onAddLocation={() => setAddOpen(true)}
+                      onAddNetworkLocation={() => setAddNetworkOpen(true)}
+                    />
                   </Box>
                   <Box
                     sx={{
@@ -213,7 +232,10 @@ export default function MainLayout() {
               </Box>
             ) : (
               <>
-                <Sidebar onAddLocation={() => setAddOpen(true)} />
+                <Sidebar
+                  onAddLocation={() => setAddOpen(true)}
+                  onAddNetworkLocation={() => setAddNetworkOpen(true)}
+                />
                 {currentLocation ? <DirectoryTree /> : null}
               </>
             )}
@@ -334,6 +356,11 @@ export default function MainLayout() {
             open={addOpen}
             onClose={() => setAddOpen(false)}
             onAdd={handleAdd}
+          />
+          <AddNetworkLocationDialog
+            open={addNetworkOpen}
+            onClose={() => setAddNetworkOpen(false)}
+            onAdd={handleAddNetwork}
           />
           {/* MCP write-op approvals (external AI clients) — one at a time. */}
           <McpApprovalDialog />

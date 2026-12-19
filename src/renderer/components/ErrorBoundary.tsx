@@ -19,8 +19,11 @@ interface ErrorBoundaryState {
  * unmount the whole React tree and leave a blank white window; here we catch it
  * and show a readable message + Reload button instead.
  *
- * The fallback deliberately uses inline styles and no MUI / theme / i18n, so it
- * still renders even when one of those is the thing that crashed.
+ * The fallback is themed like the rest of the app — MUI `Box` / `Typography`
+ * and theme tokens (`background.default`, `text.primary`, `divider`,
+ * `error.main`), so it stays readable in light / dark and under every preset.
+ * Its copy is hard-coded (English + Chinese) rather than going through i18n,
+ * and a caller that needs a fully independent fallback passes `fallback`.
  */
 export default class ErrorBoundary extends Component<
   ErrorBoundaryProps,

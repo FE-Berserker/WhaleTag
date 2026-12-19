@@ -6,13 +6,13 @@ import { foldPath, isSameOrDescendantPath } from './path-fold';
  * Roots the renderer has registered as configured locations. Destructive /
  * in-place writes (delete, create, mkdir, rename) are confined to these —
  * defense-in-depth so a compromised renderer can't touch files outside any
- * location. Move/copy DESTINATIONS are exempt (a user may move files into a
- * folder that isn't a location), but their sources are still checked.
+ * location. Move/copy check both ends — source and destination must each
+ * lie inside a location (there is no drag-out exemption here).
  *
  * Since 2026-07-18 the same assert also gates the sensitive read/exec
  * channels (`fs:readFile`, `fs:readTextFile`, `fs:openNative`) — reading or
  * OS-launching a path outside every configured location is refused as well
- * (docs/13 §13).
+ * (docs/13 §2 / §10).
  *
  * Security default: when no roots are registered, all destructive writes are
  * refused. The previous "first run allows everything" behavior made it possible
@@ -200,12 +200,13 @@ const protectedDirs: string[] = [];
  * Replace the protected folders. Pass real, existing directories.
  *
  * One folder goes in under two spellings, because readers hand in either.
- * `isProtectedDir` compares spellings and never touches the filesystem: the
- * LAN server asks with a native `realpath` result, which expands 8.3 short
- * names (`C:\Users\RUNNER~1`, the spelling `os.tmpdir()` has on a GitHub
- * Windows runner) and links; the guards in `assertWithinAllowedRoot` ask with
- * the JS `realpath`, which keeps a short name as written. Registered once,
- * the other spelling walked straight through.
+ * `isProtectedDir` compares spellings and never touches the filesystem: a
+ * caller that resolved its path natively (win-share before sharing a folder)
+ * hands in the native `realpath` result, which expands 8.3 short names
+ * (`C:\Users\RUNNER~1`, the spelling `os.tmpdir()` has on a GitHub Windows
+ * runner) and links; the guards in `assertWithinAllowedRoot` ask with the JS
+ * `realpath`, which keeps a short name as written. Registered once, the other
+ * spelling walked straight through.
  *
  * Not covered, because it cannot be had without a syscall per check: a path
  * spelled by a short name under a folder registered by its long name. Such a
@@ -234,12 +235,30 @@ export function setProtectedDirs(dirs: readonly string[]): void {
 /**
  * True when `target` is (or is below) a protected folder. Filesystem-free:
  * compares the normalised spelling, so pass a path that is already resolved
- * when it may contain links (the LAN server hands in a `realpath` result).
+ * when it may contain links (win-share hands in a native `realpath` result).
  */
 export function isProtectedDir(target: string): boolean {
   if (protectedDirs.length === 0) return false;
   try {
     return isUnderOneOf(foldPath(path.resolve(target)), protectedDirs);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * True when `target` is (or is above) a protected folder. Filesystem-free
+ * like `isProtectedDir`; win-share asks with the native `realpath` result of
+ * the folder it is about to share, because the grants a share puts on a
+ * folder are inheritable: a share of a folder above the data folder would
+ * hand the access users the data folder too, over SMB as at the console.
+ */
+export function containsProtectedDir(target: string): boolean {
+  if (protectedDirs.length === 0) return false;
+  try {
+    const base = foldPath(path.resolve(target));
+    const prefix = base.endsWith(path.sep) ? base : base + path.sep;
+    return protectedDirs.some((dir) => dir === base || dir.startsWith(prefix));
   } catch {
     return false;
   }
