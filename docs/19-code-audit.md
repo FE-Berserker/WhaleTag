@@ -8,7 +8,7 @@
 >
 > **范围与边界**：本篇聚焦**正确性 bug + 测试缺口 + 类型/可维护性**；**不重复** [docs/09](./09-known-issues.md)（已知坑主档）、[docs/13](./13-security.md)（安全模型）、[docs/15](./15-perf-audit.md)（性能）、[docs/16](./16-cross-platform.md)（跨平台）。评估后**不做**的项集中在文末「已接受的取舍」。
 >
-> **现状**：P0–P3 全部闭环；未完成项见两个「⬜ 待办」节——2026-12-07 轮 4 项（`npm run dev` 扩展仍走完整 production 构建、`UI_Design/` 设计稿入库无引用、`watch:extensions` 接入 dev 前的产物替换方式、超大文件待拆）；2026-12-19 全仓架构审阅 11 项（P3-20：`share:apply` 互斥与链接复查、位置闸门、系统目录单一来源、名称规则向量测试、IPC 契约棘轮；第二批：常驻 PowerShell 会话、状态读取共用、探测记忆上限、`force` 断开确认；第三批：「位置 → 归属共享」收敛为 `shareRoleOf`），已实施前四批；第五批（`main.ts` 协议拆分）待办。
+> **现状**：P0–P3 全部闭环；未完成项见两个「⬜ 待办」节——2026-12-07 轮 4 项（`npm run dev` 扩展仍走完整 production 构建、`UI_Design/` 设计稿入库无引用、`watch:extensions` 接入 dev 前的产物替换方式、超大文件待拆）；2026-12-19 全仓架构审阅 11 项（P3-20：`share:apply` 互斥与链接复查、位置闸门、系统目录单一来源、名称规则向量测试、IPC 契约棘轮；第二批：常驻 PowerShell 会话、状态读取共用、探测记忆上限、`force` 断开确认；第三批：「位置 → 归属共享」收敛为 `shareRoleOf`；第四批：IPC 契约覆盖全部 94 个 `invoke` 通道、裸注册归零；第五批：`main.ts` 协议拆分），**全部实施**。
 
 ---
 
@@ -127,7 +127,7 @@
 
 ### 本轮核查过、结论为干净的方向（勿重复排查）
 
-依赖面全部有真实 import（逐个 grep 验证；`@cfworker/json-schema` 已删，见 P3-14）；`WhaleApi` ↔ preload 108 key vs 108 key 零差异（6 个疑似缺失均为 `webContents.send` 广播：`dir-watcher.ts:12,56` 的 `fs:dirChanged`、`index-worker-host.ts:18` 的 `index:progress`）；renderer 无 node / electron 直用（唯一命中是 `perf-render-discipline.test.ts:20` 读源码文本）；shared 无反向依赖、main 不 import renderer；原子写无旁路（唯一 `renameSync` 旁路是 `crash-guard.ts:118` 的崩溃日志轮转）；路径折叠无旁路（`main/path-fold.ts:7` 与 `renderer/services/path-util.ts:12` 都 import shared）；并发限流共用 [concurrency.ts](../src/main/concurrency.ts)（`:10` `mapWithConcurrency` / `:40` `Semaphore`），renderer 的 `thumb-load-queue.ts:31 MAX_CONCURRENT = 4` 是语义不同的合理平行实现；i18n key 五语言齐平（`scripts/check-locales.test.ts` + `scripts/check-unused-locale-keys.test.ts`）；docs/04 的索引参数与代码一致；docs/13 的安全红线全在位（`contextIsolation: true` `main.ts:127`、`nodeIntegration: false` `:128`、`sandbox: true` `:131`）。
+依赖面全部有真实 import（逐个 grep 验证；`@cfworker/json-schema` 已删，见 P3-14）；`WhaleApi` ↔ preload 108 key vs 108 key 零差异（6 个疑似缺失均为 `webContents.send` 广播：`dir-watcher.ts:12,56` 的 `fs:dirChanged`、`index-worker-host.ts:18` 的 `index:progress`）；renderer 无 node / electron 直用（唯一命中是 `perf-render-discipline.test.ts:20` 读源码文本）；shared 无反向依赖、main 不 import renderer；原子写无旁路（唯一 `renameSync` 旁路是 `crash-guard.ts:118` 的崩溃日志轮转）；路径折叠无旁路（`main/path-fold.ts:7` 与 `renderer/services/path-util.ts:12` 都 import shared）；并发限流共用 [concurrency.ts](../src/main/concurrency.ts)（`:10` `mapWithConcurrency` / `:40` `Semaphore`），renderer 的 `thumb-load-queue.ts:31 MAX_CONCURRENT = 4` 是语义不同的合理平行实现；i18n key 五语言齐平（`scripts/check-locales.test.ts` + `scripts/check-unused-locale-keys.test.ts`）；docs/04 的索引参数与代码一致；docs/13 的安全红线全在位（`contextIsolation: true` `main.ts:115`、`nodeIntegration: false` `:116`、`sandbox: true` `:119`）。
 
 ---
 
@@ -148,6 +148,8 @@
 ### 全仓
 
 - ✅ **带类型的 IPC 契约覆盖全部 94 个 `invoke` 通道，裸注册归零**（第三、四批，2026-12-19）：[ipc-types.ts](../src/shared/ipc-types.ts) 的 `IpcChannels` 列出应用每一个 `invoke` 通道，主进程 94 处 `typedHandle` 注册、[preload.ts](../src/main/preload.ts) 全部经 `invokeChannel`，`WhaleApi` 的对应方法都是 `IpcInvoke<'…'>`（仍手写的只剩事件订阅、即发即弃调用，以及渲染层签名与线上不同的两个：收 `File` 对象的 `importExternalFiles`、把 `unknown` 收窄成字符串的 `setUserCommandTemplates`）；[typed.test.ts](../src/main/ipc/typed.test.ts) 断言 `src/main` 下裸 `ipcMain.handle('…'` 为 0，新通道只能从契约表开始。迁移中修掉的真实契约错：`fs:readFile` 声明返回 `ArrayBuffer` 实际给 `Uint8Array` 且无调用方（删除）、`app:downloadUpdate` 返回类型与声明不符、`ext:cleanupRevisions` 实际返回 `void[]`。**测试桩注意**：`typed.ts` 在模块加载时绑定 `ipcMain`，用 require 缓存换桩的测试（fs-read / fs-roots / ipc / boundary-guards / shell / extensions）必须连 `./typed` 一起忘掉，否则处理器注册进旧的桩。
+
+- ✅ **`main.ts` 协议拆分**（2026-12-19，第五批）：权限策略抽成 [permissions.ts](../src/main/permissions.ts)（`createApplicationPermissionHandlers`，只 import `type { WebContents }`），两个自定义 scheme 的特权声明与处理函数抽成 [protocol/privileged-schemes.ts](../src/main/protocol/privileged-schemes.ts) / [protocol/whale-file.ts](../src/main/protocol/whale-file.ts) / [protocol/whale-extension.ts](../src/main/protocol/whale-extension.ts)，URL 解析收敛为 `protocol/whale-extension-url.ts` 的 `parseExtensionUrl`（权限策略与 CSP 取策略共用，空 host / 凭据 / 端口一律拒绝）；`main.ts` 由 1006 行降到 657 行，只剩窗口、CSP、崩溃守卫与启动编排。原先只靠 `main.test.ts` 桩 electron 间接覆盖的权限策略现在有直测的 `permissions.test.ts`，三段协议各有自己的测试。
 
 - ✅ **`folderMeta.perspective` 对未知值的处理**〔2026-12-19 复核，干净〕：读取端 [whale-meta.ts](../src/shared/whale-meta.ts) `migrateViewMode` 把 `mindmap` / `kanban` / `matrix` 迁到新名，联合之外的值一律回 `undefined`（回落全局默认视图），[DirectoryContentContextProvider.tsx](../src/renderer/hooks/DirectoryContentContextProvider.tsx) 只经它取值，`FileList` 在位置不再共享时把 `workbench` 复位成 `list`；写入端 [folder-meta.ts](../src/main/folder-meta.ts) `writeFolderMeta` 不按键校验（只认对象形状），但没有任何读者信任原值，旧版读到 `'workbench'` 也只是回落默认视图。不改。
 

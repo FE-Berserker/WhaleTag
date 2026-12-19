@@ -59,7 +59,7 @@
 
 `whale-extension://` 协议:
 
-- `registerSchemesAsPrivileged([{ scheme: 'whale-extension', privileges: { standard: true, secure: true } }])` 在 `app.ready` 之前
+- `registerSchemesAsPrivileged([{ scheme: 'whale-extension', privileges: { standard: true, secure: true } }])` 在 `app.ready` 之前（[protocol/privileged-schemes.ts](../src/main/protocol/privileged-schemes.ts)）
 - 没这条 → origin opaque → `document.cookie` 抛 `SecurityError`,drawio/excalidraw 等双层 iframe 加载失败
 - `protocol.handle('whale-extension', ...)` 对 `text/html` 响应下发 **per-extension CSP 响应头**(来源仍是 [src/extensions/shared/csp-policy.json](../src/extensions/shared/csp-policy.json),构建期生成 `dist/extensions/csp-policy.generated.json`,主进程经 [src/main/extension-csp.ts](../src/main/extension-csp.ts) 读取并替换 `__APP_ORIGIN__`)。这是 `frame-ancestors` 唯一可执行通道:生产父级 origin 为 `file:`(scheme source;`file://` 非法被忽略),开发为 `http://localhost:4002`,策略为 `'self' <app-origin>`——`'self'` 供 drawio 同源内层 iframe,app-origin 供 Whale 壳页,其它页面无法嵌入扩展
 - **fail-closed**:清单缺失/损坏 → `console.warn` 后用内置 baseline 继续服务;未知扩展 id 回退 baseline 且每 id 只 warn 一次(宁可白屏也不静默放行);能成为文档的响应(`text/html`,以及被直接导航时的 `image/svg+xml`,见 `isScriptableDocumentMime`)带该头,脚本 / 样式 / worker 响应不带(浏览器本就忽略,限制性策略还会掐断 worker 自己的 fetch)
@@ -147,7 +147,7 @@
 
 ## 12. 进程权限与敏感文件模式
 
-- **权限默认拒绝、按真实用途精确放行**:[main.ts](../src/main/main.ts) 的 permission request / check 共用 fail-closed 策略。只有主界面与 `json-viewer` 的 `clipboard-sanitized-write`、`image-viewer` 的 `fullscreen` 可放行,而且必须同时满足:请求来自当前主窗口的 `webContents`、顶层页面是开发服务器或打包后的精确 renderer URL、frame URL / origin 与主界面或对应扩展精确匹配;扩展 iframe 还校验 `embeddingOrigin`。摄像头 / 麦克风 / 定位 / 通知 / MIDI、外站与相似域、任意 `file://`、其他扩展及异常路径一律拒绝。
+- **权限默认拒绝、按真实用途精确放行**:[permissions.ts](../src/main/permissions.ts) 的 `createApplicationPermissionHandlers` 让 permission request / check 共用 fail-closed 策略。只有主界面与 `json-viewer` 的 `clipboard-sanitized-write`、`image-viewer` 的 `fullscreen` 可放行,而且必须同时满足:请求来自当前主窗口的 `webContents`、顶层页面是开发服务器或打包后的精确 renderer URL、frame URL / origin 与主界面或对应扩展精确匹配;扩展 iframe 还校验 `embeddingOrigin`。摄像头 / 麦克风 / 定位 / 通知 / MIDI、外站与相似域、任意 `file://`、其他扩展及异常路径一律拒绝。
 - **敏感文件 0600 与日志保留上界**:`<userData>/crash.log` 与 MCP 配置(`mcp-config.json`,可能含明文 bearer token)在 POSIX 上以 `0o600` 落盘([crash-guard.ts](../src/main/crash-guard.ts)、[mcp-config.ts](../src/main/mcp/mcp-config.ts) 经 [atomic-write.ts](../src/main/atomic-write.ts) 的 `AtomicWriteOptions.mode`)。crash.log 先打开 fd,**写前** `fchmodSync(fd, 0o600)` 收紧已存在的宽权限文件,再追加并关闭;chmod 失败时不写入本次敏感内容,外层 best-effort 崩溃处理仍继续。活动日志追加后若将超过 1 MiB 会先轮换为唯一 `crash.log.1`,不截断单条记录;轮换失败会警告并继续保留当前记录。MCP 配置经 atomic-write 在同一 fd 上 `chmod(mode)`,并于 datasync、close 与 rename 前完成;权限强化失败会上抛、清理 tmp 且不替换原文件,不静默以宽权限发布。Windows 跳过 POSIX mode。
 - **崩溃日志脱敏**:主进程致命异常与 renderer 上报都先过 `sanitizeErrorDetail` 再写盘 / 弹窗:任意详情归一为字符串、去控制字符、截断到 4000 字符,并把 home 目录前缀替换成 `~`——崩溃报告常被贴进 issue,原始 stack 的绝对路径会把账号名一起带出去。
 - **已接受取舍与边界**：① CSP `img-src` 保留 `http(s)`，供 Mapique 加载 OSM / 用户自建瓦片；HTML 仍过 DOMPurify，扩展 iframe 另受自身 CSP 约束。② 目录缩略图 / 背景的 source 必须由 `dialog:openImageFile` 登记为用户真正选中的路径，`setFolderThumbnail` / `setFolderBackground` 只接受一次。③ `whale-file://` 的单字母 host 按 Windows 盘符解析，因为 Chromium 会把 `whale-file:///C:/…` 归一为 `whale-file://c/…`；多字母 host 才按 UNC 服务器名处理。该歧义来自 URL 空间，解析后仍须过位置闸。

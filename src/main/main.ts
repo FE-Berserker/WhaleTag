@@ -1,6 +1,4 @@
 import path from 'path';
-import { promises as fsp } from 'fs';
-import { fileURLToPath } from 'url';
 import os from 'os';
 // Mapique map tiles require remote img-src in CSP (see index.html + below).
 import {
@@ -8,10 +6,8 @@ import {
   BrowserWindow,
   dialog,
   Menu,
-  protocol,
   session,
   shell,
-  type WebContents,
 } from 'electron';
 import windowStateKeeper from 'electron-window-state';
 import { registerIpcHandlers } from './ipc';
@@ -24,6 +20,9 @@ import { setDirChangedBroadcast, closeAllWatchers } from './dir-watcher';
 // Lazy-spawned on the first pdf/font thumbnail; torn down here on app
 // quit (best-effort kill).
 import { killThumbWorker } from './thumb-worker-host';
+// Persistent PowerShell host behind the non-elevated folder-sharing scripts
+// (docs/22 §3.6); killed on quit so no powershell.exe outlives the app.
+import { stopPowerShellSession } from './win-share/run';
 // Local MCP server (Streamable HTTP on 127.0.0.1) that exposes WhaleTag's
 // search / tagging / packaging to external AI clients. Opt-in, bearer-token
 // gated — see docs/21-mcp.md.
@@ -35,28 +34,18 @@ import { initMcpServer, shutdownMcpServer } from './mcp/mcp-server';
 import { initAutoUpdater, scheduleStartupCheck } from './auto-update';
 import { buildMenu } from './menu';
 import {
-  assertLexicallyWithinAllowedRoot,
-  assertWithinAllowedRoot,
   setProtectedDirs,
 } from './allowed-roots';
 import { initKnownRoots } from './known-roots';
 import { logInfo } from './log';
-import { decodeWhaleFileUrl } from '../shared/whale-file-url';
-import { buildShellCsp } from '../shared/shell-csp';
-import { whaleFileResponseHeaders } from './whale-file-headers';
-import { createFileRangeResponse } from './protocol-range';
+import { DEV_SERVER_ORIGIN, buildShellCsp } from '../shared/shell-csp';
 import { installFrameNavigationGuard } from './frame-navigation';
-import {
-  isScriptableDocumentMime,
-  resolveExtensionRequest,
-  mimeForPath,
-} from './extension-protocol';
-import {
-  CSP_MANIFEST_FILENAME,
-  appFrameAncestorSource,
-  buildExtensionCspHeader,
-  loadCspManifest,
-} from './extension-csp';
+// Renderer permission policy (pure) and the two self-served schemes; the
+// Electron wiring of all three stays in this file.
+import { createApplicationPermissionHandlers } from './permissions';
+import { registerPrivilegedSchemes } from './protocol/privileged-schemes';
+import { registerWhaleFileProtocol } from './protocol/whale-file';
+import { registerWhaleExtensionProtocol } from './protocol/whale-extension';
 import {
   MAX_AUTO_RELOADS,
   appendCrashLog,
@@ -73,7 +62,6 @@ import {
  *  - 'production'   -> loads the packaged renderer (file://)
  */
 const isDev = process.env.NODE_ENV === 'development';
-const DEV_SERVER_URL = 'http://localhost:4002';
 
 // Console logging must never crash the app. In dev, Electron's stdio is a
 // pipe owned by the spawning tool (electronmon / concurrently); once that
@@ -209,7 +197,7 @@ function createWindow(): void {
   // page and hand it the full IPC surface. Dev permits only the dev server
   // (HMR reloads don't fire will-navigate); production blocks everything.
   mainWindow.webContents.on('will-navigate', (event, url) => {
-    if (!(isDev && url.startsWith(DEV_SERVER_URL))) {
+    if (!(isDev && url.startsWith(DEV_SERVER_ORIGIN))) {
       event.preventDefault();
     }
   });
@@ -226,7 +214,9 @@ function createWindow(): void {
     console.error(`[main] failed to load the renderer (${what})`, err);
   };
   if (isDev) {
-    mainWindow.loadURL(DEV_SERVER_URL).catch(reportLoadFailure('dev server'));
+    mainWindow
+      .loadURL(DEV_SERVER_ORIGIN)
+      .catch(reportLoadFailure('dev server'));
     mainWindow.webContents.openDevTools({ mode: 'detach' });
   } else {
     // main.js lives in dist/main/, renderer is a sibling dir dist/renderer/.
@@ -349,173 +339,11 @@ function configureCsp(): void {
   });
 }
 
-interface ApplicationPermissionDetails {
-  isMainFrame: boolean;
-  requestingUrl?: string;
-  embeddingOrigin?: string;
-}
-
-const EXTENSION_PERMISSION_FRAMES: Readonly<Record<string, string>> = {
-  // JSON viewer has a navigator.clipboard fast path (with a legacy fallback).
-  'clipboard-sanitized-write': 'json-viewer',
-  // Image viewer's F-key calls documentElement.requestFullscreen().
-  fullscreen: 'image-viewer',
-};
-
-function isApplicationUrl(rawUrl: string, development: boolean): boolean {
-  try {
-    const url = new URL(rawUrl);
-    if (development) return url.origin === DEV_SERVER_URL;
-    return (
-      url.protocol === 'file:' &&
-      fileURLToPath(url) ===
-        path.resolve(__dirname, '..', 'renderer', 'index.html')
-    );
-  } catch {
-    return false;
-  }
-}
-
-function isApplicationOrigin(origin: string, development: boolean): boolean {
-  if (!development) return origin === 'file://';
-  try {
-    return new URL(origin).origin === DEV_SERVER_URL;
-  } catch {
-    return false;
-  }
-}
-
-function parseExtensionUrl(rawUrl: string): URL | null {
-  try {
-    const url = new URL(rawUrl);
-    if (
-      url.protocol !== 'whale-extension:' ||
-      url.username ||
-      url.password ||
-      url.port
-    ) {
-      return null;
-    }
-    return url;
-  } catch {
-    return null;
-  }
-}
-
-function extensionDocumentId(rawUrl: string): string | null {
-  const url = parseExtensionUrl(rawUrl);
-  return url?.pathname === '/index.html' ? url.hostname : null;
-}
-
-function extensionOriginId(origin: string): string | null {
-  const url = parseExtensionUrl(origin);
-  return url && (url.pathname === '' || url.pathname === '/')
-    ? url.hostname
-    : null;
-}
-
-function isAllowedApplicationFrame(
-  permission: string,
-  requestingOrigin: string,
-  details: ApplicationPermissionDetails,
-  development: boolean
-): boolean {
-  if (
-    permission !== 'clipboard-sanitized-write' &&
-    permission !== 'fullscreen'
-  ) {
-    return false;
-  }
-  // A cross-origin extension check must still be embedded in our app shell.
-  if (
-    details.embeddingOrigin !== undefined &&
-    !isApplicationOrigin(details.embeddingOrigin, development)
-  ) {
-    return false;
-  }
-
-  if (details.isMainFrame) {
-    // The app shell needs clipboard writes, but not programmatic fullscreen
-    // (the native View menu owns that). All other main-frame permissions deny.
-    if (permission !== 'clipboard-sanitized-write') return false;
-    return details.requestingUrl
-      ? isApplicationUrl(details.requestingUrl, development)
-      : isApplicationOrigin(requestingOrigin, development);
-  }
-
-  // Extension iframes get only the capability their current code uses. Do not
-  // broaden this to a scheme check: the exact bundled document/origin and its
-  // containing main-window webContents are both part of the trust decision.
-  const expectedId = EXTENSION_PERMISSION_FRAMES[permission];
-  const actualId = details.requestingUrl
-    ? extensionDocumentId(details.requestingUrl)
-    : extensionOriginId(requestingOrigin);
-  return actualId === expectedId;
-}
-
-/**
- * Create both Electron permission callbacks around one fail-closed policy.
- * Same-webContents is required because iframe requests share the main window's
- * webContents; origin alone must never grant a different window or webview.
- */
-export function createApplicationPermissionHandlers(
-  getMainWebContents: () => WebContents | null,
-  development = isDev
-): {
-  request: (
-    webContents: WebContents,
-    permission: string,
-    callback: (permissionGranted: boolean) => void,
-    details: ApplicationPermissionDetails
-  ) => void;
-  check: (
-    webContents: WebContents | null,
-    permission: string,
-    requestingOrigin: string,
-    details: ApplicationPermissionDetails
-  ) => boolean;
-} {
-  const allow = (
-    webContents: WebContents | null,
-    permission: string,
-    requestingOrigin: string,
-    details: ApplicationPermissionDetails
-  ): boolean => {
-    try {
-      const mainWebContents = getMainWebContents();
-      if (
-        !webContents ||
-        webContents !== mainWebContents ||
-        webContents.isDestroyed() ||
-        !isApplicationUrl(webContents.getURL(), development)
-      ) {
-        return false;
-      }
-      return isAllowedApplicationFrame(
-        permission,
-        requestingOrigin,
-        details,
-        development
-      );
-    } catch {
-      // A disappearing webContents or malformed URL is always a denial.
-      return false;
-    }
-  };
-
-  return {
-    request: (webContents, permission, callback, details) => {
-      callback(allow(webContents, permission, '', details));
-    },
-    check: (webContents, permission, requestingOrigin, details) =>
-      allow(webContents, permission, requestingOrigin, details),
-  };
-}
-
 /**
  * Whale is an offline file manager: deny every permission by default. The only
  * exceptions are clipboard-sanitized-write in the app/JSON viewer and
- * fullscreen in the image viewer, constrained above to trusted app frames.
+ * fullscreen in the image viewer, constrained by permissions.ts to trusted
+ * app frames.
  */
 function configurePermissions(): void {
   const handlers = createApplicationPermissionHandlers(
@@ -592,8 +420,13 @@ function bootstrap(): void {
 
   configureCsp();
   configurePermissions();
-  registerExtensionProtocol();
   registerWhaleFileProtocol();
+  // In production, `__dirname` is the bundled main.js folder
+  // (release/app/dist/main); the extensions live one level up.
+  registerWhaleExtensionProtocol({
+    extensionsRoot: path.resolve(__dirname, '..', 'extensions'),
+    development: isDev,
+  });
   createWindow();
 
   // A second launch hands the lock to us and exits (see the single-instance
@@ -629,6 +462,8 @@ function bootstrap(): void {
         killIndexWorker();
         // Thumbnail-render utilityProcess (pdf/font); best-effort kill.
         killThumbWorker();
+        // Folder-sharing PowerShell session host (docs/22 §3.6); best-effort kill.
+        stopPowerShellSession();
         // docs/04 §10: location fs.watch handles.
         closeAllWatchers();
         // MCP listener: deny pending approvals and release the port. Await it
@@ -697,49 +532,11 @@ function finishMainWindowClose(): void {
   isQuitting = false;
 }
 
-/**
- * Tell Chromium to treat `whale-extension://` as a real origin (standard +
- * secure). Without this, documents served by `registerFileProtocol` get an
- * opaque origin, which blocks `document.cookie` reads and several other APIs
- * that extension webapps (drawio, excalidraw, etc.) depend on.
- *
- * MUST be called before `app.whenReady()` resolves — Electron only inspects
- * the privilege list once at startup.
- *
- * `supportFetchAPI` is deliberately NOT set: in this Electron build, enabling
- * it still yields "Failed to fetch" for `whale-extension://` resources (the
- * scheme is fetchable in theory but the response is rejected in practice), so
- * it buys nothing and adds cross-cutting behavioral risk. Extensions that need
- * bytes from their bundled assets fetch them through the host instead — see
- * the `ext:getHeicWasm` IPC bridge (the extension requests
- * the bytes over postMessage, the main process reads them via `fsp` and
- * returns an ArrayBuffer). Canvas text does NOT depend on `fetch()`: Excalidraw
- * loads its bundled handwritten fonts through `FontFace` + `url()`, which works
- * on this scheme (verified in the packaged build, 2026-11-25). The one code path
- * there that fetches fonts with `fetch()` is the font inlining of SVG export,
- * so that path gets no font bytes on this scheme (known limitation, §七).
- */
-protocol.registerSchemesAsPrivileged([
-  {
-    scheme: 'whale-extension',
-    privileges: {
-      standard: true,
-      secure: true,
-    },
-  },
-  {
-    // Stream files into the renderer for the media lightbox (B2 fix).
-    // Same privilege shape as `whale-extension://` so the renderer sees a
-    // real origin and the CSP entries below can reference it.
-    scheme: 'whale-file',
-    privileges: {
-      standard: true,
-      secure: true,
-      supportFetchAPI: true,
-      stream: true,
-    },
-  },
-]);
+// Both custom schemes must be privileged before `app.whenReady()` resolves:
+// Electron inspects the privilege list exactly once, at startup. The list —
+// and why `whale-file` streams while `whale-extension` is not fetchable —
+// lives next to the handlers in protocol/privileged-schemes.ts.
+registerPrivilegedSchemes();
 
 /**
  * Pin `app.getPath('userData')` to the product-name root BEFORE the app is
@@ -858,149 +655,3 @@ if (hasSingleInstanceLock) {
 app.on('window-all-closed', () => {
   if (process.platform !== 'darwin') app.quit();
 });
-
-/**
- * Registers a custom file protocol so extension iframes can load their
- * index.html and assets from a stable URL in both dev and production.
- * `whale-extension://text-editor/index.html` resolves to the packaged
- * `dist/extensions/text-editor/index.html`.
- *
- * Implementation note — Electron 32+ migration:
- * The previous implementation used the deprecated
- * `protocol.registerFileProtocol` callback API. That API silently fails to
- * serve when the scheme is registered as a privileged custom scheme
- * (`standard: true, secure: true` — see `registerSchemesAsPrivileged`
- * above), so the iframe body never executes and the host never receives
- * the extension's `ready` handshake. The sibling `whale-file` protocol
- * already uses the modern `protocol.handle` API (see
- * `registerWhaleFileProtocol` below); this function is migrated to match.
- *
- * The actual resolution + read logic is factored into
- * `resolveExtensionRequest` so it can be unit-tested without spinning up
- * an Electron runtime (see `extension-protocol.test.ts`). This handler
- * just wraps the helper in a `Response`.
- */
-function registerExtensionProtocol(): void {
-  // In production, `__dirname` is the bundled main.js folder
-  // (release/app/dist/main); the extensions live one level up.
-  const extensionsRoot = path.resolve(__dirname, '..', 'extensions');
-  // Per-extension CSP header policies, generated by
-  // scripts/build-extensions.js from src/extensions/shared/csp-policy.json.
-  // A meta tag cannot enforce `frame-ancestors` (Chromium drops it from
-  // meta-delivered policies), so the framing restriction only exists when it
-  // arrives on the response. Fail closed: never serve an unprotected document —
-  // a missing/corrupt manifest degrades to the baseline policy with a warning.
-  const cspManifest = loadCspManifest(
-    path.join(extensionsRoot, CSP_MANIFEST_FILENAME)
-  );
-  if (!cspManifest) {
-    console.warn(
-      `[extension-csp] ${CSP_MANIFEST_FILENAME} missing or invalid under ` +
-        `${extensionsRoot}; serving the baseline policy for every extension ` +
-        '(rebuild with `npm run build:extensions`)'
-    );
-  }
-  // The app shell is the iframe's ancestor: `file:` in production, the
-  // webpack dev-server origin in development (see appFrameAncestorSource).
-  const appAncestor = appFrameAncestorSource(isDev, DEV_SERVER_URL);
-  const loggedUnknownCspExtensions = new Set<string>();
-  protocol.handle('whale-extension', async (request) => {
-    const result = await resolveExtensionRequest(request.url, extensionsRoot);
-    if (result.ok) {
-      // `Buffer` is a Node-specific subclass of `Uint8Array`; DOM `Response`
-      // accepts `Uint8Array` directly. Wrap the Buffer in a fresh
-      // Uint8Array view (no copy) so the type checker is happy and the
-      // underlying ArrayBuffer is shared.
-      const body = new Uint8Array(
-        result.buf.buffer,
-        result.buf.byteOffset,
-        result.buf.byteLength
-      );
-      const headers = new Headers({
-        'Content-Type': result.mime,
-        'Cache-Control': 'no-cache',
-      });
-      // Documents get the synthesized policy (HTML, and SVG when it is
-      // navigated to as a document); sub-resources do not (a CSP header on a
-      // script/chunk response is ignored by the browser anyway).
-      if (isScriptableDocumentMime(result.mime)) {
-        const extensionId = parseExtensionUrl(request.url)?.hostname ?? '';
-        const { csp, known } = buildExtensionCspHeader(
-          cspManifest,
-          extensionId,
-          appAncestor
-        );
-        if (!known && !loggedUnknownCspExtensions.has(extensionId)) {
-          loggedUnknownCspExtensions.add(extensionId);
-          console.warn(
-            `[extension-csp] no policy for extension "${extensionId}" in ` +
-              `${CSP_MANIFEST_FILENAME}; using the baseline policy`
-          );
-        }
-        headers.set('Content-Security-Policy', csp);
-      }
-      // The body type Node's `Response` accepts; the DOM lib is not loaded for
-      // main-process code, so the global `BodyInit` name is not available here.
-      return new Response(body as ConstructorParameters<typeof Response>[0], {
-        status: 200,
-        headers,
-      });
-    }
-    // Discriminated by `result.ok === false` in the type union.
-    return new Response((result as { msg: string; status: number }).msg, {
-      status: (result as { msg: string; status: number }).status,
-    });
-  });
-}
-
-/**
- * Streaming file protocol for the media lightbox (B2 fix).
- *
- * URLs take the form `whale-file:///<encoded-absolute-path>` (note the empty
- * hostname — the path itself is the payload). The handler streams the file
- * with Range support so the browser can scrub and load metadata without
- * buffering the whole file — the only way to open multi-GB videos without
- * OOM'ing the renderer.
- *
- * Security: the resolved path must sit under one of the configured location
- * roots (same guard as write-side operations in allowed-roots.ts, including
- * symlink resolution). The Range math + Node→Web stream adaptation live in
- * `protocol-range.ts` (`createFileRangeResponse`).
- */
-function registerWhaleFileProtocol(): void {
-  protocol.handle('whale-file', async (request) => {
-    try {
-      const filePath = decodeWhaleFileUrl(request.url);
-      if (!filePath) {
-        return new Response('Malformed whale-file URL', { status: 400 });
-      }
-      // Lexical allowed-roots gate FIRST, before any filesystem access: the
-      // renderer CSP lets <img src="whale-file://…"> reach this handler with
-      // any path, and `stat` on a UNC path makes the main process open an SMB
-      // session (Windows auto-authenticates → credential-hash disclosure).
-      // This stage only normalises the string — no syscall (docs/13).
-      assertLexicallyWithinAllowedRoot(filePath);
-      // Stat asynchronously BEFORE the realpath stage of the guard: for an
-      // unreachable SMB share or a stuck device node, a synchronous
-      // stat/realpath here would freeze the main thread (and with it every
-      // window) for seconds per <img> request. The guard's own realpath then
-      // runs on a path we just proved reachable.
-      const stat = await fsp.stat(filePath);
-      if (!stat.isFile()) {
-        return new Response('Not a regular file', { status: 404 });
-      }
-      // Confine to configured locations — refuse if no roots, refuse if the
-      // target isn't under any root. Symlink resolution happens inside the
-      // guard via `realpath`, so a symlink pointing outside also gets rejected.
-      assertWithinAllowedRoot(filePath);
-      const headers = whaleFileResponseHeaders(mimeForPath(filePath));
-      return createFileRangeResponse(filePath, request, headers, stat.size);
-    } catch (e) {
-      const msg = e instanceof Error ? e.message : String(e);
-      // Status code is the only signal the renderer gets before the stream
-      // opens; pick 403 for "outside allowed roots" and 404 otherwise.
-      const status = msg.startsWith('Refused') ? 403 : 404;
-      return new Response(msg, { status });
-    }
-  });
-}

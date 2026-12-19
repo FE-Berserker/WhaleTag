@@ -189,7 +189,7 @@ CSP 不手抄在 8 份 `index.html` 里,而是由 [src/extensions/shared/csp-pol
 
 **四件硬约束**(缺一不可):
 
-1. **`registerSchemesAsPrivileged([{scheme:'whale-extension', privileges:{standard:true, secure:true}}])`** 必须在 `app.ready` 之前调用（[main.ts](../src/main/main.ts)）；否则 origin 是 opaque,`document.cookie` 抛 `SecurityError`
+1. **`registerSchemesAsPrivileged([{scheme:'whale-extension', privileges:{standard:true, secure:true}}])`** 必须在 `app.ready` 之前调用（声明在 [protocol/privileged-schemes.ts](../src/main/protocol/privileged-schemes.ts) 的 `PRIVILEGED_SCHEMES`，main.ts 模块顶层调 `registerPrivilegedSchemes()`；`privileged-schemes.test.ts` 钉死特权形状）；否则 origin 是 opaque,`document.cookie` 抛 `SecurityError`
 2. **不要**给 `whale-extension://` 响应套**主窗口** CSP;`onHeadersReceived` 跳过该协议。扩展页的安全性由 `protocol.handle` 响应里的 per-extension CSP 头 + 各扩展 meta 治理(见 §1 "安全"/CSP 段),主窗口策略对 drawio 过严(会阻断 unsafe-eval/worker)
 3. build 第三方 webapp 时**不要**过滤子目录;drawio `App.main` 同步等子资源 200,失败不发 `init`
 4. 第三方 webapp 的 embed 协议经常"遗留字符串握手"+"结构化 JSON"两套;drawio 是 `proto=json` URL 参数切换
