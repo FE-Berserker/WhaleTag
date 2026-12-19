@@ -23,13 +23,12 @@ import { META_DIR } from '../../shared/whale-meta';
 import { atomicWriteJson, atomicWriteText } from '../atomic-write';
 import { assertRealMetaPath, hasMetaDirSegment, metaPathIsRealAsync } from '../meta-dir';
 import {
-  classifyShareLocation,
   forgetWritableProbes,
   probeFolderWritable,
   relatedShares,
-  readShareDescriptor,
   rememberedWritable,
   rememberWritable,
+  shareRoleOf,
 } from './board';
 import { getWinShareConfig } from './config';
 import { assertLocationPath, reachableLocationPath } from './share';
@@ -273,7 +272,7 @@ async function locate(rawPath: unknown, rawFile?: unknown): Promise<Located> {
   const real = await reachableLocationPath(rawPath);
   if (real === null) throw new Error('The share cannot be reached');
   const config = getWinShareConfig();
-  const role = classifyShareLocation(real, config, await readShareDescriptor(real));
+  const role = await shareRoleOf(real, config);
   if (!role) throw new Error('This location takes part in no share');
   const folder = role.kind === 'admin' ? shareFolderFor(real, given, config, rawFile) : real;
   return { given, real, role, folder };

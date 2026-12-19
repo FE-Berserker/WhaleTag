@@ -31,10 +31,12 @@ export function withLock<T>(
   key: string,
   task: () => Promise<T>
 ): Promise<T> {
-  // All production keys are filesystem directories. Canonicalizing prevents
-  // path aliases from opening parallel queues for the same wsd.json — not
-  // only `.`/`..`/separator spellings, but also a location reached through a
-  // symlink or junction versus its real path (see `canonicalPathKey`).
+  // The keys are filesystem directories (sidecar stores, atomic writes);
+  // win-share's `share:apply` lock is the one opaque id among them.
+  // Canonicalizing prevents path aliases from opening parallel queues for the
+  // same wsd.json — not only `.`/`..`/separator spellings, but also a
+  // location reached through a symlink or junction versus its real path (see
+  // `canonicalPathKey`).
   const lockKey = canonicalPathKey(key);
   const prev = chains.get(lockKey) ?? Promise.resolve();
   // Chain off a never-rejecting view of `prev`. `run` carries `task`'s own

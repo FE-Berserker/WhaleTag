@@ -12,6 +12,7 @@ import type {
 } from '../../shared/win-share-types';
 import { atomicWriteText } from '../atomic-write';
 import { assertRealMetaPath, metaPathIsReal, metaPathIsRealAsync } from '../meta-dir';
+import { getWinShareConfig } from './config';
 
 /** `<folder>/.whale/wss.json` (a reserved meta file, not a legacy sidecar). */
 export function shareDescriptorPath(folder: string): string {
@@ -94,6 +95,19 @@ export function classifyShareLocation(
 }
 
 /**
+ * A reachable location's relation to folder sharing, read from the live
+ * config and the folder's own description: the one test every caller —
+ * the board, the location description and the message channels — goes
+ * through, so they cannot disagree about which locations take part.
+ */
+export async function shareRoleOf(
+  locationPath: string,
+  config: WinShareConfig = getWinShareConfig()
+): Promise<ShareLocationRole | null> {
+  return classifyShareLocation(locationPath, config, await readShareDescriptor(locationPath));
+}
+
+/**
  * Whether files can be created in `folder`: a short-lived empty file in its
  * `.whale` is created and deleted again. False when that is refused, which is
  * what a read-only share answers; null when the probe could not say (its
@@ -134,25 +148,33 @@ async function probeOnce(folder: string, probe: string): Promise<true | false | 
 
 /** How long the answer of the write probe is reused. */
 const WRITABLE_MEMO_MS = 60_000;
-let writableMemo: { folder: string; at: number; value: boolean } | null = null;
+/** Kept answers, one per folder and at most this many (the oldest go first). */
+const WRITABLE_MEMO_MAX = 16;
+const writableMemo = new Map<string, { at: number; value: boolean }>();
 
 /** The probe's answer for `folder` when one from the last minute is kept. */
 export function rememberedWritable(folder: string): boolean | null {
-  if (
-    writableMemo &&
-    writableMemo.folder === folder &&
-    Date.now() - writableMemo.at < WRITABLE_MEMO_MS
-  ) {
-    return writableMemo.value;
+  const kept = writableMemo.get(folder);
+  if (!kept) return null;
+  if (Date.now() - kept.at >= WRITABLE_MEMO_MS) {
+    writableMemo.delete(folder);
+    return null;
   }
-  return null;
+  return kept.value;
 }
 
 export function rememberWritable(folder: string, value: boolean): void {
-  writableMemo = { folder, at: Date.now(), value };
+  // Re-inserted, so the first entry is always the one kept longest ago.
+  writableMemo.delete(folder);
+  writableMemo.set(folder, { at: Date.now(), value });
+  while (writableMemo.size > WRITABLE_MEMO_MAX) {
+    const oldest = writableMemo.keys().next().value;
+    if (oldest === undefined) break;
+    writableMemo.delete(oldest);
+  }
 }
 
 /** Forget the kept answer: sharing was applied, so the folder may answer differently now. */
 export function forgetWritableProbes(): void {
-  writableMemo = null;
+  writableMemo.clear();
 }

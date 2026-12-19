@@ -32,6 +32,8 @@ const NAME_LOOKUP_TIMEOUT_MS = 1500;
 const MIN_PREFIX = 22;
 /** Windows error codes that say the credentials were refused. */
 const CREDENTIAL_ERRORS = new Set([5, 86, 1326, 1330, 1331, 1385, 1907]);
+/** Windows error 1219: this computer already connects to that computer as another account. */
+const SESSION_CONFLICT_CODE = 1219;
 const MAX_USER_NAME = 104;
 const MAX_PASSWORD = 256;
 
@@ -215,9 +217,21 @@ export async function listRemoteShares(rawHost: unknown): Promise<RemoteShareLis
   return { ok: false, code, needsCredentials: CREDENTIAL_ERRORS.has(code) };
 }
 
-/** Open a session to `\\host\share`; the credentials are handed to Windows and not kept by WhaleTag. */
-export async function connectShare(raw: unknown): Promise<ShareConnectResult> {
+/**
+ * Open a session to `\\host\share`; the credentials are handed to Windows
+ * and not kept by WhaleTag. A forced connect (drop the sessions this
+ * computer holds as another account, error 1219) needs `confirmForce` to
+ * agree first — the renderer only asks; without it the answer is a
+ * cancellation with the conflict code.
+ */
+export async function connectShare(
+  raw: unknown,
+  confirmForce: (req: ShareConnectRequest) => Promise<boolean> = async () => false
+): Promise<ShareConnectResult> {
   const req = parseConnectRequest(raw);
+  if (req.force && !(await confirmForce(req))) {
+    return { ok: false, code: SESSION_CONFLICT_CODE, cancelled: true };
+  }
   const run = await runPowerShellScript({
     script: CONNECT_SCRIPT,
     input: {

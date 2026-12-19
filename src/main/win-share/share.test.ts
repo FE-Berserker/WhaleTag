@@ -13,6 +13,7 @@ import type {
 } from '../../shared/win-share-types';
 import { parseShareDescriptor, suggestShareName } from '../../shared/win-share-rules';
 import type { PowerShellRunOptions, PowerShellRunResult } from './run';
+import { setAllowedRoots, systemRootAtOrBelow } from '../allowed-roots';
 
 /**
  * `share:*` logic with the PowerShell runner stubbed: these tests pin the
@@ -32,6 +33,8 @@ const electronStub: any = { app: { getPath: () => TMP_USER_DATA } };
 type RunCall = PowerShellRunOptions & { script: string };
 let runCalls: RunCall[] = [];
 let runImpl: (opts: RunCall) => Promise<PowerShellRunResult>;
+/** When set, answers "is that computer reachable over SMB?" instead of the real probe. */
+let smbReachable: ((computer: string) => Promise<boolean>) | null = null;
 
 const originalLoad = (Module as any)._load;
 (Module as any)._load = function (request: string, ...rest: unknown[]) {
@@ -43,6 +46,14 @@ const originalLoad = (Module as any)._load;
         runCalls.push(call);
         return runImpl(call);
       },
+    };
+  }
+  if (request === './network') {
+    const real = originalLoad.apply(Module, [request, ...rest]);
+    return {
+      ...real,
+      isSmbReachable: (computer: string) =>
+        smbReachable ? smbReachable(computer) : real.isSmbReachable(computer),
     };
   }
   return originalLoad.apply(Module, [request, ...rest]);
@@ -98,10 +109,15 @@ before(async () => {
   config = await import('./config');
   board = await import('./board');
   mod = await import('./share');
+  // A location path is only looked at when it is inside a configured
+  // location (see assertLocationPath); these tests keep their folders in
+  // the temp folder, so that is the one location.
+  setAllowedRoots([os.tmpdir()]);
 });
 
 after(() => {
   (Module as any)._load = originalLoad;
+  setAllowedRoots([]);
   fs.rmSync(TMP_USER_DATA, { recursive: true, force: true });
 });
 
@@ -109,6 +125,7 @@ beforeEach(() => {
   config.__resetWinShareConfigForTest();
   fs.rmSync(configFile, { force: true });
   runCalls = [];
+  smbReachable = null;
   runImpl = async (call) =>
     okStatusResult(
       call.script === scripts.STATUS_SCRIPT ? {} : { dryRun: false, plan: ['noop'] }
@@ -332,6 +349,32 @@ describe('getWinShareStatus', () => {
     assert.equal(runCalls.length, 0);
   });
 
+  it('answers every caller of the moment from one status run', skip, async () => {
+    await config.saveWinShareConfig({
+      users: [{ name: 'reader' }],
+      shares: [{ folderPath: 'C:\\Docs', shareName: 'Docs', users: [] }],
+    });
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    runImpl = async (call) => {
+      await gate;
+      return okStatusResult(call.script === scripts.STATUS_SCRIPT ? {} : {});
+    };
+    const first = mod.getWinShareStatus();
+    const second = mod.getWinShareStatus();
+    const third = mod.getWinShareStatus();
+    release();
+    const [a, b, c] = await Promise.all([first, second, third]);
+    assert.equal(statusCalls().length, 1, 'one script run for three callers');
+    assert.deepEqual(a, b);
+    assert.deepEqual(b, c);
+    // The answer is not kept: the next caller asks Windows afresh.
+    await mod.getWinShareStatus();
+    assert.equal(statusCalls().length, 2);
+  });
+
   it('reports what Windows has next to the intent, share by share', skip, async () => {
     await config.saveWinShareConfig({
       users: [{ name: 'reader' }, { name: 'writer' }],
@@ -439,10 +482,10 @@ describe('applyWinShare', () => {
 
   it('refuses to share Windows itself or a folder that contains it', skip, async () => {
     const windows = real(String(process.env.SystemRoot));
-    assert.equal(mod.systemRootAtOrBelow(windows), windows);
-    assert.equal(mod.systemRootAtOrBelow(path.dirname(windows)), windows);
-    assert.equal(mod.systemRootAtOrBelow(path.join(windows, 'System32')), null);
-    assert.equal(mod.systemRootAtOrBelow(real(folder)), null);
+    assert.equal(systemRootAtOrBelow(windows), windows);
+    assert.equal(systemRootAtOrBelow(path.dirname(windows)), windows);
+    assert.equal(systemRootAtOrBelow(path.join(windows, 'System32')), null);
+    assert.equal(systemRootAtOrBelow(real(folder)), null);
 
     for (const folderPath of [windows, path.dirname(windows)]) {
       await assert.rejects(
@@ -709,6 +752,40 @@ describe('applyWinShare', () => {
     assert.equal(fs.existsSync(configFile), false);
     assert.deepEqual(config.getWinShareConfig(), { users: [], shares: [] });
   });
+
+  it('runs one apply at a time: a second request reads the list only after the first wrote it', skip, async () => {
+    // The first apply sits at its UAC prompt until the test lets it go.
+    let release = (): void => {};
+    const prompt = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let held = 0;
+    runImpl = async (call) => {
+      if (call.script === scripts.APPLY_SCRIPT && held === 0) {
+        held += 1;
+        await prompt;
+      }
+      return okStatusResult(call.script === scripts.STATUS_SCRIPT ? {} : { dryRun: false, plan: ['noop'] });
+    };
+    const first = mod.applyWinShare(theFolder());
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(applyCalls().length, 1, 'the first apply reached PowerShell');
+    const second = mod.applyWinShare(
+      theFolder({ shares: [{ folderPath: added, shareName: 'Books' }], users: [] })
+    );
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(applyCalls().length, 1, 'the second apply waits for the first');
+    release();
+    await Promise.all([first, second]);
+    assert.equal(applyCalls().length, 2);
+    // Read while the first was still applying, the second would have found
+    // an empty list and removed nothing; Windows would then keep "Docs".
+    assert.deepEqual(applyCalls()[1].input.removeShares, [{ name: 'Docs', path: real(folder) }]);
+    assert.deepEqual(
+      config.getWinShareConfig().shares.map((s) => s.shareName),
+      ['Books']
+    );
+  });
 });
 
 describe('share description and board', () => {
@@ -896,7 +973,8 @@ describe('share description and board', () => {
   });
 
   it('refuses paths that are not locations', async () => {
-    for (const bad of [undefined, null, 42, '', 'relative\\path', 'C:', '.whale']) {
+    // The device namespaces are never a location, whatever they name.
+    for (const bad of [undefined, null, 42, '', 'relative\\path', 'C:', '.whale', '\\\\?\\C:\\Windows', '\\\\?\\UNC\\localhost\\C$', '\\\\.\\C:\\Windows']) {
       await assert.rejects(() => mod.describeShareLocation(bad), /Invalid location path/);
     }
     await assert.rejects(
@@ -909,10 +987,52 @@ describe('share description and board', () => {
     );
   });
 
-  it('answers null for a network location whose computer is offline', skip, async () => {
-    // 192.0.2.0/24 is reserved for documentation and never routes anywhere.
-    assert.equal(await mod.describeShareLocation('\\\\192.0.2.1\\Docs'), null);
-    assert.equal(await mod.getShareBoard('\\\\192.0.2.1\\Docs'), null);
+  it('refuses a path outside every configured location before anything touches it', skip, async () => {
+    // 192.0.2.0/24 is reserved for documentation and never routes anywhere:
+    // resolving this path would open an SMB session (and authenticate with
+    // the user's credentials) — the refusal must come before that.
+    const probed: string[] = [];
+    smbReachable = async (computer) => {
+      probed.push(computer);
+      return false;
+    };
+    await assert.rejects(
+      () => mod.describeShareLocation('\\\\192.0.2.1\\Docs'),
+      /outside any configured location/
+    );
+    await assert.rejects(
+      () => mod.getShareBoard('\\\\192.0.2.1\\Docs'),
+      /outside any configured location/
+    );
+    assert.deepEqual(probed, []);
+    // A local folder outside every location is refused the same way.
+    await assert.rejects(() => mod.describeShareLocation(String(process.env.SystemRoot)), /outside any configured location/);
+  });
+
+  it('answers null for a configured network location whose computer is offline', skip, async () => {
+    let probed = 0;
+    smbReachable = async () => {
+      probed += 1;
+      return false;
+    };
+    // Registering the location must not resolve it either: a root that is
+    // offline is registered by its spelling (the realpath fallback).
+    const originalRealpath = fs.realpathSync;
+    fs.realpathSync = (() => {
+      throw Object.assign(new Error('offline'), { code: 'ENOENT' });
+    }) as unknown as typeof fs.realpathSync;
+    try {
+      setAllowedRoots(['\\\\192.0.2.1\\Docs']);
+    } finally {
+      fs.realpathSync = originalRealpath;
+    }
+    try {
+      assert.equal(await mod.describeShareLocation('\\\\192.0.2.1\\Docs'), null);
+      assert.equal(await mod.getShareBoard('\\\\192.0.2.1\\Docs'), null);
+      assert.equal(probed, 2);
+    } finally {
+      setAllowedRoots([os.tmpdir()]);
+    }
   });
 
   it('gives the sharing side its live status and every shared folder around or inside', skip, async () => {

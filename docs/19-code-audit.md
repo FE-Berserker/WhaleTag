@@ -8,7 +8,7 @@
 >
 > **范围与边界**：本篇聚焦**正确性 bug + 测试缺口 + 类型/可维护性**；**不重复** [docs/09](./09-known-issues.md)（已知坑主档）、[docs/13](./13-security.md)（安全模型）、[docs/15](./15-perf-audit.md)（性能）、[docs/16](./16-cross-platform.md)（跨平台）。评估后**不做**的项集中在文末「已接受的取舍」。
 >
-> **现状**：P0–P3 全部闭环；未完成 4 项见「⬜ 待办」节：`npm run dev` 扩展仍走完整 production 构建、`UI_Design/` 设计稿入库无引用、`watch:extensions` 接入 dev 前的产物替换方式、超大文件待拆。
+> **现状**：P0–P3 全部闭环；未完成项见两个「⬜ 待办」节——2026-12-07 轮 4 项（`npm run dev` 扩展仍走完整 production 构建、`UI_Design/` 设计稿入库无引用、`watch:extensions` 接入 dev 前的产物替换方式、超大文件待拆）；2026-12-19 全仓架构审阅 11 项（P3-20：`share:apply` 互斥与链接复查、位置闸门、系统目录单一来源、名称规则向量测试、IPC 契约棘轮；第二批：常驻 PowerShell 会话、状态读取共用、探测记忆上限、`force` 断开确认；第三批：「位置 → 归属共享」收敛为 `shareRoleOf`），已实施前三批；第四批（IPC 契约覆盖全部 `invoke` 通道）与第五批（`main.ts` 协议拆分）待办。
 
 ---
 
@@ -103,6 +103,7 @@
 - ✅ **P3-17 第 46 轮工程收口：依赖钉版、peer 校验、import 规则、文档漂移（2026-12-16）**：`@eslint/js` 从 `^10.0.1` 钉到 `^9.39.5`；**删除 `.npmrc`**，`npm ci` 恢复严格 peer 校验；`eslint-plugin-import` 声明改为 lock 实际解析的 `^2.32.0`；overrides 新增 `"electron-updater": { "semver": "^7.8.6" }`，`npm audit --omit=dev` 9 → 8（残留都要跨大版本升级，表见 [docs/13 §13](./13-security.md)）。lint 展开 `eslint-plugin-import` 的 `configs.recommended.rules`（不取它的 languageOptions——ecmaVersion 2018 会覆盖 2022）并接入 `eslint-import-resolver-typescript`（`project: [tsconfig.node.json, tsconfig.web.json]`，`-/` 别名与两套 tsconfig 都能解析）；有意关闭 `import/no-named-as-default-member`（测试与 i18n.ts 故意的 `import i18next from 'i18next'; i18next.use()` 模式），`import/no-unresolved` 忽略 `\.css$` 与 `^@modelcontextprotocol/sdk/`（SDK 的 exports `"./*"` 把 `types` 映射到不存在的 `.d.ts`）；**`import/no-cycle` 直接以 error 开启**——全仓 0 环，renderer 引 main、扩展引 renderer 内部、devDependency 流进运行时从此有人管。文档漂移：本篇「待拆文件」清单的行数按 `22348a0` 之后的现状刷新；AGENTS.md 的测试文件数同步。
 - ✅ **P3-18 第 47 轮：安全纵深与状态健壮性（2026-12-16）**：`whale-file://` 每个响应带 `X-Content-Type-Options: nosniff` 与文档策略 CSP（`default-src 'none'; style-src 'unsafe-inline'; sandbox`）——协议只给 `<img>` / `<video>` / `fetch()` 喂字节，位置内一个 HTML / SVG 文件不能以应用 scheme 跑成文档；缺扩展名的图片（`application/octet-stream`）照常显示（[whale-file-headers.ts](../src/main/whale-file-headers.ts)）；CSP `frame-src` 与 `will-frame-navigate` 白名单一起删掉 `data:`（[shell-csp.ts](../src/shared/shell-csp.ts)、[frame-navigation.ts](../src/main/frame-navigation.ts)）。永久删除的主进程原生确认（[permanent-delete.ts](../src/main/permanent-delete.ts)）：`deleteToTrash: false` 时主进程自己弹 `dialog.showMessageBox`（默认与取消按钮都是 Cancel），授权按 `(sender, 规范化路径)` 记、5 分钟过期、用一次即焚，取消抛 `DELETE_CANCELLED`；应用内 confirm 通过后先 `fs:confirmPermanentDelete` 登记，用户仍只看到一道框（唯一例外：移到回收站意外失败后的回退）。打包不跟随越界链接（[fs-write.ts](../src/main/services/fs-write.ts) `assertNoEscapingLinks`：树内链接指向位置之外或指回自己的文件夹树时，打包在外部工具启动前整体拒绝）。设置恢复清洗（[appearance.ts](../src/renderer/reducers/settings/appearance.ts) `migrateAppearance` + [supported-languages.ts](../src/renderer/supported-languages.ts)：恢复出的 `language` 不在清单内回退默认、`tagColors` 只丢不可用条目，`SET_LANGUAGE` 载荷过 `isSupportedLanguage`；语言清单的单一来源同时喂 `i18n.ts` 资源表、i18next `supportedLngs` 与设置类型）；redux-persist 旧 localStorage blob 在迁移写盘成功后 `removeItem`（[storage.ts](../src/renderer/store/storage.ts)，否则「一次性」迁移会在文件日后单独丢失时再跑一遍）；image-viewer 上一张 / 下一张不再乐观更新 `currentPath`（[index.ts](../src/extensions/image-viewer/index.ts)）。
 - ✅ **P3-19 第 48 轮：灯箱加载竞态、正文索引签名、worker 等待与失败态（2026-12-16）**：[MediaLightbox.tsx](../src/renderer/components/MediaLightbox.tsx) 的相邻预加载按文件去重、每次加载与关闭各带会话号（过期结果直接释放不落地），`whale-file.ts` 的 `fetchWhaleFileBlob` 对非 2xx 抛带状态码的错误并在灯箱原样显示（测试 `MediaLightbox.load.test.tsx`）；正文索引新增 `fulltext_sig` 表与 `fulltextPrior` 的 `{ mtime, size }` 签名，两者都未变才跳过（旧行无签名时只信 mtime，[docs/04](./04-search-index.md)）；索引 worker 在报 `ready` 之前退出时 `exit` 立刻结清等待、下一次请求重新拉起（[index-worker-host.ts](../src/main/index-worker-host.ts)）；dir-watcher 从配置里移除的全文根不再保留失败计数。
+- ✅ **P3-20 2026-12-19 全仓架构审阅第一批：文件夹共享加固（2026-12-19）**：`share:apply` 串行 + 文件夹在提权脚本里复查——[share.ts](../src/main/win-share/share.ts) 的 `applyWinShare` 改为 `withLock('win-share/apply', …)`（[dir-lock.ts](../src/main/dir-lock.ts) 的第二个调用方；第二个请求等第一个落盘后再读 `previous`，回归测试 `share.test.ts`「runs one apply at a time」），`access` 请求的文件夹经 `checkedShareFolder` 重新解析；[scripts.ts](../src/main/win-share/scripts.ts) 的 `APPLY_SCRIPT` 新增 `Get-LinkAbove`——每个要共享的文件夹从自身向上逐级查 `FileAttributes.ReparsePoint`，UAC 期间被换成 junction / symlink / 挂载点的一律报 `Folder changed since it was checked: … is reached through a link now (…)` 并在改任何东西之前退出（`scripts.test.ts` 用真 junction 跑 dry run 锁定）；选链接链检查而非 NTFS file-id 对账，是因为后者要 `fsutil` / `Add-Type`，而主进程交进来的已是 native realpath，脚本时链上任一重解析点都意味着被调包。**位置闸门**：`assertLocationPath` 先拒绝设备命名空间（`\\?\` / `\\.\`，新的 `isDeviceNamespacePath`）再过 `assertLexicallyWithinAllowedRoot`——`share:describeLocation` / `share:getBoard` / 五个留言通道对位置之外的任何路径（含未配置的 UNC）在 `realpath` / SMB 之前就拒绝（`Refused: path is outside any configured location`），用户经「添加网络位置」打开的 UNC 位置本身是配置过的位置，照常可用。**系统目录单一来源**：`systemRootAtOrBelow` 移入 [allowed-roots.ts](../src/main/allowed-roots.ts)，与 `protectedDirs` 同一处。**名称规则两份实现同一组向量**：PowerShell 侧抽成 `NAME_RULES_SCRIPT`（`Test-ShareName` / `Test-AccountName`：保留名、尾 `$` / 尾点、全空白），`scripts.test.ts` 把全部可打印 ASCII 单字 / 夹在字母间、长度边界、保留名大小写与 `\uFEFF` / `\u0085` / `\u200b` 等两边正则分类不同的字符同时喂两份实现——首轮就抓出 PowerShell 侧漏掉的 `@` 与 `.Trim()` 不剥 `\uFEFF`，已修。**IPC 契约棘轮**：[typed.test.ts](../src/main/ipc/typed.test.ts) 新增 `BARE_HANDLE_BASELINE = 80`，`src/main` 下裸 `ipcMain.handle('…'` 的数量只能降不能升。**遗留**：链接检查不覆盖只做移除的方向（`keptShares[].path` 的授权回收、`$leaving` 清理——最坏是替受管账户在别处撤权，见 [docs/22 §7](./22-win-share.md)）；状态刷新 / 冷启动 PowerShell / 隐式归属契约 / 发现取消等 5 条仍在待办。
 
 ## ⬜ 待办 — 2026-12-07 全仓审阅（部分已实施）
 
@@ -127,6 +128,36 @@
 ### 本轮核查过、结论为干净的方向（勿重复排查）
 
 依赖面全部有真实 import（逐个 grep 验证；`@cfworker/json-schema` 已删，见 P3-14）；`WhaleApi` ↔ preload 108 key vs 108 key 零差异（6 个疑似缺失均为 `webContents.send` 广播：`dir-watcher.ts:12,56` 的 `fs:dirChanged`、`index-worker-host.ts:18` 的 `index:progress`）；renderer 无 node / electron 直用（唯一命中是 `perf-render-discipline.test.ts:20` 读源码文本）；shared 无反向依赖、main 不 import renderer；原子写无旁路（唯一 `renameSync` 旁路是 `crash-guard.ts:118` 的崩溃日志轮转）；路径折叠无旁路（`main/path-fold.ts:7` 与 `renderer/services/path-util.ts:12` 都 import shared）；并发限流共用 [concurrency.ts](../src/main/concurrency.ts)（`:10` `mapWithConcurrency` / `:40` `Semaphore`），renderer 的 `thumb-load-queue.ts:31 MAX_CONCURRENT = 4` 是语义不同的合理平行实现；i18n key 五语言齐平（`scripts/check-locales.test.ts` + `scripts/check-unused-locale-keys.test.ts`）；docs/04 的索引参数与代码一致；docs/13 的安全红线全在位（`contextIsolation: true` `main.ts:127`、`nodeIntegration: false` `:128`、`sandbox: true` `:131`）。
+
+---
+
+## ⬜ 待办 — 2026-12-19 全仓架构审阅（文件夹协作专项）
+
+> 本轮为只读审阅，重点是 `76e0bab` / `59671e8` 两个提交加入的 [src/main/win-share/](../src/main/win-share/) 与渲染层的共享代码。2026-12-19 已实施 5 条（P3-20）并从本节移走；下面每条**尚未实施**，做完一项按本篇惯例压成 1–2 行 ✅ 并从本节移走；已经定下的行为与取舍仍以 [docs/22 §9](./22-win-share.md) 与 [docs/09 §36](./09-known-issues.md) 为准，这里不重复。
+>
+> **复核状态**：除标注〔待复核〕的一条外，全部由主控逐行读源码确认；子智能体给出的两条证据经核对**不成立**，已剔除并记在文末，勿重复排查。
+
+### 文件夹共享 — 安全与正确性
+
+### 文件夹共享 — 结构与可维护性
+
+- ✅ **2026-12-19 第二批（架构审阅同日实施）**：① 不提权的三段脚本（`STATUS_SCRIPT` / `LIST_SHARES_SCRIPT` / `CONNECT_SCRIPT`）改走常驻 PowerShell 会话（[run.ts](../src/main/win-share/run.ts) `SESSION_HOST_SCRIPT`：逐行读脚本路径用 `&` 运行，`Add-Type` 类型留在进程里且带 `-as [type]` 守卫，空闲 2 分钟自退、超时换进程、退出时 `stopPowerShellSession()`；[run.test.ts](../src/main/win-share/run.test.ts) 用真实 PowerShell 盖住），非提权脚本每次约 40–110 ms（首个约 600 ms 含启动与编译）；② 同一时刻同一提问共用一次状态读取（[share.ts](../src/main/win-share/share.ts) `runStatusScript`）；③ 写探测记忆改按路径键的 `Map`、上限 16 条（[board.ts](../src/main/win-share/board.ts) `rememberedWritable`）；④ `force` 断开改由主进程 `dialog.showMessageBox` 确认后再执行，拒绝返回 `{ ok: false, code: 1219, cancelled: true }`（[ipc/win-share.ts](../src/main/ipc/win-share.ts) `confirmForceConnect`，与 [permanent-delete.ts](../src/main/permanent-delete.ts) 同一口径）。细节见 [docs/22 §3.1 / §3.5 / §3.6](./22-win-share.md)。
+- ✅ **「位置 → 归属共享」收敛成一处（2026-12-19 第三批）**：[board.ts](../src/main/win-share/board.ts) 新增 `shareRoleOf(locationPath, config)`——读文件夹自己的说明再交给 `classifyShareLocation`（admin 优先于 member）；`share:describeLocation`（[share.ts](../src/main/win-share/share.ts) `describeShareLocation`）、`share:getBoard`（`getShareBoard`）与留言通道（[messages.ts](../src/main/win-share/messages.ts) `locate`）都经它判定，`classifyShareLocation` 在 src/ 里不再有绕过它的调用方；`getShareBoard` 的 `admin.shares` 仍由同一个 `relatedShares` 构造，`role.folderPath` 就是它的第一项（`board.test.ts`「shareRoleOf」用真说明文件盖住 admin / member 两边）。参与者名单读失败**有意不加** Retry：[useShareParticipants.ts](../src/renderer/hooks/useShareParticipants.ts) 只在 IPC 被 reject 时整行不出现，而离线的共享位置走的是 `describeShareLocation → null` 的空视图路径、并不是 reject；[docs/22 §8](./22-win-share.md) 已写明。
+- 已接受的取舍（见文末表）：网络发现不可取消；主进程不按节拍轮询并推送共享状态（用户在 Windows 里手动改共享，仍要到下一次 Apply 或重新进入时才被发现）。
+
+### 全仓
+
+- ✅ **`folderMeta.perspective` 对未知值的处理**〔2026-12-19 复核，干净〕：读取端 [whale-meta.ts](../src/shared/whale-meta.ts) `migrateViewMode` 把 `mindmap` / `kanban` / `matrix` 迁到新名，联合之外的值一律回 `undefined`（回落全局默认视图），[DirectoryContentContextProvider.tsx](../src/renderer/hooks/DirectoryContentContextProvider.tsx) 只经它取值，`FileList` 在位置不再共享时把 `workbench` 复位成 `list`；写入端 [folder-meta.ts](../src/main/folder-meta.ts) `writeFolderMeta` 不按键校验（只认对象形状），但没有任何读者信任原值，旧版读到 `'workbench'` 也只是回落默认视图。不改。
+
+### 本轮核查过、结论为干净的方向（勿重复排查）
+
+`parseApplyRequest` 与渲染层共用 `win-share-rules.ts`，不是第三份实现；`admin.shares` 与 `role.folderPath` 同出 `relatedShares(locationPath, config)`；`FOLDER_SHARE_FILE` 已登记在 [sidecar.ts](../src/main/sidecar.ts) `:71` 的 `RESERVED_META_FILES`，且有间接回归测试（[board.test.ts](../src/main/win-share/board.test.ts) `:116-138` 断言旧版迁移不会把 `wss` 并进 `wsd.json`）；[config.ts](../src/main/win-share/config.ts) 只读一次配置（`:149-170`，损坏 / 非 JSON 对象时 `console.warn` 后用默认值）；`probeFolderWritable` 不会把不存在的位置建出来（[board.ts](../src/main/win-share/board.ts) `:121`）；[run.ts](../src/main/win-share/run.ts) 的 `removePrivateFolder` 失败返回 `false` 不记日志（`:142-144`）是**有意为之**——`input.json` 已先覆写成 `{}`、留下的是空临时目录、下一次运行再清（`:93-95`），评估后不改；`share-network.ts` 无 IO；密码链路不落盘（`input.json` `finally` 删除、删不掉先覆写）；[dnd-testing.ts](../src/renderer/services/dnd-testing.ts) 只被 4 个测试文件引用，`TagDragItem.mention`（[dnd.ts](../src/renderer/services/dnd.ts) `:14-16`）是共享用户芯片复用标签拖放通道的正当字段，不是测试后门。
+
+子智能体给出、经核对**不成立**的两条：①「`src/main/win-share/types.ts` re-export 渲染层 `share-network`」——文件不存在，`src/main` 下没有任何 `renderer/` import；②「看板的 `admin.shares[0]` 与 `role.folderPath` 在嵌套共享下可能不一致」——两者同源（见上）。
+
+### 本轮未覆盖
+
+`.erb/configs` 与 `package.json` 的 mobile 残留、CI 工作流、各 `*.test.tsx` 的内部、主进程 `folderMeta` 写入端（上面〔待复核〕那条）。
 
 ---
 
@@ -156,3 +187,5 @@
 | drawio 的厂商 stencils、侧栏图与模板全量随包（压缩后约 12 MB） | 2026-11-25 第 45 轮评估（P3-12）；所有者决定全部保留 | 删掉就少掉对应的图形库 / 模板（AWS、Cisco、网络设备等），离线场景没有别的来源；保留哪些是产品决定（`math/` 与核心 js 必须保留，`App.main()` 启动即依赖） |
 | `ffmpeg-static` 整包 77.4 MB（压缩后约 19 MB）只用于视频缩略图抽帧 | 2026-11-25 第 45 轮评估（P3-12）；所有者决定保留 | 换成渲染层 `<video>` 抓帧要改缩略图架构；没有明显更小的现成分发 |
 | 仓库根目录没有 LICENSE 文件（README 声明 MIT，仓库内只有 `LICENSES/ffmpeg.md` 与两个扩展的 NOTICE） | 2026-11-24 第 44 轮评估 | 许可证文本应由所有者确认后添加 |
+| 网络发现（`share:discoverHosts`）没有取消通道，对话框关掉后扫描照常跑完 | 2026-12-19 架构审阅（docs/22 §9） | 一次发现是有界的：TCP 扫描 450 ms 一轮、128 并发（/22 最多 1024 个地址，最多 8 轮），名称解析 16 个一批、每个最多 1.5 s，几十台主机的网段总在十秒内返回，结果不留状态；为它加一条可撤销的请求 id 要改 IPC 契约与渲染层两处，收益只是省下这几秒的一次后台扫描 |
+| 共享状态没有主进程侧的轮询 / 推送，只在挂载与 `SHARE_CHANGED_EVENT` 时重问 | 2026-12-19 架构审阅（docs/22 §9） | 有了常省会话，一次状态读取约 100 ms，且同一提问共用一次；主进程定时轮询会让一个空闲的应用每几秒起一次 PowerShell 读 SMB，换来的是「用户在 Windows 里手动改了共享」这一罕见情形更快被发现，不值 |

@@ -235,6 +235,9 @@ export default function AddNetworkLocationDialog({
         onAdd(name.trim() || share, shareAddressText(host, share));
         return;
       }
+      // The user declined the native prompt for closing the other
+      // connections: the conflict stays on screen, nothing was changed.
+      if (result.cancelled) return;
       setError({
         message: problemText(t, result.code),
         conflict: classifyConnectCode(result.code) === 'SessionConflict',

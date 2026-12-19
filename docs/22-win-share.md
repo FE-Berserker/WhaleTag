@@ -24,10 +24,10 @@
 | [src/shared/win-share-types.ts](../src/shared/win-share-types.ts) | 契约:`WinShareConfig`(意图态:共享用户名单 `users` + 共享文件夹列表 `shares`,每个共享带自己的访问表)、`WinShareApplyRequest`(三种请求,§3.2)/ `WinShareApplyResult`、`WinShareStatus` 快照、`ShareBoard` |
 | [src/shared/win-share-rules.ts](../src/shared/win-share-rules.ts) | 纯校验(§4):共享名 / 账户名的合法字符与长度、保留名、`suggestShareName(folderPath)`;渲染层即时提示与主进程权威校验**共用同一份函数** |
 | [src/main/win-share/config.ts](../src/main/win-share/config.ts) | 意图态 `<userData>/win-share.json`(原子 tmp+rename,`0600`);只存用户名、共享文件夹、共享名与每个共享的访问表(用户名 + 权限),**不存密码**;读入时规范化,并把旧版的单共享布局迁移成新布局(§4) |
-| [src/main/win-share/scripts.ts](../src/main/win-share/scripts.ts) | 五段 Windows PowerShell 5.1 脚本源码(`String.raw`,只含 ASCII):`STATUS_SCRIPT` 只读、`APPLY_SCRIPT` 提权执行、`ELEVATE_SCRIPT` UAC 启动器、`LIST_SHARES_SCRIPT` 列出别的计算机的共享、`CONNECT_SCRIPT` 用账号密码连接共享(§5) |
-| [src/main/win-share/run.ts](../src/main/win-share/run.ts) | 在私有临时目录里落 `input.json` + 脚本,启动 `powershell.exe`,读回 `result.json`,`finally` 里整目录删除(输入里有密码,不能留;§3.2) |
-| [src/main/win-share/share.ts](../src/main/win-share/share.ts) | `parseApplyRequest`(不可信载荷的校验矩阵)、`getWinShareStatus`、`applyWinShare`(三种请求,含同步 `.whale/wss.json` 与不可共享目录的判定 `systemRootAtOrBelow`)、`describeShareLocation` / `getShareBoard`(看板数据),以及留言通道共用的位置定位 `assertLocationPath` / `reachableLocationPath` |
-| [src/main/win-share/board.ts](../src/main/win-share/board.ts) | 共享说明文件 `<文件夹>/.whale/wss.json` 的读 / 写 / 删,`classifyShareLocation`(位置与共享的关系)、`relatedShares`(与一个位置相关的共享,看板按它出卡片),`probeFolderWritable`(只读共享的判定,结果经 `rememberedWritable` 复用一分钟) |
+| [src/main/win-share/scripts.ts](../src/main/win-share/scripts.ts) | Windows PowerShell 5.1 脚本源码(`String.raw`,只含 ASCII):`STATUS_SCRIPT` 只读、`APPLY_SCRIPT` 提权执行、`ELEVATE_SCRIPT` UAC 启动器、`LIST_SHARES_SCRIPT` 列出别的计算机的共享、`CONNECT_SCRIPT` 用账号密码连接共享(§5),以及拼进 `APPLY_SCRIPT` 的 `NAME_RULES_SCRIPT`(§4 名称规则的 PowerShell 一份) |
+| [src/main/win-share/run.ts](../src/main/win-share/run.ts) | 在私有临时目录里落 `input.json` + 脚本,启动 `powershell.exe`,读回 `result.json`,`finally` 里整目录删除(输入里有密码,不能留;§3.2);以及不提权脚本共用的常驻 PowerShell 会话(§3.6:`SESSION_HOST_SCRIPT` 逐行读脚本路径并用 `&` 运行,空闲 2 分钟自己结束) |
+| [src/main/win-share/share.ts](../src/main/win-share/share.ts) | `parseApplyRequest`(不可信载荷的校验矩阵)、`getWinShareStatus`、`applyWinShare`(三种请求,`withLock` 串行,含同步 `.whale/wss.json`;不可共享目录的判定问 [allowed-roots.ts](../src/main/allowed-roots.ts) 的 `isProtectedDir` / `containsProtectedDir` / `systemRootAtOrBelow`)、`describeShareLocation` / `getShareBoard`(看板数据),以及留言通道共用的位置定位 `assertLocationPath` / `reachableLocationPath`(配置过位置的词法闸) |
+| [src/main/win-share/board.ts](../src/main/win-share/board.ts) | 共享说明文件 `<文件夹>/.whale/wss.json` 的读 / 写 / 删,`classifyShareLocation`(位置与共享的关系:本机共享优先于文件夹自带的说明)、`shareRoleOf`(读说明 + 判定,`share:describeLocation` / `share:getBoard` / 留言通道共用的唯一入口)、`relatedShares`(与一个位置相关的共享,看板按它出卡片),`probeFolderWritable`(只读共享的判定,结果经 `rememberedWritable` 复用一分钟) |
 | [src/main/win-share/network.ts](../src/main/win-share/network.ts) | 局域网里开着 SMB 端口的计算机的发现(纯 TCP 探测 445 端口 + 反向解析名字)、`listRemoteShares`、`connectShare` |
 | [src/main/ipc/win-share.ts](../src/main/ipc/win-share.ts) | `share:*` 的 12 个 handler:`share:getStatus` / `share:apply` / `share:describeLocation` / `share:getBoard` / `share:discoverHosts` / `share:listRemoteShares` / `share:connectShare`,以及留言的 `share:getMessages` / `share:postMessage` / `share:readMessages` / `share:deleteMessage` / `share:setMessageIdentity`(§8) |
 | [src/renderer/components/WinShareSection.tsx](../src/renderer/components/WinShareSection.tsx) | 设置 › 文件夹共享面板:共享文件夹与共享用户两块,草稿编辑 + Apply |
@@ -54,6 +54,7 @@ IPC 契约在 [ipc-types.ts](../src/shared/ipc-types.ts) 的 `IpcChannels` / `Wh
 - 只读、不提权。非 Windows,或共享文件夹与共享用户都为空时**不启动 PowerShell**,直接返回默认意图态。
 - 否则以普通用户运行 `STATUS_SCRIPT`:对每个共享名 `Get-SmbShare -Name` + `Get-SmbShareAccess`,得到 `actual`(与 `config.shares` 同序;Windows 里已经没有这个共享则是 `null`);对名单里每个用户 `Get-LocalUser`,得到 `accounts`(与 `config.users` 同序;`exists` / `enabled` / `managed`——`managed` 为 true 表示账户的 Description 带 marker,是 WhaleTag 自己建的)。
 - 查询失败不抛,放进 `status.error`,快照其余字段照常填——面板据此提示「无法读取状态」但仍能编辑。
+- 同一时刻问同一组共享名与账户名的调用共用一次 `STATUS_SCRIPT` 运行(`runStatusScript` 按提问内容记下在途的那一次,问题不同就另起一次),面板与看板同时刷新只付一次代价。
 
 ### 3.2 `share:apply` → `WinShareApplyResult`
 
@@ -65,7 +66,7 @@ IPC 契约在 [ipc-types.ts](../src/shared/ipc-types.ts) 的 `IpcChannels` / `Wh
 | `access` | 工作台里某张共享卡片的「应用」 | `folderPath`:一个共享文件夹;`users`:它的完整访问表(不带密码) | 只换这一个共享的访问表,共享列表与名单不动 |
 | `users` | 契约里有,现在的界面不用 | `users`:完整的名单 | 只改名单;被删掉的用户从所有共享的访问表里去掉 |
 
-步骤:
+步骤(`applyWinShare` 经 [dir-lock.ts](../src/main/dir-lock.ts) 的 `withLock` 串行化,同一时刻只跑一个:两块面板同时点「应用」时,后一个等前一个落盘后再读旧配置,访问表的继承基准不会算在过时的列表上):
 
 1. `parseApplyRequest` 拒绝一切畸形载荷(见 §4)。
 2. 主进程先算出这份请求之后的意图态(上表的继承规则),再问 Windows。
@@ -74,10 +75,10 @@ IPC 契约在 [ipc-types.ts](../src/shared/ipc-types.ts) 的 `IpcChannels` / `Wh
    - 是应用数据目录(`setProtectedDirs` 登记的 `userData`)、在它里面,或是包含它的上级目录(共享上级目录等于把 `userData` 也共享出去)→ `Refused: … is or contains the app's own data folder, which may not be shared`;
    - 是或包含 Windows 目录、`Program Files`、`Program Files (x86)` → `Refused: … is or contains …, which may not be shared`(`systemRootAtOrBelow`;这几个目录自己的子文件夹可以共享)。
 
-   共享名留空则 `suggestShareName` 补上。`access` 请求的 `folderPath` 必须是列表里已有的共享(按拼写路径与真实路径各比一次),否则 `This folder is not shared`。
+   共享名留空则 `suggestShareName` 补上。`access` 请求的 `folderPath` 必须是列表里已有的共享(按拼写路径与真实路径各比一次),否则 `This folder is not shared`;它同样经 `checkedShareFolder` 重新解析与拒绝(列表里存下的文件夹日后被换成链接或包住数据目录时,和 `shares` 请求一样在 UAC 之前抛)。
 4. 非提权预检:对**带密码**的用户跑一次 `STATUS_SCRIPT`,若 Windows 里已存在同名账户、且它的 Description 不带 marker(不是 WhaleTag 建的账户——只看 marker,不看它在不在已保存的名单里),拒绝——绝不改别人的密码,也不让用户为一个注定失败的请求去点 UAC。
 5. 没有任何事要问 Windows(共享列表还是空的,名单与访问表也没改)时**不弹 UAC**,直接保存并返回。
-6. 提权运行 `APPLY_SCRIPT`(`ELEVATE_SCRIPT` → `Start-Process -Verb RunAs`),一次 UAC 做完这次请求的全部改动。脚本中途失败时把这次运行改过的东西撤回(§5),错误信息末尾注明这次改动已撤销(`…the changes this attempt had made were undone again`),或列出撤不回的步骤。用户在 UAC 上点「否」→ `result.cancelled = true`,返回 `{ cancelled: true, status, warning: null }`,**不算错误、不落盘**;两处面板都保留草稿,再点一次「应用」即可。
+6. 提权运行 `APPLY_SCRIPT`(`ELEVATE_SCRIPT` → `Start-Process -Verb RunAs`),一次 UAC 做完这次请求的全部改动。脚本在动任何东西之前先按 §4 再校验一遍名称,并从每个要共享的文件夹向上查链接(§5 第 1 步):UAC 提示框期间被换成 junction / symlink / 挂载点的文件夹让整次运行 `ok: false`、什么都不改。脚本中途失败时把这次运行改过的东西撤回(§5),错误信息末尾注明这次改动已撤销(`…the changes this attempt had made were undone again`),或列出撤不回的步骤。用户在 UAC 上点「否」→ `result.cancelled = true`,返回 `{ cancelled: true, status, warning: null }`,**不算错误、不落盘**;两处面板都保留草稿,再点一次「应用」即可。
 7. 脚本 `ok` 为 true 后才 `saveWinShareConfig`(不含密码),让写探测的缓存失效,重新取快照,再把每个共享文件夹的 `.whale/wss.json` 同步成新配置(§3.3);同步失败的错误作为 `warning` 返回,不影响共享本身。
 
 超时:普通运行 30 s;提权运行 5 分钟(UAC 自己约 2 分钟后放弃)。
@@ -88,9 +89,9 @@ IPC 契约在 [ipc-types.ts](../src/shared/ipc-types.ts) 的 `IpcChannels` / `Wh
 
 - Apply 成功后,`syncShareDescriptors` 在**每个共享的文件夹**里写 `.whale/wss.json`(`WinShareDescriptor`:schema `whaletag-share/1`、共享名、计算机名、地址 `\\计算机名\共享名`、共享者 `os.userInfo().username`、这个共享的访问用户名单、创建 / 更新时间);不再共享的文件夹里、由本机写的那份随之删掉。写失败不影响共享本身,错误作为 `WinShareApplyResult.warning` 返回,面板显示为警告。文件里没有任何密码。
 - `describeShareLocation(path)`:
-  - 位置路径必须是绝对路径且不含 `.whale` 段;
+  - 位置路径必须是绝对路径、不含 `.whale` 段、不是设备命名空间(`\\?\` / `\\.\`),且落在某个配置过的位置里——`assertLexicallyWithinAllowedRoot` 只比字符串、不触盘(§7「不信任渲染层」);经「添加网络位置」打开的 UNC 位置是配置过的位置,照常可用;
   - `\\计算机\…` 先用 `isSmbReachable`(TCP 445,2 s)判断对方在不在线,离线直接返回 null,**不碰 `fs`**(否则会卡在 SMB 超时上);
-  - 再经 `fs.realpath.native`(异步,不占主线程)解析后交给 `classifyShareLocation`:
+  - 再经 `fs.realpath.native`(异步,不占主线程)解析后交给 `board.ts` 的 `shareRoleOf`(读位置自己的说明,再 `classifyShareLocation`;`getShareBoard` 与留言通道的 `locate` 走同一个函数,三处判定不会分叉):
     - 本机有共享,且位置与其中某个共享文件夹相关——位置就是它、包含它或在它里面 → `{ kind: 'admin', folderPath }`(两边都符合时以本机共享为准)。`folderPath` 是留言归属的那一个共享文件夹:包着位置的里面最靠里的一个;位置比它们都大(共享文件夹在位置里面)时取位置里最上面的一个;
     - 位置自己的 `.whale/wss.json` 能读出合法说明 → `{ kind: 'member', descriptor }`;
     - 其余 → null。
@@ -106,13 +107,20 @@ IPC 契约在 [ipc-types.ts](../src/shared/ipc-types.ts) 的 `IpcChannels` / `Wh
 ### 3.5 `share:connectShare` → `ShareConnectResult`
 
 - `CONNECT_SCRIPT` 以普通用户运行(超时 45 s):`WNetAddConnection2W`(临时、不分配盘符)用给定账号密码打开 `\\host\share` 的会话;Windows 回 1219(这台计算机已经用别的身份连着对方)时,断开到该共享与 `IPC$` 的会话再连一次,`force` 为 true 时即使上面有文件打开也断。
+- `force` 不只凭渲染层的入参:主进程先用 `dialog.showMessageBox` 问一次(「关闭它们并连接」/「取消」,默认与 Esc 都是取消;`ipc/win-share.ts` 的 `confirmForceConnect`),用户不确认就不跑脚本,返回 `{ ok: false, code: 1219, cancelled: true }`,对话框照旧留着 1219 的提示与那个按钮。
 - `remember` 为 true 且密码非空时,先用 `CredReadW` 看 **Windows 凭据管理器**是否已经为这台计算机存着凭据:
   - 存的是**别的**账户 → 不覆盖,返回 `credentialConflict`(已存的账户)与一句 `message`;
   - 否则经 `CredWriteW` 存进去(目标为主机名,账户写成 `主机\用户`,除非用户名里已带 `\` 或 `@`),返回 `remembered: true`。
 - 没给账户名时连接用的是当前登录身份,没有新凭据可存,`remembered` 为 false 并带一句 `message`。密码不进 WhaleTag 的任何文件。
 - 请求先过 `parseConnectRequest`(规则见 §7)。
 
-## 4. 校验规则(渲染层与主进程同一份)
+### 3.6 PowerShell 会话
+
+- `run.ts` 维持一个常驻的 `powershell.exe`(普通用户,不提权;`-NoProfile -NonInteractive -ExecutionPolicy Bypass -File <host>`):`STATUS_SCRIPT` / `LIST_SHARES_SCRIPT` / `CONNECT_SCRIPT` 都交给它跑——主进程每行写一个脚本路径,`SESSION_HOST_SCRIPT` 用 `&` 运行那个文件(`$PSScriptRoot` 仍是脚本自己的目录,脚本不必知道自己不是独占进程),无论脚本怎样结束都回一行 done 标记;脚本加载过的东西留在进程里(SmbShare 模块、`Add-Type` 编译出来的 `WhaleShareEnum` / `WhaleShareConnect`,`scripts.ts` 里两处 `Add-Type` 都先 `if (-not ('…' -as [type]))`),所以首个请求付一次启动与编译(约 600 ms),之后每次状态读取约 100 ms。
+- 空闲 2 分钟自己结束(`SESSION_IDLE_MS`),到期定时器与子进程句柄都 `unref`,不拖住主进程的事件循环;一条命令超时就结束整个会话(挂住的进程不再复用),下一条命令起新的;会话起不来(`SESSION_START_TIMEOUT_MS` 内没有 READY)则 10 分钟内退回每次新起进程。`APPLY_SCRIPT` / `ELEVATE_SCRIPT` 要提权,仍每次各起一个进程。
+- 退出时 `main.ts` 的 `before-quit` 调 `stopPowerShellSession()`。[run.test.ts](../src/main/win-share/run.test.ts) 用真实 PowerShell 盖住:类型留在进程里、抛错不换进程、超时换进程、停会话后换进程。
+
+## 4. 校验规则(渲染层、主进程与提权脚本同一套)
 
 - **共享名**:1–80 字符,不含 `` \ / ] [ : | < > + = ; , * ? " `` 与控制字符(C0 / DEL / C1),不以 `$` 结尾(`$` 结尾是隐藏共享),不得是 `admin$` / `c$` / `ipc$` / `print$`。
 - **账户名**:1–20 字符,不含 `"/\[]:;|=,+*?<>`,也不含空白、`@` 与控制字符(用户以 `@名字` 被点名,带空格的名字永远点不到;控制字符是表单能输入、PowerShell 却会出错的东西),不以 `.` 结尾,不得是 `con` / `prn` / `aux` / `nul` / `com1–9` / `lpt1–9`;同一份名单里不区分大小写唯一。
@@ -122,6 +130,7 @@ IPC 契约在 [ipc-types.ts](../src/shared/ipc-types.ts) 的 `IpcChannels` / `Wh
 - **访问表**(`access` 请求):`folderPath` 必须是已共享的文件夹;表里每项的用户名合法、权限合法、不重复。表可以是空的——一个共享可以暂时没有人能打开。
 - **读回配置时的规范化**(`normalizeWinShareConfig`):用户名去重,共享按文件夹与共享名各去重一次,访问表里不在名单中的人被丢掉。文件里有 `shares` 数组(或有 `users` 数组而没有旧字段)按新布局读;否则按**旧版的单共享布局**迁移:`enabled` 为 true 的那一条变成列表里的第一个共享,原来的访问用户变成名单,权限不变;没启用的变成空配置。读不出或不是 JSON 对象时按空配置处理并打一条 `console.warn`,不覆盖文件。
 - `suggestShareName`:取路径最后一段,非法字符换 `_`,截到 80,去掉结尾的 `$` / 空格 / `.`,空则 `Share`。
+- **提权脚本里的第三份**:`APPLY_SCRIPT` 不信任交给它的名字,把上面两条规则用 PowerShell 正则再写一遍(`NAME_RULES_SCRIPT` 的 `Test-ShareName` / `Test-AccountName`:同一字符集、同一批保留名、尾 `$` / 尾点、全空白)。.NET 与 JS 的 `\s` 不是同一个集合(`\uFEFF` 只有 JS 当空白),所以差异处显式写进字符集;[scripts.test.ts](../src/main/win-share/scripts.test.ts) 把全部可打印 ASCII 单字与夹在字母间的写法、长度边界、保留名的大小写变体、以及 `\uFEFF` / `\u0085` / `\u200b` 这类两边分类不同的字符同时喂给两份实现,结论必须逐一一致——两份实现不能悄悄漂开。
 
 ## 5. PowerShell 脚本做什么
 
@@ -129,7 +138,7 @@ IPC 契约在 [ipc-types.ts](../src/shared/ipc-types.ts) 的 `IpcChannels` / `Wh
 
 - **`STATUS_SCRIPT`**:见 §3.1。
 - **`APPLY_SCRIPT`**(提权),按请求给的 `shares` / `removeShares` / `users` / `removeUsers` / `share` 分四步,哪一步没有事做就跳过:
-  1. **先全部校验**(这段脚本以管理员运行,不信任交给它的东西):按 §4 的同一份字符集再校验一次账户名与共享名;带密码的用户若已存在且不是 WhaleTag 建的 → 记错(密码不动);不带密码的用户必须已存在;列表里每个共享的文件夹必须存在;访问表里的账户若不是这次新建的,必须已存在(否则 `Account … does not exist; add it under share users first`)。
+  1. **先全部校验**(这段脚本以管理员运行,不信任交给它的东西):按 §4 的同一套规则再校验一次账户名与共享名;带密码的用户若已存在且不是 WhaleTag 建的 → 记错(密码不动);不带密码的用户必须已存在;列表里每个共享的文件夹必须存在,**且从它向上到盘符根都不经过重解析点**(`Get-LinkAbove`:junction / symlink / 挂载点都算)——主进程交进来的是 native realpath,脚本运行时链上出现链接只可能是 UAC 提示框期间被调包,记错 `Folder changed since it was checked: … is reached through a link now (…)`,整次运行不落任何改动;访问表里的账户若不是这次新建的,必须已存在(否则 `Account … does not exist; add it under share users first`)。只做移除的方向(`removeShares` 的旧文件夹、`keptShares[].path` 的授权回收、`$leaving` 清理)不查链接:最坏是替受管账户在别处撤权,见 §9。
   2. **账户**:带密码的用户——账户不存在 → `New-LocalUser`(`-PasswordNeverExpires -AccountNeverExpires -UserMayNotChangePassword -Description <marker>`,并在 `HKLM\…\Winlogon\SpecialAccounts\UserList` 下写 `DWORD 0` 让它不出现在登录界面);账户存在且 Description 以 marker 开头 → `Set-LocalUser` 改密码。`removeUsers`:先在留下来的每个共享上 `Revoke-SmbShareAccess` 并收回其文件夹上的 NTFS 授权,再**仅当** Description 以 marker 开头才 `Remove-LocalUser`(连同登录界面隐藏项);不是 WhaleTag 建的账户只收权不删。
   3. **共享**(仅当 `shares` 或 `removeShares` 非空):`removeShares` 里的共享存在才 `Remove-SmbShare -Force`;「不再共享的文件夹」= 被移除共享的文件夹 + 被改指向的旧文件夹(仍是留下来的共享的文件夹除外),对它们收回**整个名单**的 NTFS 授权——移出列表之前,名单里可能有人在其上留着授权;然后列表里每个共享:不存在 → `New-SmbShare -Description <marker>`,路径不同 → `Set-SmbShare`,再跑一遍 `Sync-ShareAccess`(下文)。
   4. **访问表**(仅当 `share` 非空,工作台的请求):对这一个共享跑 `Sync-ShareAccess`。
@@ -198,23 +207,23 @@ IPC 契约在 [ipc-types.ts](../src/shared/ipc-types.ts) 的 `IpcChannels` / `Wh
 - **列出共享**:选中一台计算机即调 `listRemoteShares(host)` 列出它的磁盘共享(名称 + 备注);对方先要账号(`needsCredentials`)时显示提示,填好账号密码后点「列出共享」会先用这组账号登录它的 `IPC$` 再列一次。
 - **地址**:也可以直接在地址框里输入 `\\计算机\共享`(或点列表里的共享带出来);名称默认取共享名,可改。地址解析、主机名与共享名的合法性由渲染层 `connectRequestFor` 先判一遍,主进程再判一遍。
 - **连接**:账号、密码(可显示 / 隐藏)、「记住账户」(默认勾选,存进 **Windows 凭据管理器**,WhaleTag 不存);点「添加」调 `connectShare`,成功即 `addLocation(名称, \\计算机\共享, false)` 并关闭对话框,位置与本地位置一样使用。勾了「记住账户」而 Windows 凭据管理器里已经为这台计算机存着**别的**账户时,WhaleTag 不覆盖它、也不另存(§3.5):共享照样连上并加为位置,对话框随之关闭,所以这件事用一条应用通知说明——留的是哪个账户的凭据、没有记住任何新内容。
-- **失败按 Windows 错误码提示**(`classifyConnectCode`):账号或密码错误 / 这台计算机已用别的身份连着对方(1219,此时额外给一个「断开旧会话并重试」按钮,以 `force` 再连)/ 无权访问 / 找不到共享或计算机 / 对方不可达 / 账户被禁用、过期或须改密 / 其他错误码。
+- **失败按 Windows 错误码提示**(`classifyConnectCode`):账号或密码错误 / 这台计算机已用别的身份连着对方(1219,此时额外给一个「断开旧会话并重试」按钮,以 `force` 再连——主进程会先弹系统对话框说明「其他程序里正开着的该计算机上的文件连接会中断」,确认才连,见 §3.5)/ 无权访问 / 找不到共享或计算机 / 对方不可达 / 账户被禁用、过期或须改密 / 其他错误码。
 - 对方的 WhaleTag 写过 `.whale/wss.json` 时,加进来的位置立刻有使用者看板(主区域视图切换器里多出「工作台」视图,§6.2)。
 
 ## 7. 安全边界
 
 - 没有应用自带的 HTTP / 端口 / token:共享由 Windows 的 SMB 服务提供,传输与认证全部交给系统。
-- 渲染层只经 preload 的 `window.whale` 桥调用 §3 与 §8 列出的通道;所有写操作在主进程各自过一遍校验(`parseApplyRequest` / `parseConnectRequest` / 留言请求的整体校验),再到提权脚本里按同样的字符集校验一次。
+- 渲染层只经 preload 的 `window.whale` 桥调用 §3 与 §8 列出的通道;所有写操作在主进程各自过一遍校验(`parseApplyRequest` / `parseConnectRequest` / 留言请求的整体校验),再到提权脚本里按 §4 的同一套规则(字符集、保留名、尾 `$` / 尾点)校验一次——两份实现由同一组测试向量锁定。
 - 密码经 IPC 到主进程内存 → 临时目录 `input.json` → 提权进程读取 → `finally` 删除(删不掉就先把内容覆写成 `{}`,§3.2);不进 redux-persist、不进 `win-share.json`、不进日志。渲染层为「一键复制」保留的密码只在内存里,应用退出即消失。
 - 只接管 Description 带 marker 的账户与共享;Windows 里已有的同名账户(如用户自己的登录账户)可以**被授权**访问共享(名单里不带密码的项;设置界面加用户时总要求密码,所以这只可能来自直接调用 IPC),但密码永不由 WhaleTag 改写,也永不被删除——带密码的项在弹 UAC 之前就被拒(§3.2 第 4 步)。
 - 应用自己的数据目录(`%APPDATA%\WhaleTag`)不可共享,包含它的上级目录、Windows 目录与 `Program Files` 也不可共享(§3.2 第 3 步):否则被注入的渲染层可以用自己起的密码把 persist 存储与配置暴露给局域网,绕过 [docs/13 §2](./13-security.md) 的保护。
 - **连接别人共享时输入的密码**只经 IPC → `CONNECT_SCRIPT` 的 `input.json`(临时目录,`finally` 整目录删除);勾选「记住账户」时由 Windows 凭据管理器保存(已有别的账户的凭据时不覆盖,见 §3.5),WhaleTag 的任何文件都不存。发现计算机只是 TCP 连接 445 端口,不发送任何凭据、不猜测密码,而且只对本机网段里的私网地址(RFC 1918)发起。
-- **提权脚本防调包**:`apply.ps1` 与 `input.json` 写进临时目录后立刻算 SHA-256,提权一侧核对一致才运行(§5 `ELEVATE_SCRIPT`);同一用户的另一个进程在 UAC 提示框期间换掉文件,结果是「什么都不做」。
+- **提权脚本防调包**:`apply.ps1` 与 `input.json` 写进临时目录后立刻算 SHA-256,提权一侧核对一致才运行(§5 `ELEVATE_SCRIPT`);同一用户的另一个进程在 UAC 提示框期间换掉文件,结果是「什么都不做」。这只绑定两个载荷文件——共享文件夹的路径本身没有被绑定,所以脚本在动任何东西之前从每个要共享的文件夹向上查一遍链接(§5 第 1 步):UAC 期间被换成链接的文件夹整次拒绝。`share:apply` 另经 `withLock` 串行化(§3.2),两次应用不会交错读写意图态。
 - **`.whale/wss.json`** 只有共享名、计算机名、地址、共享者、这个共享的访问用户名单与时间,没有密码:
   - 说明文件按元数据目录的规则校验(`assertRealMetaPath` / `metaPathIsReal`),经链接读到的不认;
   - 文件名登记在 [src/main/sidecar.ts](../src/main/sidecar.ts) 的 `RESERVED_META_FILES`(`FOLDER_SHARE_FILE`,[src/shared/whale-meta.ts](../src/shared/whale-meta.ts)),否则旧版逐文件 sidecar 的迁移会把它当成 `<name>.json` 并进 `wsd.json` 再删掉,使用者一打开这个文件夹看板就没了;
   - `probeFolderWritable` 只创建并立即删除一个空的临时文件,位置不存在时不会把它建出来。
-- **不信任渲染层**:`listRemoteShares` 与 `connectShare` 的入参在主进程再校验一遍(主机名 `isValidHostName`、共享名 `isValidRemoteShareName`、含 `IPC$`、用户名 ≤ 104 且不含控制字符、密码 ≤ 256),`describeShareLocation` / `getShareBoard` 的路径必须是绝对路径且不含 `.whale` 段。
+- **不信任渲染层**:`listRemoteShares` 与 `connectShare` 的入参在主进程再校验一遍(主机名 `isValidHostName`、共享名 `isValidRemoteShareName`、含 `IPC$`、用户名 ≤ 104 且不含控制字符、密码 ≤ 256);`describeShareLocation` / `getShareBoard` 与五个留言通道的位置路径必须是绝对路径、不含 `.whale` 段、不是设备命名空间,且落在某个配置过的位置里——[allowed-roots.ts](../src/main/allowed-roots.ts) 的 `assertLexicallyWithinAllowedRoot` 只比字符串,位置之外的路径(含没打开过的 UNC)在 `realpath` / SMB 之前就拒绝,校验不会先触发一次 SMB 会话(Windows 自动认证 = 凭据哈希外泄,与 [docs/02](./02-file-io.md) 的两阶段路径闸同一口径)。
 - **留言同样不信任渲染层**:
   - `share:getMessages` / `share:postMessage` / `share:readMessages` / `share:deleteMessage` / `share:setMessageIdentity` 在主进程重新定位位置(`reachableLocationPath`)并确认它参与共享;
   - 留言关于的文件必须在该位置内且不含 `.whale` 段;
@@ -288,3 +297,5 @@ IPC 契约在 [ipc-types.ts](../src/shared/ipc-types.ts) 的 `IpcChannels` / `Wh
 - 点名的边界是定死的:`@` 前面是字母、数字或另一个 `@` 时不算点名(邮箱与词中的 `@` 不会被人名顶替);名字到第一个宽标点为止,所以账户名里可以有 ASCII 的 `)` `.`,带全角 / 中文标点的名字却点不到。
 - 使用者一侧「这台电脑用哪个账号留言」是手选的:WhaleTag 不去问 Windows 当前连接用的是哪个账号(`Get-SmbConnection` 需要管理员权限);选错只影响自己发出去的留言署名。
 - 留言的作者一栏取自留言文件本身,没有签名校验:能写这个共享文件夹的人可以用任何署名留言。
+- 提权脚本里的链接检查只守「要共享的文件夹」这一个方向:UAC 期间被换成链接的文件夹整次拒绝(§5),但只做移除的方向(`removeShares` 的旧文件夹、`keptShares[].path` 的授权回收、`$leaving` 清理)不查链接——被调包时最坏是替一个受管账户在别处撤掉授权,不会多共享出任何东西;按 NTFS file-id 对账能连这一半也守住,但要 `fsutil` / `Add-Type`,没有做。
+- **2026-12-19 架构审阅登记的待修项**(逐条证据与建议见 [docs/19](./19-code-audit.md)「2026-12-19 全仓架构审阅」):已实施 11 项——`share:apply` 互斥与提权脚本里的链接复查、位置路径闸门、系统目录单一来源、名称规则的两份实现同一组向量、裸 `ipcMain.handle` 棘轮(见 [docs/19 P3-20](./19-code-audit.md)),以及常驻 PowerShell 会话(§3.6)、同一提问共用一次状态读取(§3.1)、`force` 断开先经系统对话框确认(§3.5)、只读探测记忆换成有上限的 Map(§3.3 的 `probeFolderWritable`,最多 16 条)、「位置 → 归属共享」收敛为 `board.ts` 的 `shareRoleOf`(§3 的 `describeShareLocation`,三处判定共用一个函数)。有意不做:网络发现的取消(一次发现是有界的——扫描 450 ms 一轮、128 并发,名称解析 16 个一批,几十台主机总在十秒内返回,为它加一条取消通道不值);主进程定时推送共享状态(有了会话,一次状态读取约 100 ms,共用一次已够);参与者名单读失败的 Retry(读失败只在 IPC 被 reject 时发生,离线位置走的是 `null` 的空视图路径,见 §8)。

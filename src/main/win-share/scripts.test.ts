@@ -6,11 +6,13 @@ import { after, before, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 
 import { runPowerShellScript, windowsPowerShellPath } from './run';
+import { isValidAccountName, isValidShareName } from '../../shared/win-share-rules';
 import {
   APPLY_SCRIPT,
   CONNECT_SCRIPT,
   ELEVATE_SCRIPT,
   LIST_SHARES_SCRIPT,
+  NAME_RULES_SCRIPT,
   STATUS_SCRIPT,
 } from './scripts';
 
@@ -136,6 +138,86 @@ describe('win-share PowerShell scripts', () => {
     assert.deepEqual(after.result?.accounts, [
       { name: account, exists: false, enabled: false, managed: false },
     ]);
+  });
+
+  it('APPLY_SCRIPT checks everything before anything: forbidden names, a folder reached through a link', skip, async () => {
+    // The main process already refused such a draft; the script is the last
+    // line and must not trust it. A junction stands in for "the folder was
+    // swapped for a link after the main process resolved it".
+    const target = fs.mkdtempSync(path.join(dir, 'target-'));
+    const link = path.join(dir, 'link');
+    fs.symlinkSync(target, link, 'junction');
+    const account = 'wt_check_user';
+    const run = await runPowerShellScript({
+      script: APPLY_SCRIPT,
+      input: {
+        dryRun: true,
+        accounts: [account],
+        shares: [
+          { name: 'Docs$', path: target, users: [{ name: account, permission: 'read' }] },
+          { name: 'Photos', path: link, users: [] },
+        ],
+        removeShares: [],
+        users: [{ name: account, password: 'S3cret-Do-Not-Persist' }],
+        removeUsers: ['bad.'],
+        keptShares: [],
+        share: null,
+      },
+    });
+    assert.ok(run.result, run.stderr || 'apply script wrote no result');
+    assert.equal(run.result.ok, false);
+    assert.deepEqual(run.result.errors, [
+      'Invalid account name: bad.',
+      'Invalid share name: Docs$',
+      `Folder changed since it was checked: ${link} is reached through a link now (${link})`,
+    ]);
+    assert.deepEqual(run.result.plan, [], 'nothing is planned or done for a refused draft');
+  });
+
+  it('NAME_RULES_SCRIPT judges names exactly as win-share-rules.ts does', skip, async () => {
+    // Every printable ASCII character on its own and between two letters,
+    // the length edges, the reserved names in both cases, and a few
+    // Unicode characters the two regex flavours classify differently.
+    const ascii = Array.from({ length: 0x7f - 0x20 }, (_, i) => String.fromCharCode(0x20 + i));
+    const odd = ['', ' ', '\u00a0', '\u3000', '\ufeff', '\u0085', '\u200b', 'ä', '文档', 'a\tb', 'a\nb', 'a\u007fb', 'a\u009fb', 'a\ufeffb'];
+    const shareNames = [
+      ...ascii,
+      ...ascii.map((c) => `a${c}b`),
+      ...odd,
+      'a', 'x'.repeat(80), 'x'.repeat(81),
+      'Docs', 'docs', 'Docs$', 'docs$', 'ADMIN$', 'C$', 'print$', 'ipc$', 'My Photos',
+    ];
+    const accountNames = [
+      ...ascii,
+      ...ascii.map((c) => `a${c}b`),
+      ...odd,
+      'a', 'x'.repeat(20), 'x'.repeat(21),
+      'reader', 'kim_dy', 'bad.', 'con', 'CON', 'Con', 'prn', 'aux', 'nul', 'com1', 'Com9', 'lpt9', 'lpt0', 'com0',
+    ];
+    const driver =
+      NAME_RULES_SCRIPT +
+      '\n' +
+      [
+        "$req = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'input.json') -Raw -Encoding UTF8 | ConvertFrom-Json",
+        '$out = [ordered]@{ share = @(); account = @() }',
+        'foreach ($n in @($req.shareNames)) { $out.share += [bool](Test-ShareName ([string]$n)) }',
+        'foreach ($n in @($req.accountNames)) { $out.account += [bool](Test-AccountName ([string]$n)) }',
+        "$out | ConvertTo-Json -Depth 3 | Set-Content -LiteralPath (Join-Path $PSScriptRoot 'result.json') -Encoding UTF8",
+      ].join('\n');
+    const run = await runPowerShellScript({ script: driver, input: { shareNames, accountNames } });
+    assert.ok(run.result, run.stderr || 'name rules script wrote no result');
+    const judgedDifferently = (names: string[], expected: boolean[], got: unknown) =>
+      names.filter((_, i) => expected[i] !== (got as boolean[])[i]).map((name) => JSON.stringify(name));
+    assert.deepEqual(
+      judgedDifferently(shareNames, shareNames.map(isValidShareName), run.result.share),
+      [],
+      'share names that PowerShell judges differently from win-share-rules.ts'
+    );
+    assert.deepEqual(
+      judgedDifferently(accountNames, accountNames.map(isValidAccountName), run.result.account),
+      [],
+      'account names that PowerShell judges differently from win-share-rules.ts'
+    );
   });
 
   /** A failure must come from Windows: a C# helper that failed to build reports code -1 with its text. */

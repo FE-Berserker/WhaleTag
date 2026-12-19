@@ -10,11 +10,15 @@ import { FOLDER_SHARE_FILE } from '../../shared/whale-meta';
 import { readSidecar } from '../sidecar';
 import {
   classifyShareLocation,
+  forgetWritableProbes,
+  rememberWritable,
   relatedShares,
   probeFolderWritable,
   readShareDescriptor,
+  rememberedWritable,
   removeShareDescriptor,
   shareDescriptorPath,
+  shareRoleOf,
   writeShareDescriptor,
 } from './board';
 
@@ -206,6 +210,20 @@ describe('classifyShareLocation', () => {
   });
 });
 
+describe('shareRoleOf', () => {
+  it('reads the description from the folder itself: a location is a member once it has one', async () => {
+    const none: WinShareConfig = { users: [], shares: [] };
+    assert.equal(await shareRoleOf(folder, none), null);
+    await writeShareDescriptor(folder, descriptor());
+    assert.deepEqual(await shareRoleOf(folder, none), { kind: 'member', descriptor: descriptor() });
+  });
+
+  it('lets the config win: a folder this computer shares is the admin side whatever it carries', async () => {
+    await writeShareDescriptor(folder, descriptor());
+    assert.deepEqual(await shareRoleOf(folder, config([folder, []])), { kind: 'admin', folderPath: folder });
+  });
+});
+
 describe('relatedShares', () => {
   // Resolved per test: `dir` only exists once the `before` hook has run.
   const docs = () => path.join(dir, 'shared', 'docs');
@@ -259,5 +277,24 @@ describe('probeFolderWritable', () => {
     const target = linkMetaDir();
     assert.equal(await probeFolderWritable(folder), false);
     assert.deepEqual(fs.readdirSync(target), []);
+  });
+});
+
+describe('rememberedWritable', () => {
+  it('keeps one answer per folder, at most a few, and forgets them all on request', () => {
+    forgetWritableProbes();
+    assert.equal(rememberedWritable('C:\\Docs'), null);
+    rememberWritable('C:\\Docs', false);
+    rememberWritable('C:\\Photos', true);
+    assert.equal(rememberedWritable('C:\\Docs'), false);
+    assert.equal(rememberedWritable('C:\\Photos'), true);
+    assert.equal(rememberedWritable('C:\\Music'), null);
+    // The oldest answer goes when the list is full; the recent ones stay.
+    for (let i = 0; i < 20; i += 1) rememberWritable(`C:\\Share${i}`, true);
+    assert.equal(rememberedWritable('C:\\Docs'), null);
+    assert.equal(rememberedWritable('C:\\Photos'), null);
+    assert.equal(rememberedWritable('C:\\Share19'), true);
+    forgetWritableProbes();
+    assert.equal(rememberedWritable('C:\\Share19'), null);
   });
 });

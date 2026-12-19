@@ -1,3 +1,4 @@
+import { BrowserWindow, dialog } from 'electron';
 import { typedHandle } from './typed';
 import {
   deleteShareMessage,
@@ -13,6 +14,37 @@ import {
   getShareBoard,
   getWinShareStatus,
 } from '../win-share/share';
+import type { ShareConnectRequest } from '../../shared/win-share-types';
+
+/**
+ * Native prompt before the connections this computer holds to `req.host` as
+ * another account are dropped (Windows error 1219, docs/22 §3.5). The
+ * renderer only asks for a forced connect; this side decides.
+ * Cancel/Escape → false.
+ */
+export async function confirmForceConnect(
+  req: ShareConnectRequest,
+  win: BrowserWindow | null
+): Promise<boolean> {
+  const options = {
+    type: 'warning' as const,
+    buttons: ['Close them and connect', 'Cancel'],
+    defaultId: 1,
+    cancelId: 1,
+    noLink: true,
+    title: 'Close the other connections?',
+    message: `This computer already connects to \\${req.host} as another account.`,
+    detail:
+      'Windows allows one account per computer, so those connections are ' +
+      'closed first — even where files from that computer are open — before ' +
+      `\\\\${req.host}\\${req.share} is opened. Save your work on files from ` +
+      'that computer first.',
+  };
+  const { response } = win
+    ? await dialog.showMessageBox(win, options)
+    : await dialog.showMessageBox(options);
+  return response === 0;
+}
 
 /**
  * `share:*` — Windows folder sharing (docs/22). Status is a read-only
@@ -31,7 +63,9 @@ export function registerWinShareHandlers(): void {
   typedHandle('share:getBoard', (_event, locationPath) => getShareBoard(locationPath));
   typedHandle('share:discoverHosts', () => discoverSmbHosts());
   typedHandle('share:listRemoteShares', (_event, host) => listRemoteShares(host));
-  typedHandle('share:connectShare', (_event, req) => connectShare(req));
+  typedHandle('share:connectShare', (event, req) =>
+    connectShare(req, (r) => confirmForceConnect(r, BrowserWindow.fromWebContents(event.sender)))
+  );
   typedHandle('share:getMessages', (_event, req) => getShareMessages(req));
   typedHandle('share:postMessage', (_event, req) => postShareMessage(req));
   typedHandle('share:readMessages', (_event, req) => readShareMessages(req));

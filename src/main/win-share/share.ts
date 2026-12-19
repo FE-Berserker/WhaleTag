@@ -1,15 +1,22 @@
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
-import { containsProtectedDir, isProtectedDir } from '../allowed-roots';
+import {
+  assertLexicallyWithinAllowedRoot,
+  containsProtectedDir,
+  isDeviceNamespacePath,
+  isProtectedDir,
+  systemRootAtOrBelow,
+} from '../allowed-roots';
+import { withLock } from '../dir-lock';
 import { hasMetaDirSegment } from '../meta-dir';
 import {
-  classifyShareLocation,
   forgetWritableProbes,
   probeFolderWritable,
   readShareDescriptor,
   relatedShares,
   removeShareDescriptor,
+  shareRoleOf,
   writeShareDescriptor,
 } from './board';
 import { getWinShareConfig, saveWinShareConfig } from './config';
@@ -292,13 +299,7 @@ export async function getWinShareStatus(): Promise<WinShareStatus> {
     return status;
   }
   try {
-    const run = await runPowerShellScript({
-      script: STATUS_SCRIPT,
-      input: {
-        shares: config.shares.map((s) => s.shareName),
-        accounts: config.users.map((u) => u.name),
-      },
-    });
+    const run = await runStatusScript(config);
     status.computerName = computerNameOf(run, status.computerName ?? '');
     if (!run.result || run.result.ok !== true) throw new Error(describeFailure(run));
     // One entry per configured share, in the order sent; null when Windows has no such share.
@@ -312,6 +313,35 @@ export async function getWinShareStatus(): Promise<WinShareStatus> {
     status.error = messageOf(e);
   }
   return status;
+}
+
+/** The status script run in flight and the question it asks; callers with the same question share it. */
+let statusRun: { question: string; run: Promise<PowerShellRunResult> } | null = null;
+
+/**
+ * Runs the status script once for all callers of the moment: the settings
+ * page and every open share board ask on the same events, and one answer
+ * serves them all. The result is not kept — the next caller after it
+ * settles asks Windows afresh.
+ */
+function runStatusScript(config: WinShareConfig): Promise<PowerShellRunResult> {
+  const input = {
+    shares: config.shares.map((s) => s.shareName),
+    accounts: config.users.map((u) => u.name),
+  };
+  // Sharing may have been applied since the run began: an answer to a
+  // different question (other shares, other order) must not be passed on.
+  const question = JSON.stringify(input);
+  if (!statusRun || statusRun.question !== question) {
+    const run = runPowerShellScript({
+      script: STATUS_SCRIPT,
+      input,
+    }).finally(() => {
+      if (statusRun?.run === run) statusRun = null;
+    });
+    statusRun = { question, run };
+  }
+  return statusRun.run;
 }
 
 function sameFolder(a: string, b: string): boolean {
@@ -353,7 +383,8 @@ function checkedShareFolder(folderPath: string): string {
     );
   }
   // The grant the script puts on the folder is inheritable Modify: Windows
-  // itself and the program-files roots are never meant to be handed out.
+  // itself and the program-files roots are never meant to be handed out
+  // (the list lives with the protected folders in allowed-roots.ts).
   const systemRoot = systemRootAtOrBelow(real);
   if (systemRoot) {
     throw new Error(`Refused: ${folderPath} is or contains ${systemRoot}, which may not be shared`);
@@ -361,12 +392,25 @@ function checkedShareFolder(folderPath: string): string {
   return real;
 }
 
+/** The one lock every `share:apply` runs under (any spelling works; it is not a path). */
+const APPLY_LOCK = 'win-share/apply';
+
 /**
  * Make Windows match the request with one elevated run, then persist the
  * intent (without passwords) and return a fresh snapshot. A declined UAC
  * prompt is not an error: the result says `cancelled: true` and nothing changed.
+ *
+ * One apply at a time: a request computes everything — the shares that go,
+ * the access lists that stay, the descriptors to write or remove — from the
+ * list read at its start and replaces that list at its end. A second apply
+ * started while the first waits at its UAC prompt would read the old list
+ * and undo the first one's changes without knowing it, so it queues here.
  */
-export async function applyWinShare(raw: unknown): Promise<WinShareApplyResult> {
+export function applyWinShare(raw: unknown): Promise<WinShareApplyResult> {
+  return withLock(APPLY_LOCK, () => applyWinShareUnlocked(raw));
+}
+
+async function applyWinShareUnlocked(raw: unknown): Promise<WinShareApplyResult> {
   if (process.platform !== 'win32') {
     throw new Error('Folder sharing is only available on Windows');
   }
@@ -459,7 +503,12 @@ export async function applyWinShare(raw: unknown): Promise<WinShareApplyResult> 
     if (!share) throw new Error('This folder is not shared');
     input.share = {
       name: share.shareName,
-      path: share.folderPath,
+      // Resolved afresh, like a folder that is newly shared: the stored path
+      // is what the folder was when the share was applied, and the grants go
+      // to whatever is there now (a moved folder, one now reached through a
+      // link) — or the request is refused when that is not a folder any more,
+      // or not one that may be shared.
+      path: checkedShareFolder(share.folderPath),
       users: req.users.map(({ name, permission }) => ({ name, permission })),
     };
     next = {
@@ -582,7 +631,16 @@ async function syncShareDescriptors(
   return warnings.length > 0 ? [...new Set(warnings)].join('; ') : null;
 }
 
-/** A location path as the board accepts it: absolute and outside any `.whale`. */
+/**
+ * A location path as the board accepts it: absolute, outside any `.whale`,
+ * and inside a configured location. The last check is lexical (nothing on
+ * disk or on the network is touched for it) and comes first for the same
+ * reason as in `assertWithinAllowedRoot`: the callers resolve the path, and
+ * resolving an attacker-chosen `\\host\share` opens an SMB session with the
+ * user's credentials before anything is compared. A network location the
+ * user opened passes — that is the member side of a share — and the device
+ * namespaces never do.
+ */
 export function assertLocationPath(raw: unknown): string {
   if (
     typeof raw !== 'string' ||
@@ -592,6 +650,8 @@ export function assertLocationPath(raw: unknown): string {
   ) {
     throw new Error('Invalid location path');
   }
+  if (isDeviceNamespacePath(raw)) throw new Error('Invalid location path');
+  assertLexicallyWithinAllowedRoot(raw);
   if (hasMetaDirSegment(raw)) throw new Error('Invalid location path');
   return raw;
 }
@@ -629,11 +689,7 @@ export async function reachableLocationPath(raw: unknown): Promise<string | null
 export async function describeShareLocation(rawPath: unknown): Promise<ShareLocationRole | null> {
   const locationPath = await reachableLocationPath(rawPath);
   if (locationPath === null) return null;
-  return classifyShareLocation(
-    locationPath,
-    getWinShareConfig(),
-    await readShareDescriptor(locationPath)
-  );
+  return shareRoleOf(locationPath);
 }
 
 /**
@@ -647,7 +703,7 @@ export async function getShareBoard(rawPath: unknown): Promise<ShareBoard | null
   const locationPath = await reachableLocationPath(rawPath);
   if (locationPath === null) return null;
   const config = getWinShareConfig();
-  const role = classifyShareLocation(locationPath, config, await readShareDescriptor(locationPath));
+  const role = await shareRoleOf(locationPath, config);
   if (!role) return null;
   if (role.kind === 'member') {
     return {
@@ -668,29 +724,4 @@ export async function getShareBoard(rawPath: unknown): Promise<ShareBoard | null
     });
   }
   return { role: 'admin', status, shares };
-}
-
-/**
- * The Windows directory or a program-files root that `real` is or lies above
- * (the root itself and anything containing it are refused; their sub-folders
- * are not: a program may keep shareable data in one, and the grants then stay
- * inside that sub-folder).
- */
-export function systemRootAtOrBelow(real: string): string | null {
-  const roots = [process.env.SystemRoot, process.env.ProgramFiles, process.env['ProgramFiles(x86)']];
-  const self = real.toLowerCase().replace(/[\\/]+$/, '') + path.sep;
-  for (const root of roots) {
-    if (!root) continue;
-    let rootReal: string;
-    try {
-      rootReal = fs.realpathSync.native(root);
-    } catch {
-      continue;
-    }
-    const base = rootReal.toLowerCase().replace(/[\\/]+$/, '') + path.sep;
-    if (self === base) return rootReal;
-    if (self.startsWith(base)) continue;
-    if (base.startsWith(self)) return rootReal;
-  }
-  return null;
 }

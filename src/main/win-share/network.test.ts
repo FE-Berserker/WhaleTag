@@ -240,13 +240,45 @@ describe('connectShare', () => {
       { force: runCalls[0].input.force, remember: runCalls[0].input.remember },
       { force: false, remember: false }
     );
-    await mod.connectShare({ ...valid, remember: true, force: true });
+    await mod.connectShare({ ...valid, remember: true, force: true }, async () => true);
     assert.deepEqual(
       { force: runCalls[1].input.force, remember: runCalls[1].input.remember },
       { force: true, remember: true }
     );
     // Windows not storing the credential is reported, not mistaken for success with memory.
     assert.deepEqual(await mod.connectShare({ ...valid, remember: true }), { ok: true, remembered: false });
+  });
+
+  it('asks before a forced connect, and a decline runs nothing', async () => {
+    runImpl = async () => answer({ ok: true, remembered: false });
+    const asked: unknown[] = [];
+    const declined = await mod.connectShare({ ...valid, force: true }, async (req) => {
+      asked.push(req);
+      return false;
+    });
+    assert.deepEqual(declined, { ok: false, code: 1219, cancelled: true });
+    assert.deepEqual(asked, [
+      { host: 'OFFICE', share: 'Docs', userName: 'reader', password: 'pw', force: true, remember: false },
+    ]);
+    assert.equal(runCalls.length, 0, 'the connect script never ran');
+    // Without anybody to ask, a forced connect is not confirmed either.
+    assert.deepEqual(await mod.connectShare({ ...valid, force: true }), {
+      ok: false,
+      code: 1219,
+      cancelled: true,
+    });
+    assert.equal(runCalls.length, 0);
+  });
+
+  it('does not ask for a connect that is not forced', async () => {
+    runImpl = async () => answer({ ok: true, remembered: false });
+    const asked: unknown[] = [];
+    await mod.connectShare(valid, async (req) => {
+      asked.push(req);
+      return false;
+    });
+    assert.equal(runCalls.length, 1, 'the script ran without a confirmation');
+    assert.deepEqual(asked, []);
   });
 
   it('reports a refused connection with its Windows code', async () => {

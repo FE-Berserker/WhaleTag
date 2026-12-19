@@ -23,8 +23,34 @@
  *                      Manager; runs as the normal user.
  *
  * Keep every script free of `${` and backticks: they are stored in
- * `String.raw` templates. Avoid the automatic variables `$input` / `$args`.
+ * `String.raw` templates — the one deliberate exception is APPLY_SCRIPT,
+ * which splices NAME_RULES_SCRIPT in with a `${}` interpolation. Avoid the
+ * automatic variables `$input` / `$args`.
  */
+
+/**
+ * The share-name and account-name rules of win-share-rules.ts, once more in
+ * PowerShell: APPLY_SCRIPT runs elevated and trusts nothing it is handed, so
+ * it checks every name again with the same character sets and the same
+ * refusals on top (the administrative share names, a name that is all blank,
+ * the DOS device names, a trailing dot on an account). scripts.test.ts feeds
+ * both sides the same vectors, so the two cannot drift apart unnoticed.
+ */
+export const NAME_RULES_SCRIPT = String.raw`$accountNamePattern = '^[^"/\\[\]:;|=,+*?<>@\s\uFEFF\x00-\x1f\x7f-\x9f]{1,20}$'
+$shareNamePattern = '^[^\\/\]\[:|<>\+=;,*?"\x00-\x1f\x7f-\x9f]{1,80}$'
+$reservedShareNames = @('admin$', 'c$', 'ipc$', 'print$')
+$reservedAccountNames = @('con', 'prn', 'aux', 'nul', 'com1', 'com2', 'com3', 'com4', 'com5', 'com6', 'com7', 'com8', 'com9', 'lpt1', 'lpt2', 'lpt3', 'lpt4', 'lpt5', 'lpt6', 'lpt7', 'lpt8', 'lpt9')
+function Test-ShareName([string]$Name) {
+    if ($Name -cnotmatch $shareNamePattern) { return $false }
+    if (($Name -replace '[\s\uFEFF]', '').Length -eq 0 -or $Name.EndsWith('$')) { return $false }
+    return ($reservedShareNames -cnotcontains $Name.ToLowerInvariant())
+}
+function Test-AccountName([string]$Name) {
+    if ($Name -cnotmatch $accountNamePattern) { return $false }
+    if ($Name.EndsWith('.')) { return $false }
+    return ($reservedAccountNames -cnotcontains $Name.ToLowerInvariant())
+}
+`;
 
 /**
  * Read-only: for every share name in `shares`, that share if Windows has it
@@ -79,6 +105,14 @@ $result | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath (Join-Path $PSScrip
  *   - `share` (`name`, `path`, `users`) — one existing shared folder, given
  *     exactly those users' share and folder rights.
  *
+ * Every folder arrives as its real path (links resolved) after the main
+ * process checked what it is; the script checks again that nothing between
+ * the folder and the drive root is a link now — between the check and this
+ * elevated run another process of the signed-in user has all the time the
+ * UAC prompt takes to replace the folder, or a folder above it, by a link to
+ * somewhere else, and the hash guard binds the input file, not the folder it
+ * names. A link anywhere above is a changed folder, and is refused.
+ *
  * Everything is checked before anything changes, so a draft with a mistake
  * costs no change at all; then the accounts are made, then the shares, then
  * the one access list. `dryRun` only collects the step descriptions (`plan`)
@@ -99,10 +133,9 @@ $icacls = Join-Path $env:SystemRoot 'System32\icacls.exe'
 $marker = 'WhaleTag folder share'
 $dryRun = [bool]$req.dryRun
 $userListKey = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon\SpecialAccounts\UserList'
-# The same character sets win-share-rules.ts enforces; checked again here
+# The same name rules win-share-rules.ts enforces; checked again here
 # because this script runs elevated and trusts nothing it is handed.
-$accountNamePattern = '^[^"/\\[\]:;|=,+*?<>@\s\x00-\x1f\x7f-\x9f]{1,20}$'
-$shareNamePattern = '^[^\\/\]\[:|<>\+=;,*?"\x00-\x1f\x7f-\x9f]{1,80}$'
+${NAME_RULES_SCRIPT}
 # Grants name the local account explicitly: on a domain-joined computer a bare
 # name may resolve to a domain account of the same name.
 $accountPrefix = [Environment]::MachineName + '\'
@@ -137,8 +170,17 @@ function Remove-ManagedUser([string]$Name) {
     # next account of that name, so it goes with the account.
     if (Test-Path -LiteralPath $userListKey) { Remove-ItemProperty -Path $userListKey -Name $Name -ErrorAction SilentlyContinue }
 }
-function Test-ShareName([string]$Name) {
-    return ($Name -match $shareNamePattern -and -not $Name.EndsWith('$'))
+function Get-LinkAbove([string]$Folder) {
+    # The first link found walking from the folder up to its root (a
+    # junction, a symbolic link, a mount point: all carry ReparsePoint), or
+    # null for a folder whose whole path is real. DirectoryInfo.Parent works
+    # on the spelling, so the walk does not follow what it is looking for.
+    $item = Get-Item -LiteralPath $Folder -Force -ErrorAction SilentlyContinue
+    while ($item) {
+        if (([int]$item.Attributes -band [int][System.IO.FileAttributes]::ReparsePoint) -ne 0) { return [string]$item.FullName }
+        $item = $item.Parent
+    }
+    return $null
 }
 function Add-Folder([string]$Folder) {
     if ($Folder.Length -gt 0) { $allFolders.Add($Folder) | Out-Null }
@@ -200,7 +242,7 @@ try {
     # ---- 1. Checked first, all of it: nothing below runs on a draft with a mistake ----
     foreach ($u in $poolUsers) {
         $uname = [string]$u.name
-        if ($uname -notmatch $accountNamePattern) {
+        if (-not (Test-AccountName $uname)) {
             $errors.Add('Invalid account name: ' + $uname) | Out-Null
             continue
         }
@@ -212,7 +254,7 @@ try {
         }
     }
     foreach ($rn in $removeUsers) {
-        if ($rn.Length -gt 0 -and $rn -notmatch $accountNamePattern) { $errors.Add('Invalid account name: ' + $rn) | Out-Null }
+        if ($rn.Length -gt 0 -and -not (Test-AccountName $rn)) { $errors.Add('Invalid account name: ' + $rn) | Out-Null }
     }
     $shareSpecs = @($sharesToSync)
     if ($accessShare) { $shareSpecs += $accessShare }
@@ -227,12 +269,17 @@ try {
             $errors.Add('Folder not found: ' + $shareFolder) | Out-Null
             continue
         }
+        $link = Get-LinkAbove $shareFolder
+        if ($link) {
+            $errors.Add(('Folder changed since it was checked: ' + $shareFolder + ' is reached through a link now (' + $link + ')')) | Out-Null
+            continue
+        }
         $allShares.Add($s) | Out-Null
         Add-Folder $shareFolder
         $shareUsers = @(); if ($s.users) { $shareUsers = @($s.users) }
         foreach ($u in $shareUsers) {
             $userName = [string]$u.name
-            if ($userName -notmatch $accountNamePattern) {
+            if (-not (Test-AccountName $userName)) {
                 $errors.Add('Invalid account name: ' + $userName) | Out-Null
                 continue
             }
@@ -322,7 +369,7 @@ try {
                 if ($stillShared -or -not (Test-Path -LiteralPath $gone -PathType Container)) { continue }
                 foreach ($a in $pool) {
                     $an = [string]$a
-                    if ($an -notmatch $accountNamePattern) { continue }
+                    if (-not (Test-AccountName $an)) { continue }
                     Remove-FolderGrant $an $gone $gone
                 }
             }
@@ -452,6 +499,8 @@ export const LIST_SHARES_SCRIPT = String.raw`$ErrorActionPreference = 'Stop'
 $req = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'input.json') -Raw -Encoding UTF8 | ConvertFrom-Json
 $result = [ordered]@{ ok = $false; shares = @(); code = 0; needsCredentials = $false; message = '' }
 try {
+    # The session host (run.ts) keeps what a script loaded, so the type may be there already.
+    if (-not ('WhaleShareEnum' -as [type])) {
     Add-Type -TypeDefinition @'
 using System;
 using System.Runtime.InteropServices;
@@ -481,6 +530,7 @@ public static class WhaleShareEnum {
     public static bool IsDiskShare(uint type) { return (type & 2147483648u) == 0 && (type & 15u) == 0; }
 }
 '@
+    }
     $server = '\\' + [string]$req.host
     $items = [WhaleShareEnum]::List($server)
     $result.ok = $true
@@ -511,6 +561,8 @@ export const CONNECT_SCRIPT = String.raw`$ErrorActionPreference = 'Stop'
 $req = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'input.json') -Raw -Encoding UTF8 | ConvertFrom-Json
 $result = [ordered]@{ ok = $false; code = 0; retried = $false; remembered = $false; credentialConflict = ''; message = '' }
 try {
+    # The session host (run.ts) keeps what a script loaded, so the type may be there already.
+    if (-not ('WhaleShareConnect' -as [type])) {
     Add-Type -TypeDefinition @'
 using System;
 using System.Runtime.InteropServices;
@@ -584,6 +636,7 @@ public static class WhaleShareConnect {
     }
 }
 '@
+    }
     $serverName = [string]$req.host
     $remote = '\\' + $serverName + '\' + [string]$req.share
     $account = [string]$req.userName

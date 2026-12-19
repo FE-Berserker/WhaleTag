@@ -237,4 +237,9 @@ export type ShareConnectResult =
        */
       credentialConflict?: string;
     }
-  | { ok: false; code: number };
+  | {
+      ok: false;
+      code: number;
+      /** A forced connect was not confirmed natively; nothing was changed. */
+      cancelled?: true;
+    };

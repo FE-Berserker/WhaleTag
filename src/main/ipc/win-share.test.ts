@@ -32,6 +32,10 @@ const shareStub = {
   getShareBoard: passthrough('getShareBoard'),
 };
 
+/** What the force confirmation asked, and the button the user pressed. */
+const dialogCalls: unknown[][] = [];
+let dialogAnswer = 0;
+
 const networkStub = {
   discoverSmbHosts: passthrough('discoverSmbHosts'),
   listRemoteShares: passthrough('listRemoteShares'),
@@ -52,6 +56,13 @@ const originalLoad = (Module as any)._load;
     return {
       ipcMain: {
         handle: (channel: string, handler: Handler) => handlers.set(channel, handler),
+      },
+      BrowserWindow: { fromWebContents: () => null },
+      dialog: {
+        showMessageBox: (...args: unknown[]) => {
+          dialogCalls.push(args);
+          return Promise.resolve({ response: dialogAnswer });
+        },
       },
     };
   }
@@ -75,6 +86,8 @@ beforeEach(() => {
   applyCalls = [];
   applyImpl = async () => ({});
   networkArgs.clear();
+  dialogCalls.length = 0;
+  dialogAnswer = 0;
 });
 
 function invoke(channel: string, args: unknown[] = []): Promise<unknown> {
@@ -165,11 +178,32 @@ describe('Windows folder sharing IPC', () => {
       remember: true,
       force: false,
     };
-    assert.deepEqual(await invoke('share:connectShare', [req]), {
-      method: 'connectShare',
-      echoed: [req],
-    });
-    assert.deepEqual(argsOf('connectShare'), [[req]]);
+    const result = (await invoke('share:connectShare', [req])) as { method: string; echoed: unknown[] };
+    assert.equal(result.method, 'connectShare');
+    assert.deepEqual(result.echoed[0], req);
+    const [payload, confirm] = argsOf('connectShare')[0];
+    assert.deepEqual(payload, req);
+    // Whether a forced connect goes ahead is decided in main: a confirmation is handed along.
+    assert.equal(typeof confirm, 'function');
+  });
+
+  it('confirms a forced connect with the user and follows the answer', async () => {
+    const req = { host: 'OFFICE', share: 'Docs', force: true };
+    await invoke('share:connectShare', [req]);
+    const confirm = argsOf('connectShare')[0][1] as (r: unknown) => Promise<boolean>;
+    assert.equal(dialogCalls.length, 0, 'nothing is asked until the connect is forced');
+    dialogAnswer = 0;
+    assert.equal(await confirm(req), true);
+    dialogAnswer = 1;
+    assert.equal(await confirm(req), false);
+    assert.equal(dialogCalls.length, 2);
+    // No window for the sender (the stub answers null): the options go alone.
+    assert.equal(dialogCalls[0].length, 1);
+    const options = dialogCalls[0][0] as Record<string, unknown>;
+    assert.equal(options.type, 'warning');
+    assert.equal(options.defaultId, 1, 'the safe button is the default');
+    assert.equal(options.cancelId, 1, 'and the one Esc presses');
+    assert.match(String(options.message), /OFFICE/);
   });
 
   it('hands every message request to its main-process function untouched', async () => {

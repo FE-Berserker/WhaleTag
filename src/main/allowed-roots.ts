@@ -141,6 +141,25 @@ export function isNetworkOrDevicePath(target: string): boolean {
 }
 
 /**
+ * True for the Win32 device namespaces (`\\.\`, `\\?\` — the latter also as
+ * `\\?\UNC\server\share`, which is a UNC path in a spelling no location
+ * ever has). Unlike a UNC share, which is a legitimate network location the
+ * user may open, nothing in these namespaces is a folder of a location: a
+ * channel that accepts location paths refuses such a spelling outright,
+ * whether or not it would pass the root check. Filesystem-free.
+ */
+export function isDeviceNamespacePath(target: string): boolean {
+  if (process.platform !== 'win32') return false;
+  try {
+    const resolved = path.resolve(target);
+    return resolved.startsWith('\\\\?\\') || resolved.startsWith('\\\\.\\');
+  } catch {
+    // Not a string: nothing may be touched for it either.
+    return true;
+  }
+}
+
+/**
  * Throws if `target` is not inside one of the configured location roots.
  * Refuses every write when no roots are configured (no "empty means allow"
  * bypass). Symlinks are resolved before the check to prevent escapes.
@@ -262,6 +281,36 @@ export function containsProtectedDir(target: string): boolean {
   } catch {
     return false;
   }
+}
+
+/**
+ * The Windows directory or a program-files root that `real` is or lies above
+ * — or null. The root itself and anything containing it are refused; their
+ * sub-folders are not: a program may keep shareable data in one, and the
+ * grants then stay inside that sub-folder. Pass a native `realpath` result,
+ * as win-share does for a folder it is about to share (the grant a share
+ * puts on a folder is inheritable Modify, and Windows itself is never meant
+ * to be handed out); the roots are resolved natively too, so short names
+ * and links compare. Decided here, next to the protected folders, so that
+ * what is never handed out has one list.
+ */
+export function systemRootAtOrBelow(real: string): string | null {
+  const roots = [process.env.SystemRoot, process.env.ProgramFiles, process.env['ProgramFiles(x86)']];
+  const self = foldPath(path.resolve(real)).replace(/[\\/]+$/, '') + path.sep;
+  for (const root of roots) {
+    if (!root) continue;
+    let rootReal: string;
+    try {
+      rootReal = realpathSync.native(root);
+    } catch {
+      continue;
+    }
+    const base = foldPath(rootReal).replace(/[\\/]+$/, '') + path.sep;
+    if (self === base) return rootReal;
+    if (self.startsWith(base)) continue;
+    if (base.startsWith(self)) return rootReal;
+  }
+  return null;
 }
 
 /**

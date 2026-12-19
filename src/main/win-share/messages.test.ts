@@ -7,6 +7,7 @@ import assert from 'node:assert/strict';
 
 import type { WinShareDescriptor } from '../../shared/win-share-types';
 import type { PowerShellRunResult } from './run';
+import { setAllowedRoots } from '../allowed-roots';
 
 /**
  * Messages of a shared folder against real temporary folders: the sharing
@@ -97,6 +98,9 @@ before(async () => {
   member = path.join(root, 'member');
   outside = path.join(root, 'outside');
   for (const dir of [folder, inner, member, outside]) fs.mkdirSync(dir, { recursive: true });
+  // A location path is only looked at when it is inside a configured
+  // location (see assertLocationPath in share.ts); these folders are.
+  setAllowedRoots([os.tmpdir()]);
 });
 
 beforeEach(async () => {
@@ -127,6 +131,7 @@ beforeEach(async () => {
 
 after(() => {
   (Module as any)._load = originalLoad;
+  setAllowedRoots([]);
   fs.rmSync(TMP_USER_DATA, { recursive: true, force: true });
   fs.rmSync(root, { recursive: true, force: true });
 });
