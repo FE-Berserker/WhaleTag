@@ -15,39 +15,38 @@
  *
  * The scroller ref is forwarded (passed in from the parent) so the
  * parent can drive a scroll-to-Today from the toolbar button.
+ *
+ * Assembled from co-located modules: the day-key and tick math
+ * (`timelineTicks.ts`), the layout constants and windowing math
+ * (`timelineLayout.ts`), and the hooks for lane grouping, the render
+ * window, keyboard navigation and the drop target. This file keeps the
+ * props, the wheel handling and the wiring.
  */
-import {
-  useCallback,
-  useEffect,
-  useMemo,
-  useState,
-} from 'react';
+import { useEffect, useMemo } from 'react';
 import type { TFunction } from 'i18next';
-import { useDrop } from 'react-dnd';
-import { NativeTypes } from 'react-dnd-html5-backend';
-import { Box, Typography } from '@mui/material';
+import { Box } from '@mui/material';
 
 import type { WorkflowStage } from '../../domain/workflow';
-import { getTagColor } from '../../domain/tag-colors';
-import { tagDisplayLabel } from '-/services/tag-display';
-import {
-  PX_PER_DAY,
-  dayKeyDiff,
-  groupRowsByWorkflow,
-  periodTagFromRange,
-  todayKey,
-  type GanttChartRow,
-  type GanttPeriod,
-  type GanttScale,
-  type GanttZoom,
+import { dayKeyDiff, todayKey } from '../../domain/gantt';
+import type {
+  GanttChartRow,
+  GanttPeriod,
+  GanttScale,
 } from '../../domain/gantt';
 import type { DirEntry } from '../../../shared/ipc-types';
 import type { TagGroup } from '../../domain/tag-library';
-import { DND_TYPE_FILE, type FileDragItem } from '-/services/dnd';
-import { useIOActionsContext } from '-/hooks/IOActionsContextProvider';
 
 import GanttRow from './GanttRow';
-import { useGanttKeyboardNavigation } from './useGanttKeyboardNavigation';
+import { buildTicks } from './timelineTicks';
+import { ROW_HEIGHT, THUMB_COL_WIDTH, TICK_HEIGHT } from './timelineLayout';
+import { useTimelineLanes } from './useTimelineLanes';
+import { useTimelineWindow } from './useTimelineWindow';
+import { useTimelineKeyboard } from './useTimelineKeyboard';
+import { useTimelineDropTarget } from './useTimelineDropTarget';
+import { GanttTimelineEmptyState } from './GanttTimelineEmptyState';
+import { GanttTimelineTicks } from './GanttTimelineTicks';
+import { GanttTimelineLaneHeaders } from './GanttTimelineLaneHeaders';
+import { GanttTimelineHiddenLanePlaceholder } from './GanttTimelineHiddenLanePlaceholder';
 
 interface GanttTimelineProps {
   /** Forwarded scroller DOM ref so the parent view can drive the
@@ -149,16 +148,6 @@ interface GanttTimelineProps {
    *  the full timeline without chrome. */
   exportRef?: React.RefObject<HTMLDivElement | null>;
 }
-
-// 72 px fits two text lines in the thumb column: top line is the entry
-// name, bottom line is one row of tag chips (max=2 + `+N`). Math:
-// 16 px top padding + 18 px name + 4 px gap + 18 px chip row + 16 px bottom
-// padding = 72 px.
-const ROW_HEIGHT = 72;
-const THUMB_COL_WIDTH = 200; // thumb (48) + 16 gap + filename column
-const TICK_HEIGHT = 24;
-const TODAY_LINE_COLOR = 'rgba(239, 68, 68, 0.7)'; // matches barFillColor('urgent-important')
-
 export default function GanttTimeline({
   scrollerRef,
   scheduled,
@@ -231,320 +220,44 @@ export default function GanttTimeline({
   // sticky inside each row, so the bar geometry starts at 0 in chart
   // coordinates and the column overlays the leftmost 200 px.
   const innerWidth = scale.totalDays * pxPerDay;
-
-  // ── Vertical windowing ────────────────────────────────────────────
-  // Only the rows currently in view (plus a small overscan) get
-  // mounted. Without this, a directory with thousands of scheduled
-  // entries would render thousands of <ThumbIcon> IO subscriptions,
-  // <EntryTagChips> trees, and <GanttBar> handlers on first paint —
-  // a real "1000+ files" directory would jank during scroll and
-  // hitch initial mount. The inner content's `minHeight` still
-  // reflects the full row count so the scroller's vertical scroll
-  // bar is accurate; only the rendered subset is sliced.
-  //
-  // We coalesce setState to "only re-render when a new row enters or
-  // leaves the viewport" so high-frequency scroll events don't
-  // thrash React. `computeRenderRange` is exported so unit tests can
-  // verify the math directly without standing up the full DOM +
-  // jsdom + react-dnd pipeline.
-  const [scrollTop, setScrollTop] = useState(0);
-  useEffect(() => {
-    const el = scrollerRef.current;
-    if (!el) return undefined;
-    const onScroll = () => {
-      const next = el.scrollTop;
-      setScrollTop((prev) => {
-        const prevRow = Math.floor(prev / ROW_HEIGHT);
-        const nextRow = Math.floor(next / ROW_HEIGHT);
-        // Same first-visible row → no re-render needed. Different row
-        // boundary → re-render so the visible slice updates.
-        return prevRow === nextRow ? prev : next;
-      });
-    };
-    el.addEventListener('scroll', onScroll, { passive: true });
-    return () => el.removeEventListener('scroll', onScroll);
-  }, [scrollerRef]);
-
-  // ── Swim-lane grouping (P0 #1) ───────────────────────────────────
-  // Each lane = one workflow stage (in `stages` order); trailing
-  // "no stage" lane catches rows without a workflow tag. Within a
-  // lane rows are sorted by `period.startKey` ascending (per
-  // `groupRowsByWorkflow`'s stable sort). Rows failing the filter
-  // are dropped from each lane's display; lanes that become empty
-  // after filtering get ONE collapsed placeholder row so the user
-  // knows the lane exists (and can reset the filter to bring rows
-  // back).
-  //
-  // We flatten to a single ordered `displayRows` array (with each row
-  // annotated by its `laneIndex`) so the existing vertical windowing
-  // math keeps working unchanged — the lane structure is rendered
-  // via absolutely-positioned dividers at the lane boundaries, NOT
-  // by inserting divider rows into the slice.
-  const swimLanes = useMemo(() => {
-    const tasks = scheduled.map((r) => ({
-      entry: r.entry,
-      period: r.period,
-    }));
-    return groupRowsByWorkflow(tasks, stages, tagsByName);
-  }, [scheduled, stages, tagsByName]);
-
-  /** Per-stage color (the same color Kanban columns use). Computed
-   *  once per render via the shared `getTagColor` helper so per-tag
-   *  overrides + group colors all flow through the existing tag-color
-   *  precedence rules. `null` = the "no stage" lane (untinted). */
-  const stageColors = useMemo(() => {
-    const out = new Map<string | null, string | undefined>();
-    for (const stage of stages) {
-      out.set(stage.value, getTagColor(stage.value, tagColors, groups));
-    }
-    out.set(null, undefined);
-    return out;
-  }, [stages, tagColors, groups]);
-
-  // Index once for both lane passes. Keep the first row per path, matching
-  // the previous Array.find semantics even if duplicate paths are supplied.
-  const scheduledByPath = useMemo(() => {
-    const index = new Map<string, GanttChartRow>();
-    for (const row of scheduled) {
-      if (!index.has(row.entry.path)) index.set(row.entry.path, row);
-    }
-    return index;
-  }, [scheduled]);
-
-  /** Flatten lanes into a single ordered list of `{ chartRow, laneIndex }`
-   *  for the windowing slice. Lanes whose `visibleCount === 0` are
-   *  skipped here — they get a single placeholder row appended below. */
-  interface DisplayRow {
-    chartRow: GanttChartRow;
-    laneIndex: number;
-  }
-  const displayRows = useMemo<DisplayRow[]>(() => {
-    const out: DisplayRow[] = [];
-    swimLanes.forEach((lane, idx) => {
-      // Re-derive the original chartRow for each task (we threw away
-      // `tags` / `thumbDataUrl` when calling `groupRowsByWorkflow`).
-      const tasksWithRow: DisplayRow[] = [];
-      for (const t of lane.tasks) {
-        const cr = scheduledByPath.get(t.entry.path);
-        if (!cr) continue;
-        if (isRowFilteredOut && isRowFilteredOut(cr.tags)) continue;
-        tasksWithRow.push({ chartRow: cr, laneIndex: idx });
-      }
-      if (tasksWithRow.length === 0) return; // skip empty lanes here
-      out.push(...tasksWithRow);
+  const { swimLanes, stageColors, displayRows, hiddenLaneCount } =
+    useTimelineLanes({
+      scheduled,
+      stages,
+      tagsByName,
+      tagColors,
+      groups,
+      isRowFilteredOut,
     });
-    return out;
-    // Re-derive when scheduled / lanes / filter change.
-  }, [swimLanes, scheduledByPath, isRowFilteredOut]);
-
-  /** Number of lanes that have rows but ALL of those rows are filtered
-   *  out. Used to render the "N stages hidden" collapsed placeholder.
-   *  Only counted when the user has actually narrowed a filter — in
-   *  the neutral state an empty lane is just an empty lane (no rows
-   *  were ever scheduled into it), which doesn't need a placeholder. */
-  const hiddenLaneCount = useMemo(() => {
-    if (!isRowFilteredOut) return 0;
-    let n = 0;
-    for (const lane of swimLanes) {
-      if (lane.tasks.length === 0) continue; // truly empty (no rows ever)
-      const allHidden = lane.tasks.every((t) => {
-        const cr = scheduledByPath.get(t.entry.path);
-        return cr ? isRowFilteredOut(cr.tags) : false;
-      });
-      if (allHidden) n++;
-    }
-    return n;
-  }, [swimLanes, scheduledByPath, isRowFilteredOut]);
-
-  // Slice of `displayRows` that's actually rendered (the windowing
-  // math uses `displayRows.length` instead of `scheduled.length`).
-  const renderRangeV2 = useMemo(() => {
-    const viewportHeight =
-      scrollerRef.current?.clientHeight ?? DEFAULT_VIEWPORT_HEIGHT;
-    // +1 for the optional hidden-lane placeholder row (added below
-    // the last data row when any lanes are filtered out).
-    const totalRows = displayRows.length + (hiddenLaneCount > 0 ? 1 : 0);
-    return computeRenderRange(
-      scrollTop,
-      viewportHeight,
-      totalRows,
-      ROW_HEIGHT,
-      ROW_OVERSCAN
-    );
-  }, [scrollTop, displayRows.length, hiddenLaneCount, scrollerRef]);
-  const visibleScheduled = useMemo(
-    () =>
-      displayRows.slice(
-        renderRangeV2.firstRow,
-        Math.max(renderRangeV2.firstRow + 1, renderRangeV2.lastRow)
-      ),
-    [displayRows, renderRangeV2]
-  );
-
-  // P0 #4: keyboard navigation. The hook owns the focused-bar state +
-  // the keydown handler; we just thread it down to each bar and attach
-  // the handler to the scroller. `displayRows` is the source of truth
-  // for traversal order — it already includes the lane grouping from
-  // P0 #1, so ↑↓ crosses lanes in the same order the user sees them.
-  const entryPaths = useMemo(
-    () => displayRows.map((r) => r.chartRow.entry.path),
-    [displayRows]
-  );
-  const getPeriod = useCallback(
-    (entryPath: string): GanttPeriod | undefined => {
-      const row = scheduled.find((r) => r.entry.path === entryPath);
-      return row?.period;
-    },
-    [scheduled]
-  );
-  // Space → open the period dialog via the same path as a bar single-
-  // click. The hook doesn't know how to build a synthetic PointerEvent
-  // for the dialog anchor, so the timeline resolves the path → entry
-  // here and forwards to the existing click handler.
-  const activateBar = useCallback(
-    (entryPath: string) => {
-      const row = scheduled.find((r) => r.entry.path === entryPath);
-      if (!row) return;
-      const fakeEvent = {
-        clientX: 0,
-        clientY: 0,
-        preventDefault: () => undefined,
-        stopPropagation: () => undefined,
-      } as unknown as React.PointerEvent;
-      onClick(row.entry, fakeEvent);
-    },
-    [scheduled, onClick]
-  );
-  // ← → shifts commit through the same `onCommit` path as a drag —
-  // resolve entryPath → entry so the view's `onSetEntryDateTag` sees
-  // a real DirEntry.
-  const commitForPath = useCallback(
-    (entryPath: string, next: GanttPeriod) => {
-      const row = scheduled.find((r) => r.entry.path === entryPath);
-      if (row) onCommit(row.entry, next);
-    },
-    [scheduled, onCommit]
-  );
+  const { renderRangeV2, visibleScheduled } = useTimelineWindow({
+    scrollerRef,
+    rows: displayRows,
+    extraRows: hiddenLaneCount > 0 ? 1 : 0,
+  });
   const { focusedPath, setFocusedPath, tabIndexFor, onKeyDown: onKeyDownScroller } =
-    useGanttKeyboardNavigation({
-      paths: entryPaths,
-      getPeriod,
-      onCommit: commitForPath,
-      onActivate: activateBar,
+    useTimelineKeyboard({
+      scheduled,
+      displayRows,
+      onClick,
+      onCommit,
       onJumpToToday,
       readOnly,
     });
-
-  // ── Drop target for unscheduled files (DND_TYPE_FILE) ─────────────
-  // react-dnd's useDrop wires its own DOM listeners on the ref'd node
-  // and captures pointer events from the drag — it doesn't interfere
-  // with the bar's pointerdown drag handler or the row's right-click
-  // menu. The drop callback resolves the entry paths from the drag
-  // item and bubbles each (entry, dayKey) up to the view, which
-  // does the actual `onSetEntryDateTag` write — keeping this hook
-  // file free of FileCellData plumbing.
-  //
-  // Default start date = today. We deliberately ignore the cursor X
-  // here because the dominant UX intent for dragging out of Triage
-  // is "I want to schedule this unscheduled file NOW, not on a
-  // specific past/future date" — picking the day under the cursor
-  // would force the user to aim precisely, which adds friction to
-  // the common case. Cursor position is still the drop-target
-  // identity (useDrop fires only when the cursor is over the
-  // scroller — thumb column or beyond), it just doesn't determine
-  // the day. `dayKeyFromClientX` below is kept exported as a pure
-  // helper for future use (e.g., drag-to-reschedule an existing bar)
-  // but isn't consulted on this path.
-  // GanttTimeline scroller also accepts native OS files: import them into
-  // the current directory and stamp today's period tag, matching the
-  // internal-card behavior (`dayKey = todayKey()`). Without this, native
-  // drops on the timeline bubble up to FileList's outer `nativeDropRef`
-  // which falls back to a today-period tag too — same outcome, but the
-  // timeline visually claims the drop and we keep the column-context
-  // architecture consistent across Kanban / Matrix / Gantt.
-  const { importExternalFiles } = useIOActionsContext();
-  const [, dropRef] = useDrop<
-    FileDragItem | { files: File[] },
-    unknown,
-    { isOver: boolean; canDrop: boolean }
-  >(() => ({
-    accept: [DND_TYPE_FILE, NativeTypes.FILE],
-    canDrop: () => !readOnly,
-    drop: (item) => {
-      if ('files' in item) {
-        const today = todayKey();
-        const todayTag = periodTagFromRange({
-          startKey: today,
-          endKey: today,
-        });
-        importExternalFiles(item.files, { tagToApply: todayTag }).catch(
-          () => undefined
-        );
-        return;
-      }
-      const dayKey = todayKey();
-      // Resolve each dragged path to an entry. When `resolveEntry` (O(1)
-      // visibleByPath) fails, fall back to a linear scan of the full
-      // entries list — mirrors KanbanColumn's two-tier drop pattern.
-      const entries = item.paths
-        .map(
-          (p) =>
-            (resolveEntry ? resolveEntry(p) : undefined) ??
-            allEntries.find((e) => e.path === p)
-        )
-        .filter((e): e is DirEntry => Boolean(e));
-      for (const e of entries) onDropEntry(e, dayKey);
-    },
-    collect: (monitor) => ({
-      isOver: monitor.isOver(),
-      canDrop: monitor.canDrop(),
-    }),
-  }));
-  // Combine the forwarded scroller ref with the drop target ref via
-  // a stable callback so both consumers see the same DOM node.
-  //
-  // react-dnd v16's `dropRef` is a CONNECT FUNCTION — `dropTarget(node)`
-  // from `TargetConnector` — that accepts a DOM node (or ref) and
-  // registers it with the dnd backend. It's a regular callback, not
-  // a ref object, so we just call it directly.
-  const setScrollerNode = useCallback(
-    (node: HTMLDivElement | null) => {
-      scrollerRef.current = node;
-      dropRef(node);
-    },
-    [scrollerRef, dropRef]
-  );
+  const { dropRef, setScrollerNode } = useTimelineDropTarget({
+    scrollerRef,
+    readOnly,
+    entries: allEntries,
+    resolveEntry,
+    onDropEntry,
+  });
 
   if (scheduled.length === 0) {
     return (
-      <Box
-        data-testid="gantt-scroll"
-        ref={(node: HTMLDivElement | null) => { dropRef(node); }}
-        sx={{
-          flex: 1,
-          minHeight: 0,
-          minWidth: 0,
-          bgcolor: 'background.default',
-          position: 'relative',
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'center',
-        }}
-      >
-        {/* P0 #3: empty-state with vs without Triage. The "with Triage"
-            branch tells the user the next concrete action — drag a card
-            onto the timeline — which is far more useful than the bare
-            "no tasks" message. */}
-        <Typography
-          variant="body2"
-          color="text.secondary"
-          data-testid={
-            hasTriageHint ? 'gantt-empty-with-triage' : 'gantt-empty-no-triage'
-          }
-        >
-          {hasTriageHint ? t('ganttNoTasksHint') : t('ganttNoTasks')}
-        </Typography>
-      </Box>
+      <GanttTimelineEmptyState
+        dropRef={dropRef}
+        hasTriageHint={hasTriageHint}
+        t={t}
+      />
     );
   }
 
@@ -580,149 +293,18 @@ export default function GanttTimeline({
             (displayRows.length + (hiddenLaneCount > 0 ? 1 : 0)) * ROW_HEIGHT,
         }}
       >
-        {/* Tick row — day/week/month labels. Absolute inside the chart
-            so it scrolls horizontally with the bars. */}
-        <Box
-          data-testid="gantt-ticks"
-          sx={{
-            position: 'sticky',
-            top: 0,
-            left: 0,
-            zIndex: 3,
-            height: TICK_HEIGHT,
-            bgcolor: 'background.paper',
-            borderBottom: 1,
-            borderColor: 'divider',
-            ml: `${THUMB_COL_WIDTH}px`,
-          }}
-        >
-          {ticks.map((tick, i) => (
-            <Box
-              key={`${tick.key}-${i}`}
-              data-testid={`gantt-tick-${tick.key}`}
-              sx={{
-                position: 'absolute',
-                left: tick.offsetPx,
-                top: 0,
-                height: '100%',
-                px: 0.5,
-                borderLeft: 1,
-                borderColor: 'divider',
-                fontSize: 11,
-                color: 'text.secondary',
-                whiteSpace: 'nowrap',
-                userSelect: 'none',
-              }}
-            >
-              {tick.label}
-            </Box>
-          ))}
-        </Box>
+        <GanttTimelineTicks ticks={ticks} todayX={todayX} />
 
-        {/* Today marker — sits between the ticks row and the rows so it
-            visually crosses the row backgrounds. zIndex 2 — above rows
-            so it's visible while bar colors don't fight it. */}
-        <Box
-          data-testid="gantt-today-line"
-          aria-hidden
-          sx={{
-            position: 'absolute',
-            top: 0,
-            bottom: 0,
-            left: THUMB_COL_WIDTH + todayX,
-            width: 2,
-            bgcolor: TODAY_LINE_COLOR,
-            pointerEvents: 'none',
-            zIndex: 3,
-          }}
+        {/* Swim-lane headers sit at the top of every lane (the first one
+            included), at the top edge of the lane's first row. */}
+        <GanttTimelineLaneHeaders
+          visibleScheduled={visibleScheduled}
+          renderRangeV2={renderRangeV2}
+          displayRows={displayRows}
+          swimLanes={swimLanes}
+          stageColors={stageColors}
+          t={t}
         />
-
-        {/* Task rows — windowed. Only rows whose index is in
-            [renderRange.firstRow, renderRange.lastRow) are mounted.
-            The `top` uses the actual index so the row sits at the
-            correct absolute position even though only a slice is
-            rendered — the inner content's minHeight keeps the
-            scrollbar accurate. */}
-        {/* Swim-lane headers (P0 #1): a thin label strip rendered at
-            the TOP of EVERY lane (including the first — without that
-            fix the user only saw headers for lanes 2+, not lane 0).
-            Occupies the 18 px between the previous lane's last row
-            (or the tick row, for the first lane) and this lane's
-            first row — no overlap with row content. The 1px top
-            border doubles as the lane separator. Layout:
-              top    = TICK_HEIGHT + i*ROW_HEIGHT - 18
-              height = 18
-              so the bottom edge sits exactly at the row's top edge.
-            Pl = THUMB_COL_WIDTH + 8 so the chip + label start past
-            the sticky thumb column. */}
-        {visibleScheduled.map((displayRow, sliceIdx) => {
-          const i = renderRangeV2.firstRow + sliceIdx;
-          // Mark the FIRST visible row as a lane start too — without
-          // this the first lane never gets a header (since the
-          // boundary set only records "index where laneIndex
-          // CHANGES", which can't fire at index 0).
-          const prevVisibleIdx = i - 1;
-          const isLaneStart =
-            prevVisibleIdx < 0 ||
-            displayRows[prevVisibleIdx]?.laneIndex !== displayRow.laneIndex;
-          if (!isLaneStart) return null;
-          const laneValue = swimLanes[displayRow.laneIndex]?.value ?? null;
-          const laneColor = stageColors.get(laneValue);
-          const laneLabel = laneValue
-            ? tagDisplayLabel(laneValue, t)
-            : t('ganttNoStageLane');
-          return (
-            <Box
-              key={`lane-divider-${i}`}
-              data-testid={`gantt-lane-divider-${displayRow.laneIndex}`}
-              sx={{
-                position: 'absolute',
-                top: TICK_HEIGHT + i * ROW_HEIGHT - 18,
-                left: 0,
-                right: 0,
-                height: 18,
-                bgcolor: 'background.paper',
-                borderTop: 1,
-                borderColor: 'divider',
-                zIndex: 2,
-                pointerEvents: 'none',
-                display: 'flex',
-                alignItems: 'center',
-                pl: `${THUMB_COL_WIDTH + 8}px`,
-                pr: 1,
-                gap: 1,
-              }}
-            >
-              {/* Stage color chip — same color the rows are tinted
-                  with, so the user can map "lane name → row color"
-                  at a glance. */}
-              <Box
-                data-testid={`gantt-lane-chip-${displayRow.laneIndex}`}
-                sx={{
-                  width: 10,
-                  height: 10,
-                  borderRadius: '50%',
-                  bgcolor: laneColor ?? 'text.disabled',
-                  flexShrink: 0,
-                }}
-              />
-              <Typography
-                variant="caption"
-                sx={{
-                  color: 'text.secondary',
-                  fontWeight: 600,
-                  fontSize: 11,
-                  lineHeight: 1,
-                  whiteSpace: 'nowrap',
-                  overflow: 'hidden',
-                  textOverflow: 'ellipsis',
-                }}
-              >
-                {laneLabel}
-              </Typography>
-            </Box>
-          );
-        })}
 
         {/* Task rows — windowed. Each visible row is annotated with
             its lane + the lane's color so the row can tint its own
@@ -775,226 +357,17 @@ export default function GanttTimeline({
             />
           );
         })}
-
-        {/* Hidden-lane placeholder (P0 #1 + P0 #5/#6): when at least
-            one lane's rows are all filtered out, render a single
-            collapsed row below the chart saying "<N> stages hidden".
-            Keeps the user oriented ("those lanes still exist, just
-            narrowed"). Only shown when the user has actively narrowed
-            — see `hiddenLaneCount`'s guard above. */}
-        {hiddenLaneCount > 0
-          ? (() => {
-              const placeholderIdx = displayRows.length;
-              // Only render when the placeholder is within the
-              // windowed slice (cheap optimization for big dirs).
-              if (
-                placeholderIdx < renderRangeV2.firstRow ||
-                placeholderIdx >= renderRangeV2.lastRow
-              ) {
-                return null;
-              }
-              const top = TICK_HEIGHT + placeholderIdx * ROW_HEIGHT;
-              return (
-                <Box
-                  data-testid="gantt-hidden-lane-placeholder"
-                  sx={{
-                    position: 'absolute',
-                    top,
-                    left: 0,
-                    right: 0,
-                    height: ROW_HEIGHT,
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                    bgcolor: 'action.hover',
-                    color: 'text.secondary',
-                    borderTop: 1,
-                    borderColor: 'divider',
-                    borderBottom: 1,
-                    pointerEvents: 'none',
-                  }}
-                >
-                  <Typography variant="caption">
-                    {t('ganttLaneHidden', { count: hiddenLaneCount })}
-                  </Typography>
-                </Box>
-              );
-            })()
-          : null}
+      <GanttTimelineHiddenLanePlaceholder
+        hiddenLaneCount={hiddenLaneCount}
+        displayRows={displayRows}
+        renderRangeV2={renderRangeV2}
+        t={t}
+      />
       </Box>
     </Box>
   );
 }
 
-// ─── Helpers ───────────────────────────────────────────────────────────
-
-interface Tick {
-  key: string;
-  offsetPx: number;
-  label: string;
-}
-
-/**
- * Build the tick-marker array for a given scale + zoom. Day-ticks for
- * `day` zoom (every day) and `week` zoom (every 7th day). For
- * `month` zoom — or whenever the range exceeds ~2 years — collapse to
- * month markers so the tick row stays readable.
- */
-function buildTicks(scale: GanttScale, zoom: GanttZoom): Tick[] {
-  const px = PX_PER_DAY[zoom];
-  const out: Tick[] = [];
-  if (scale.totalDays > 730 || zoom === 'month') {
-    // Monthly ticks.
-    const [yStr, mStr] = scale.startKey.split('-');
-    let y = Number(yStr);
-    let m = Number(mStr);
-    // `while (true) { … if (…) break; }` — the loop is naturally bounded
-    // by the scale end; a `for` would need a synthesized `endYear` /
-    // `endMonth` here, which is more brittle. (ESLint's `no-constant-condition`
-    // lets a literal `while (true)` through on its own since v9.)
-
-
-    while (true) {
-      const key = `${y}-${String(m).padStart(2, '0')}-01`;
-      const offsetDays = daysSincePure(scale.startKey, key);
-      if (offsetDays >= scale.totalDays) break;
-      const monthLabel = `${y}-${String(m).padStart(2, '0')}`;
-      out.push({
-        key,
-        offsetPx: offsetDays * px,
-        label: monthLabel,
-      });
-      m += 1;
-      if (m > 12) { m = 1; y += 1; }
-    }
-    return out;
-  }
-  // Day ticks (week zoom: every 7th, day zoom: every day).
-  const step = zoom === 'week' ? 7 : 1;
-  for (let i = 0; i < scale.totalDays; i += step) {
-    const key = addDaysKeyPure(scale.startKey, i);
-    out.push({ key, offsetPx: i * px, label: formatTickLabel(key, zoom) });
-  }
-  return out;
-}
-
-function formatTickLabel(key: string, zoom: GanttZoom): string {
-  if (zoom === 'week') return key.slice(5); // MM-DD
-  return key.slice(8); // DD
-}
-
-function daysSincePure(anchor: string, target: string): number {
-  const a = new Date(`${anchor}T00:00:00Z`).getTime();
-  const t = new Date(`${target}T00:00:00Z`).getTime();
-  return Math.round((t - a) / 86_400_000);
-}
-
-function addDaysKeyPure(key: string, n: number): string {
-  const d = new Date(`${key}T00:00:00Z`);
-  d.setUTCDate(d.getUTCDate() + n);
-  const y = d.getUTCFullYear();
-  const m = String(d.getUTCMonth() + 1).padStart(2, '0');
-  const day = String(d.getUTCDate()).padStart(2, '0');
-  return `${y}-${m}-${day}`;
-}
-
-/**
- * Convert a viewport-relative pointer X into a YYYY-MM-DD key under the
- * current scale, for use by the drop handler. Returns `null` when the
- * cursor is over the thumb column or past the scale's right edge —
- * callers should treat null as "no valid drop day" and bail.
- *
- * The math:
- *   - `clientX - rect.left` → cursor X within the scroller viewport
- *   - `+ scroller.scrollLeft` → cursor X within the scroller's inner
- *     content (the chart's day-0 anchor sits at THUMB_COL_WIDTH here)
- *   - `- THUMB_COL_WIDTH` → cursor X relative to chart's day 0
- *   - `/ pxPerDay` and `floor` → half-open day index (matches the
- *     same `Math.floor` / `[0, totalDays)` clamp
- *     `dayKeyAtClientX` uses in renderer/domain/gantt.ts)
- *   - clamped to `[0, scale.totalDays - 1]`
- *
- * Exported so unit tests can verify the math without standing up the
- * full DOM + react-dnd HTML5Backend pipeline.
- */
-export function dayKeyFromClientX(
-  clientX: number,
-  scrollerEl: HTMLElement,
-  scale: GanttScale,
-  pxPerDay: number
-): string | null {
-  const rect = scrollerEl.getBoundingClientRect();
-  const cursorWithinScroller = clientX - rect.left + scrollerEl.scrollLeft;
-  const cursorWithinChart = cursorWithinScroller - THUMB_COL_WIDTH;
-  if (cursorWithinChart < 0) return null; // over thumb column or before day 0
-  const rawDay = Math.floor(cursorWithinChart / pxPerDay);
-  if (rawDay < 0 || rawDay >= scale.totalDays) return null; // past right edge
-  return addDaysKeyPure(scale.startKey, rawDay);
-}
-
-// ─── Vertical windowing ─────────────────────────────────────────────────
-
-/** Fallback viewport height when the scroller hasn't been laid out
- *  yet (e.g., during the very first render before ResizeObserver
- *  fires). 600 px is a reasonable middle-of-the-road default — most
- *  Gantt usage shows 8-10 rows at 72 px each. */
-const DEFAULT_VIEWPORT_HEIGHT = 600;
-
-/** Extra rows to mount above and below the visible viewport. Trades
- *  a bit of extra DOM (at most 2 × ROW_OVERSCAN rows) for
- *  scroll-smoothness — without overscan, scrolling fast would briefly
- *  expose a row "popping in" at the viewport edge. 3 rows on each
- *  side ≈ 216 px ≈ 1 viewport of slack at typical sizes. */
-export const ROW_OVERSCAN = 3;
-
-/**
- * Compute the inclusive-exclusive row range to render for a given
- * vertical scroll state. Pure function — exposed for unit tests so
- * the math can be verified without standing up jsdom + react-dnd.
- *
- * Coordinate system: row i sits at `top = TICK_HEIGHT + i * ROW_HEIGHT`
- * within the scroller's inner content. So the scroller's `scrollTop`
- * 0 corresponds to row 0 just below the tick row.
- *
- * @param scrollTop      current scroller.scrollTop
- * @param viewportHeight current scroller.clientHeight
- * @param totalRows      total scheduled rows (so the result never
- *                       exceeds the data)
- * @param rowHeight      constant height of each row in px
- * @param overscan       extra rows above + below the viewport (≥ 0)
- * @returns              `{ firstRow, lastRow }` — lastRow is
- *                       exclusive (use as `slice(firstRow, lastRow)`)
- */
-export function computeRenderRange(
-  scrollTop: number,
-  viewportHeight: number,
-  totalRows: number,
-  rowHeight: number,
-  overscan: number
-): { firstRow: number; lastRow: number } {
-  if (totalRows <= 0) {
-    return { firstRow: 0, lastRow: 0 };
-  }
-  // First visible row = the first row whose bottom edge is at or below
-  // the viewport's top edge. Subtract TICK_HEIGHT because row 0 sits at
-  // top=TICK_HEIGHT. Floor + overscan → render slightly above so
-  // fast upward scrolls don't flash an empty gap.
-  const firstVisible = Math.max(
-    0,
-    Math.floor((scrollTop - TICK_HEIGHT) / rowHeight) - overscan
-  );
-  // Last visible row = first row whose top edge is below the viewport's
-  // bottom edge. ceil + overscan → render slightly below so fast
-  // downward scrolls don't flash an empty gap.
-  const lastVisibleExclusive = Math.min(
-    totalRows,
-    Math.ceil((scrollTop + viewportHeight - TICK_HEIGHT) / rowHeight) +
-      overscan +
-      1
-  );
-  // Always render at least one row when totalRows > 0 (defensive —
-  // a viewport of 0 height would otherwise produce an empty slice
-  // which makes the chart look broken).
-  const lastRow = Math.max(firstVisible + 1, lastVisibleExclusive);
-  return { firstRow: firstVisible, lastRow };
-}
+// Kept here for the callers that import them from the timeline module.
+export { computeRenderRange, ROW_OVERSCAN } from './timelineLayout';
+export { dayKeyFromClientX } from './timelineTicks';
