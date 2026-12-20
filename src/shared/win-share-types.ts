@@ -129,8 +129,10 @@ export interface WinShareApplyResult {
   /**
    * Set when Windows took the changes but something around them did not
    * work — a description file other WhaleTag users rely on
-   * (`<folder>/.whale/wss.json`) could not be written or removed, or an
-   * account could not be deleted. The sharing itself works.
+    * (`<folder>/.whale/wss.json`) could not be written or removed, or an
+   * account could not be deleted, or a folder that was only to lose its
+   * grants is reached through a link now and was left as it is (docs/22
+   * §5, `skipped`). The sharing itself works.
    */
   warning: string | null;
 }

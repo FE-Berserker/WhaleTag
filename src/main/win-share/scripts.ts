@@ -112,6 +112,11 @@ $result | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath (Join-Path $PSScrip
  * UAC prompt takes to replace the folder, or a folder above it, by a link to
  * somewhere else, and the hash guard binds the input file, not the folder it
  * names. A link anywhere above is a changed folder, and is refused.
+ * The folders that only lose grants (`removeShares`, `keptShares[].path`,
+ * the `$leaving` list) are not worth a refused run: a link above one of them
+ * (the same swap, during the same prompt) means `icacls` would edit the ACL
+ * of wherever the link points, so that folder is left exactly as it is and
+ * the run reports it in `skipped`; the next apply without the link does it.
  *
  * Everything is checked before anything changes, so a draft with a mistake
  * costs no change at all; then the accounts are made, then the shares, then
@@ -149,6 +154,8 @@ $repointed = New-Object System.Collections.ArrayList
 # Every share and folder a grant of this run may touch, for undoing a failed run.
 $allShares = New-Object System.Collections.ArrayList
 $allFolders = New-Object System.Collections.ArrayList
+# Folders that were to lose grants but are reached through a link now.
+$skipped = New-Object System.Collections.ArrayList
 
 function Invoke-Step([string]$Description, [scriptblock]$Action, [object[]]$StepArguments = @()) {
     if ($dryRun) { $plan.Add($Description) | Out-Null; return }
@@ -184,6 +191,18 @@ function Get-LinkAbove([string]$Folder) {
 }
 function Add-Folder([string]$Folder) {
     if ($Folder.Length -gt 0) { $allFolders.Add($Folder) | Out-Null }
+}
+function Test-RemovalFolder([string]$Folder) {
+    # Only for a folder about to lose grants, never one about to be shared
+    # (that is refused in step 1). A link above it means the grant removal
+    # would land on the link's target: leave the folder alone and say so.
+    $link = Get-LinkAbove $Folder
+    if ($link) {
+        $message = $Folder + ' is reached through a link now (' + $link + '); its grants were left as they are'
+        if ($skipped.IndexOf($message) -lt 0) { $skipped.Add($message) | Out-Null }
+        return $false
+    }
+    return $true
 }
 function Remove-FolderGrant([string]$Account, [string]$Folder, [string]$What) {
     # Steps take their values as arguments: the script block runs in its own scope.
@@ -329,7 +348,7 @@ try {
                         }
                     }
                 }
-                if ($sp.Length -gt 0 -and (Test-Path -LiteralPath $sp -PathType Container)) { Remove-FolderGrant $rn $sp $sp }
+                if ($sp.Length -gt 0 -and (Test-Path -LiteralPath $sp -PathType Container) -and (Test-RemovalFolder $sp)) { Remove-FolderGrant $rn $sp $sp }
             }
             $lu = Get-LocalUser -Name $rn -ErrorAction SilentlyContinue
             if (Test-ManagedUser $lu $rn) {
@@ -367,6 +386,7 @@ try {
                 foreach ($s in $sharesToSync) { if ([string]$s.path -eq $gone) { $stillShared = $true } }
                 # No folder twice, none a staying share still shares, none that is gone already.
                 if ($stillShared -or -not (Test-Path -LiteralPath $gone -PathType Container)) { continue }
+                if (-not (Test-RemovalFolder $gone)) { continue }
                 foreach ($a in $pool) {
                     $an = [string]$a
                     if (-not (Test-AccountName $an)) { continue }
@@ -434,7 +454,7 @@ if (-not $dryRun -and $errors.Count -gt 0 -and ($createdShares.Count -gt 0 -or $
     }
 }
 
-[ordered]@{ ok = ($errors.Count -eq 0); computerName = [Environment]::MachineName; dryRun = $dryRun; plan = @($plan); errors = @($errors); rolledBack = $rolledBack; rollbackErrors = @($rollbackErrors) } | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $dir 'result.json') -Encoding UTF8
+[ordered]@{ ok = ($errors.Count -eq 0); computerName = [Environment]::MachineName; dryRun = $dryRun; plan = @($plan); errors = @($errors); rolledBack = $rolledBack; rollbackErrors = @($rollbackErrors); skipped = @($skipped) } | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $dir 'result.json') -Encoding UTF8
 `;
 
 /**

@@ -180,6 +180,45 @@ describe('win-share PowerShell scripts', () => {
     assert.deepEqual(run.result.plan, [], 'nothing is planned or done for a refused draft');
   });
 
+  it('APPLY_SCRIPT leaves the grants of a link-reached folder alone when only removing', skip, async () => {
+    // A folder that only loses grants is not worth a refused run (the user
+    // would see the same prompt again for the same refusal): swapped for a
+    // link during the prompt, the removal would have edited the link's
+    // target, so that folder is skipped and the run says so instead.
+    const target = fs.mkdtempSync(path.join(dir, 'target-'));
+    const link = path.join(dir, 'link-skip');
+    fs.symlinkSync(target, link, 'junction');
+    const plain = fs.mkdtempSync(path.join(dir, 'plain-'));
+    const account = 'wt_skip_user';
+    const run = await runPowerShellScript({
+      script: APPLY_SCRIPT,
+      input: {
+        dryRun: true,
+        accounts: [account],
+        shares: [],
+        removeShares: [{ name: 'WhaleTagGone', path: link }],
+        users: [],
+        removeUsers: [account],
+        keptShares: [
+          { name: 'WhaleTagDocs', path: link },
+          { name: 'WhaleTagPlain', path: plain },
+        ],
+        share: null,
+      },
+    });
+    assert.ok(run.result, run.stderr || 'apply script wrote no result');
+    assert.equal(run.result.ok, true, JSON.stringify(run.result.errors));
+    const plan = run.result.plan as string[];
+    assert.deepEqual(
+      plan.filter((step) => step.startsWith('Remove NTFS grant')),
+      [`Remove NTFS grant for ${account} on ${plain}`],
+      'only the real folder loses its grant'
+    );
+    assert.deepEqual(run.result.skipped, [
+      `${link} is reached through a link now (${link}); its grants were left as they are`,
+    ]);
+  });
+
   it('NAME_RULES_SCRIPT judges names exactly as win-share-rules.ts does', skip, async () => {
     // Every printable ASCII character on its own and between two letters,
     // the length edges, the reserved names in both cases, and a few

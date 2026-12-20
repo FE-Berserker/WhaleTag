@@ -547,6 +547,9 @@ async function applyWinShareUnlocked(raw: unknown): Promise<WinShareApplyResult>
   }
 
   // Nothing to ask Windows for when the list of shared folders simply stays empty.
+  // A folder the script left alone because it is reached through a link now
+  // (`skipped`, docs/22 §5) is not a failure: everything else was applied.
+  const skipped: string[] = [];
   if (
     input.shares.length > 0 ||
     input.removeShares.length > 0 ||
@@ -564,6 +567,7 @@ async function applyWinShareUnlocked(raw: unknown): Promise<WinShareApplyResult>
       return { cancelled: true, status: await getWinShareStatus(), warning: null };
     }
     if (!run.result || run.result.ok !== true) throw new Error(describeFailure(run));
+    skipped.push(...asArray(run.result.skipped).map(String).filter(Boolean));
   }
 
   // The keep-awake switch (docs/22 §3.7) is not decided by an apply: the
@@ -573,8 +577,12 @@ async function applyWinShareUnlocked(raw: unknown): Promise<WinShareApplyResult>
   // The access users' rights may have changed: the next write asks again.
   forgetWritableProbes();
   const status = await getWinShareStatus();
-  const warning = await syncShareDescriptors(next, previous, status.computerName);
-  return { cancelled: false, status, warning };
+  const descriptorWarning = await syncShareDescriptors(next, previous, status.computerName);
+  return {
+    cancelled: false,
+    status,
+    warning: [descriptorWarning, ...skipped].filter(Boolean).join('; ') || null,
+  };
 }
 
 /**

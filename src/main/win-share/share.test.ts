@@ -782,6 +782,27 @@ describe('applyWinShare', () => {
     assert.deepEqual(config.getWinShareConfig(), { users: [], shares: [] });
   });
 
+  it('reports a folder the script left alone as a warning, not a failure', skip, async () => {
+    // The elevated script skips a folder that only loses grants when it is
+    // reached through a link now (docs/22 §5): everything else was applied,
+    // so the run is a success that carries the note.
+    const skipped = `${real(folder)} is reached through a link now (${real(folder)}\\..\\link); its grants were left as they are`;
+    await config.saveWinShareConfig({
+      users: [{ name: 'reader' }, { name: 'gone' }],
+      shares: [{ folderPath: real(folder), shareName: 'Docs', users: [{ name: 'reader', permission: 'read' }] }],
+    });
+    runImpl = async (call) =>
+      call.script === scripts.STATUS_SCRIPT
+        ? okStatusResult({
+            accounts: [{ name: 'reader', exists: true, enabled: true, managed: true }],
+          })
+        : okStatusResult({ dryRun: false, plan: ['Delete local user gone'], skipped: [skipped] });
+    const result = await mod.applyWinShare({ kind: 'users', users: [{ name: 'reader' }] });
+    assert.equal(result.cancelled, false);
+    assert.deepEqual(result.status.config.users, [{ name: 'reader' }]);
+    assert.equal(result.warning, skipped);
+  });
+
   it('runs one apply at a time: a second request reads the list only after the first wrote it', skip, async () => {
     // The first apply sits at its UAC prompt until the test lets it go.
     let release = (): void => {};
