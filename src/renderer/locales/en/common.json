@@ -180,6 +180,7 @@
   "viewDepth": "Depth",
   "viewDepthHint": "1 = current folder only; 2-5 includes subfolders up to N levels",
   "recursiveEntriesTruncated": "Showing the first {{limit}} files — some deeper subfolders were omitted.",
+  "flatEntriesTruncated": "This folder holds more than {{limit}} items. Showing the first {{limit}} by name — use search or open a subfolder to reach the rest.",
   "sidecarIssuesWarning_one": "{{count}} directory has sidecar metadata that could not be read.",
   "sidecarIssuesWarning_other": "{{count}} directories have sidecar metadata that could not be read.",
   "sidecarRecoverTitle": "Back up and recover corrupt metadata?",

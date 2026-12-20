@@ -32,8 +32,10 @@ let readSidecarsDetailedImpl:
 /** Watcher subscriptions the provider holds right now. */
 let dirChangedListeners: Array<(ev: { rootPath: string; paths: string[] }) => void> = [];
 /** Overridable so a test can hold one directory's listing pending. */
-let listDirectoryImpl: (dirPath: string) => Promise<DirEntry[]> = async () =>
-  entries;
+let listDirectoryImpl: (
+  dirPath: string,
+  options?: { limit?: number }
+) => Promise<DirEntry[]> = async () => entries;
 /** Folder-meta writes issued by the provider (view mode / entry size). */
 let metaWrites: { dirPath: string; patch: Record<string, unknown> }[] = [];
 /** When set, writeFolderMeta rejects with this error. */
@@ -81,7 +83,8 @@ before(() => {
   cleanupDom = globalJsdom();
   injectMock('-/services/ipc-api', {
     ipcApi: {
-      listDirectory: (dirPath: string) => listDirectoryImpl(dirPath),
+      listDirectory: (dirPath: string, options?: { limit?: number }) =>
+        listDirectoryImpl(dirPath, options),
       readSidecarsDetailed: async (dirPath: string, names: string[]) => {
         depthCalls.push([dirPath, names]);
         if (sidecarsFailure) throw sidecarsFailure;
@@ -175,6 +178,59 @@ function renderProvider() {
     </Provider>
   );
 }
+
+describe('DirectoryContentContextProvider flat listing cap', () => {
+  const { MAX_DIRECTORY_ENTRIES } = require_(
+    '../../shared/recursive-limits'
+  ) as typeof import('../../shared/recursive-limits');
+
+  it('asks the main process for at most MAX_DIRECTORY_ENTRIES entries', async () => {
+    const calls: unknown[][] = [];
+    listDirectoryImpl = (dirPath: string, options?: { limit?: number }) => {
+      calls.push([dirPath, options]);
+      return Promise.resolve([]);
+    };
+    renderProvider();
+    await waitFor(() => assert.equal(calls.length, 1));
+    assert.deepEqual(calls[0], [currentDir, { limit: MAX_DIRECTORY_ENTRIES }]);
+  });
+
+  it('flags a flat listing that came back at the cap', async () => {
+    entries = Array.from({ length: MAX_DIRECTORY_ENTRIES }, (_, i) =>
+      entry(currentDir, `f${i}.txt`)
+    );
+    renderProvider();
+    await waitFor(() => assert.equal(observed?.entries.length, MAX_DIRECTORY_ENTRIES));
+    assert.equal(observed?.flatTruncated, true);
+  });
+
+  it('clears the flag below the cap and when the last location is removed', async () => {
+    entries = Array.from({ length: MAX_DIRECTORY_ENTRIES }, (_, i) =>
+      entry(currentDir, `f${i}.txt`)
+    );
+    const view = renderProvider();
+    await waitFor(() => assert.equal(observed?.flatTruncated, true));
+    // Navigate to a directory with fewer entries than the cap.
+    entries = [entry(currentDir, 'only.txt')];
+    await observed?.refresh();
+    await waitFor(() => assert.equal(observed?.entries.length, 1));
+    assert.equal(observed?.flatTruncated, false);
+    // Losing the last location (`currentDirectoryPath` → '') resets it too.
+    entries = Array.from({ length: MAX_DIRECTORY_ENTRIES }, (_, i) =>
+      entry(currentDir, `f${i}.txt`)
+    );
+    await observed?.refresh();
+    await waitFor(() => assert.equal(observed?.flatTruncated, true));
+    currentDir = '';
+    view.rerender(
+      <Provider>
+        <Probe />
+      </Provider>
+    );
+    await waitFor(() => assert.equal(observed?.entries.length, 0));
+    assert.equal(observed?.flatTruncated, false);
+  });
+});
 
 describe('DirectoryContentContextProvider sidecar issues', () => {
   it('exposes depth-one issues and healthy tags, then clears issues on refresh', async () => {

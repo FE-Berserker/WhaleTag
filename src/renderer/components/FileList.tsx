@@ -66,7 +66,10 @@ import FileListHeader, {
 } from '-/components/FileListHeader';
 import { TagChipContextMenu } from '-/components/entry-menu/TagChipContextMenu';
 import { isImageFile } from '../../shared/whale-meta';
-import { MAX_RECURSIVE_ENTRIES } from '../../shared/recursive-limits';
+import {
+  MAX_DIRECTORY_ENTRIES,
+  MAX_RECURSIVE_ENTRIES,
+} from '../../shared/recursive-limits';
 import { mediaPlaylist } from '../domain/gallery';
 import { filterEntriesByTag } from '../domain/file-list-filter';
 import { DEFAULT_KEYBINDINGS } from '../domain/keybindings';
@@ -133,6 +136,7 @@ function FileList() {
     loading,
     error,
     recursiveTruncated,
+    flatTruncated = false,
     sidecarIssues = [],
     sort,
     setSort,
@@ -984,6 +988,13 @@ function FileList() {
         <Alert severity="warning" sx={{ borderRadius: 0 }}>
           {t('recursiveEntriesTruncated', {
             limit: new Intl.NumberFormat(i18n.language).format(MAX_RECURSIVE_ENTRIES),
+          })}
+        </Alert>
+      ) : null}
+      {flatTruncated ? (
+        <Alert severity="warning" sx={{ borderRadius: 0 }}>
+          {t('flatEntriesTruncated', {
+            limit: new Intl.NumberFormat(i18n.language).format(MAX_DIRECTORY_ENTRIES),
           })}
         </Alert>
       ) : null}

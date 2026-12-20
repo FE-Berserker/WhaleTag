@@ -666,6 +666,40 @@ describe('read-side allowedRoots guards', () => {
     );
   });
 
+  it('fs:listDirectory honours options.limit and rejects a bad limit', async () => {
+    for (let i = 0; i < 5; i += 1) {
+      await fsp.writeFile(path.join(root, `lim-${i}.txt`), 'x');
+    }
+    const handler = rig.ipcHandlers.get('fs:listDirectory')!;
+    // Without a limit the whole directory comes back.
+    const all = (await handler({}, root)) as { name: string }[];
+    assert.equal(all.filter((e) => e.name.startsWith('lim-')).length, 5);
+    // With a limit only that many names are stat'ed / returned, in order.
+    const limited = (await handler({}, root, { limit: 2 })) as { name: string }[];
+    assert.equal(limited.length, 2);
+    assert.deepEqual(
+      limited.map((e) => e.name),
+      ['lim-0.txt', 'lim-1.txt']
+    );
+    // A limit at or above the entry count returns everything.
+    const plenty = (await handler({}, root, { limit: 50 })) as { name: string }[];
+    assert.equal(plenty.length, all.length);
+    // An unusable limit must not silently hide the directory.
+    for (const bad of [Number.NaN, Number.POSITIVE_INFINITY]) {
+      await assert.rejects(
+        async () => handler({}, root, { limit: bad }),
+        /invalid limit/,
+        `limit ${String(bad)}`
+      );
+    }
+    // A negative or fractional limit is clamped to one whole entry rather
+    // than returning nothing.
+    for (const clamped of [-1, 0, 0.5]) {
+      const one = (await handler({}, root, { limit: clamped })) as { name: string }[];
+      assert.equal(one.length, 1, `limit ${clamped}`);
+    }
+  });
+
   it('folderMeta:read reads inside an allowed root and refuses outside', async () => {
     const handler = rig.ipcHandlers.get('folderMeta:read')!;
     const inside = (await handler({}, root)) as Record<string, unknown>;

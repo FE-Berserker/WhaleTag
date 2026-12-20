@@ -58,12 +58,13 @@ type DirectoryContentContextValue = DirectoryContentMetaValue & DirectoryUIValue
 
 **视图消费**:
 
-- 深度 = 1：走 `listDirectory` + 单 `ipcApi.readSidecarsDetailed(dir, names)`，只读取当前目录。
+- 深度 = 1：走 `listDirectory(dirPath, { limit: MAX_DIRECTORY_ENTRIES })` + 单 `ipcApi.readSidecarsDetailed(dir, names)`，只读取当前目录；返回条数达到上限时 context 的 `flatTruncated` 为 true(见性能护栏)。
 - 深度 > 1:走 `listDirectoryRecursive(currentDirectoryPath, { maxDepth: viewDepth })` + 批量 `ipcApi.readSidecardsForPathsDetailed(allPaths)`
 
 **性能护栏**:
 
 - `MAX_RECURSIVE_ENTRIES = 10000` —— 主进程 `listDirectoryRecursive` 切片截断(剩余配额递归)
+- `MAX_DIRECTORY_ENTRIES = 10000`(与递归上限同在 [recursive-limits.ts](../src/shared/recursive-limits.ts))—— 单层 `listDirectory` 的 `options.limit`:主进程只对按名排好序的前 `limit` 个名字做 `stat`,IPC 不再返回整个巨型目录;渲染层以 `entries.length >= MAX_DIRECTORY_ENTRIES` 判定 `flatTruncated`,与 `recursiveTruncated` 并列暴露,`FileList` 用 `flatEntriesTruncated` 文案提示(按名称显示前 N 个,其余用搜索或打开子文件夹)
 - `filterRecursiveEntries` 按相对 root 的完整路径剪枝:`showHiddenFiles=false` 时,隐藏目录及其所有后代不进入 entries 或 sidecar 批量读取,避免出现无父行的文件/幽灵图节点;`.whale` 在任何设置下都剔除(主进程扫描本就跳过它,这里用同一个 `isListedEntryName` 钉住不变量)。平铺列表(`showHiddenFiles=true`)走同一判定
 - `DirectoryContentContextProvider` 内 `useEffect` 200ms 防抖(`setTimeout` + `debouncedDepth` 守卫),拖动 1→5 只触发 1 次递归 IPC
 - `recursiveTruncated: boolean` 在 context 中暴露,由各消费者决定是否展示

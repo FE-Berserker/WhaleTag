@@ -21,7 +21,10 @@ import { geoPointFromTags } from './geo-tag';
  * The definition lives in `src/shared/recursive-limits.ts` because the main
  * process enforces the same cap and must not import renderer code.
  */
-export { MAX_RECURSIVE_ENTRIES } from '../../shared/recursive-limits';
+export {
+  MAX_DIRECTORY_ENTRIES,
+  MAX_RECURSIVE_ENTRIES,
+} from '../../shared/recursive-limits';
 
 /** Apply hidden-file semantics to the complete relative path, not just the
  * basename. Otherwise a hidden directory is removed while its descendants

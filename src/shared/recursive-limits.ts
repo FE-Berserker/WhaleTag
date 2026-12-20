@@ -22,3 +22,21 @@
  * regardless, so 10k is a safe upper bound for one scan.
  */
 export const MAX_RECURSIVE_ENTRIES = 10000;
+
+/**
+ * Hard cap on the number of entries ONE flat directory listing returns
+ * through `fs:listDirectory`.
+ *
+ * The recursive cap above bounds a whole tree, but a single directory holding
+ * 100k files used to go through unbounded: one `stat` per entry on the main
+ * process plus a 100k-entry structured-clone payload for the renderer. The
+ * IPC handler now lists with `limit: MAX_DIRECTORY_ENTRIES` — the main
+ * process stats at most that many names and the renderer decides whether the
+ * result is the whole directory (`length < limit`) or a sample
+ * (`length >= limit`, see the `flatEntriesTruncated` banner in FileList).
+ *
+ * Same number for both layers for the same reason as the recursive cap: the
+ * main process truncates by it and the renderer prints it in the banner, and
+ * two definitions could drift apart silently.
+ */
+export const MAX_DIRECTORY_ENTRIES = 10000;

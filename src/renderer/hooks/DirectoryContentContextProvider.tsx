@@ -25,6 +25,7 @@ import { extractTags } from '-/services/tags';
 import { geoPointFromTags } from '../domain/geo-tag';
 import { createChangeCoalescer } from '../domain/change-coalescer';
 import {
+  MAX_DIRECTORY_ENTRIES,
   MAX_RECURSIVE_ENTRIES,
   filterRecursiveEntries,
 } from '../domain/recursive-entries';
@@ -56,6 +57,10 @@ export interface DirectoryContentMetaValue {
   geoByName: Map<string, { lat: number; lng: number } | null>;
   /** True when the last recursive scan was truncated by `MAX_RECURSIVE_ENTRIES`. */
   recursiveTruncated: boolean;
+  /** True when the last flat listing hit `MAX_DIRECTORY_ENTRIES` and may be
+   *  a sample of a larger directory. Optional for the same reason as
+   *  `sidecarIssues`: lightweight context stubs stay source-compatible. */
+  flatTruncated?: boolean;
   /** Corrupt/unreadable wsd.json files from the latest load. Optional only so
    * existing lightweight context stubs remain source-compatible. */
   sidecarIssues?: SidecarIssue[];
@@ -225,6 +230,7 @@ export function DirectoryContentContextProvider({
     ReadonlyMap<string, SidecarMeta | undefined>
   >(new Map());
   const [recursiveTruncated, setRecursiveTruncated] = useState(false);
+  const [flatTruncated, setFlatTruncated] = useState(false);
   const [sidecarIssues, setSidecarIssues] = useState<SidecarIssue[]>([]);
   // Per-folder view overrides from `.whale/wsm.json`; undefined → use the global
   // default. Reloaded on every directory change.
@@ -270,6 +276,7 @@ export function DirectoryContentContextProvider({
         setRawDirs([]);
         setSidecarsByPath(new Map());
         setRecursiveTruncated(false);
+        setFlatTruncated(false);
         setError(null);
         // The previous load may have set the spinner and then been superseded
         // by this empty-path call; without this reset the loading state sticks
@@ -288,7 +295,12 @@ export function DirectoryContentContextProvider({
         if (!isCurrent()) return;
         if (debouncedDepth <= 1) {
           // Fast path: current dir only. Same behavior as before H.24.
-          const list = await ipcApi.listDirectory(dirPath);
+          // `limit` bounds the main-side `stat` fan-out and the IPC payload;
+          // `length >= limit` is the same "may be a sample" signal the
+          // recursive path reads off `MAX_RECURSIVE_ENTRIES` (docs/15).
+          const list = await ipcApi.listDirectory(dirPath, {
+            limit: MAX_DIRECTORY_ENTRIES,
+          });
           if (!isCurrent()) return;
           // Flat list. `isListedEntryName` is the same predicate the recursive
           // scan and the directory tree use: `.whale` is never listed (it
@@ -298,6 +310,7 @@ export function DirectoryContentContextProvider({
           setRawFiles(visible.filter((e) => !e.isDirectory));
           setRawDirs(visible.filter((e) => e.isDirectory));
           setRecursiveTruncated(false);
+          setFlatTruncated(list.length >= MAX_DIRECTORY_ENTRIES);
 
           // Read sidecars via the existing per-dir IPC. Result is keyed by
           // basename; remap to full path so consumers can `get(entry.path)`.
@@ -589,6 +602,7 @@ export function DirectoryContentContextProvider({
       descByName,
       geoByName,
       recursiveTruncated,
+      flatTruncated,
       sidecarIssues,
     }),
     [
@@ -598,6 +612,7 @@ export function DirectoryContentContextProvider({
       descByName,
       geoByName,
       recursiveTruncated,
+      flatTruncated,
       sidecarIssues,
     ]
   );

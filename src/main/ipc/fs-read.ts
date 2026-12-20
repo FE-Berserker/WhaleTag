@@ -3,6 +3,7 @@ import { loadRecursiveScan } from '../recursive-cache';
 import { assertWithinAllowedRoot } from '../allowed-roots';
 import {
   listDirectory,
+  listDirectoryLimited,
   listDirectoryRecursive,
   readTextFile,
 } from '../services/fs-read';
@@ -22,10 +23,22 @@ export function registerFsReadHandlers(): void {
   // cache into `<dir>/.whale/index-recursive/` — so both are confined exactly
   // like file reads (docs/13 §10). Before 2026-11 they were bare `readdir`
   // calls, which let a compromised renderer enumerate any directory on disk.
-  typedHandle('fs:listDirectory', (_event, dirPath) => {
-    assertWithinAllowedRoot(dirPath);
-    return listDirectory(dirPath);
-  });
+  //
+  // With `options.limit` the listing stats at most `limit` names instead of
+  // every entry (a 100k-file directory is one `readdir` + `limit` stats, and
+  // the IPC payload is bounded by the same number). The renderer passes
+  // `MAX_DIRECTORY_ENTRIES` and reads `length >= limit` as "may be a sample".
+  typedHandle(
+    'fs:listDirectory',
+    (_event, dirPath, options) => {
+      assertWithinAllowedRoot(dirPath);
+      const limit = options?.limit;
+      if (limit !== undefined) {
+        return listDirectoryLimited(dirPath, limit).then((r) => r.entries);
+      }
+      return listDirectory(dirPath);
+    }
+  );
 
   typedHandle(
     'fs:listDirectoryRecursive',

@@ -61,7 +61,12 @@ function invokeChannel<C extends keyof IpcChannels>(
 const whaleApi: WhaleApi = {
   // Read / navigate
   parentDir: (dirPath) => invokeChannel('fs:parentDir', dirPath),
-  listDirectory: (dirPath) => invokeChannel('fs:listDirectory', dirPath),
+  // `options` is omitted from the wire when the caller sends none, so an
+  // uncapped listing keeps the plain `[dirPath]` argument shape.
+  listDirectory: (dirPath, options) =>
+    options === undefined
+      ? invokeChannel('fs:listDirectory', dirPath)
+      : invokeChannel('fs:listDirectory', dirPath, options),
   listDirectoryRecursive: (dirPath, options) =>
     invokeChannel('fs:listDirectoryRecursive', dirPath, options),
   readTextFile: (filePath) => invokeChannel('fs:readTextFile', filePath),

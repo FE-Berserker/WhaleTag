@@ -99,8 +99,15 @@ export async function listDirectory(dirPath: string): Promise<DirEntry[]> {
  */
 export async function listDirectoryLimited(
   dirPath: string,
-  limit: number
+  rawLimit: number
 ): Promise<{ entries: DirEntry[]; total: number }> {
+  // `limit` arrives over IPC from the renderer (or from an MCP caller), so
+  // it is untrusted: a NaN / negative / fractional value would make `slice`
+  // return nothing or an odd count and silently hide the whole directory.
+  if (!Number.isFinite(rawLimit)) {
+    throw new Error(`listDirectoryLimited: invalid limit ${String(rawLimit)}`);
+  }
+  const limit = Math.max(1, Math.floor(rawLimit));
   const dirents = (await fsp.readdir(dirPath, { withFileTypes: true })).filter(
     (d) => !HIDDEN.has(d.name)
   );

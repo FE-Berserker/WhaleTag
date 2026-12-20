@@ -180,7 +180,17 @@ export interface DirChangedEvent {
  * whatever it passes on (paths go through the allowed-roots gate).
  */
 export interface IpcChannels {
-  'fs:listDirectory': { args: [dirPath: string]; result: DirEntry[] };
+  /**
+   * With `limit` the main process stats only the first `limit` names (by the
+   * cheap `readdir` type + name order) and returns at most `limit` entries;
+   * `length >= limit` then means "may be a sample" (docs/15, the flat
+   * counterpart of `MAX_RECURSIVE_ENTRIES`). Without it the listing is
+   * complete but unbounded.
+   */
+  'fs:listDirectory': {
+    args: [dirPath: string, options?: { limit?: number }];
+    result: DirEntry[];
+  };
   'fs:listDirectoryRecursive': {
     args: [dirPath: string, options?: { maxDepth?: number }];
     result: DirEntry[];
