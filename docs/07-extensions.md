@@ -50,14 +50,14 @@ src/extensions/
 
 **发现与注册**:[scripts/build-extensions.js](../scripts/build-extensions.js) 扫描 `src/extensions/*/manifest.json`,Webpack 打包,生成 `registry.json`。
 
-**构建脚本**([scripts/build-extensions.js](../scripts/build-extensions.js)):每次构建都在 `release/app/dist/` 下 `mkdtemp` 出 `.extensions-build-<pid>-XXXX/`,webpack 输出到其中的 `staging/`,CSP / manifest 注入与 `registry.json` 都写完后才**整棵树替换** `dist/extensions`:先把现有的 `dist/extensions` rename 到 `old/`,再把 `staging/` rename 进位(Windows 不能 rename 覆盖已存在的目录,所以是「挪开 → 进位」,进位失败就把 `old/` 挪回去;连挪回去也失败时暂存目录保留,因为 `old/` 是上一次产物仅存的一份,终端会打印它的位置),最后删掉暂存目录。运行中的应用在替换瞬间只会读到旧树或新树,重建期间 `registry.json` 不再缺失;构建失败时 live 树原封不动。暂存目录与 live 树同在一个卷上(每一步都是 rename),每次构建开始时清掉属主进程已不在的暂存目录(Ctrl+C 打断的那一次);rename 遇到杀毒 / 索引器 / 打开句柄造成的瞬时 `EPERM` / `EBUSY` / `EACCES` / `ENOTEMPTY` 按 50 ms × 20 次重试。[builder.json](../resources/builder.json) 把 `dist/.extensions-build-*/**` 排除在安装包之外([docs/14 §5](./14-packaging.md))。
+**构建脚本**([scripts/build-extensions.js](../scripts/build-extensions.js)):每次构建都在 `release/app/dist/` 下 `mkdtemp` 出 `.extensions-build-<pid>-XXXX/`,webpack 输出到其中的 `staging/`,CSP / manifest 注入与 `registry.json` 都写完后才**整棵树替换** `dist/extensions`:先把现有的 `dist/extensions` rename 到 `old/`,再把 `staging/` rename 进位(Windows 不能 rename 覆盖已存在的目录,所以是「挪开 → 进位」,进位失败就把 `old/` 挪回去;连挪回去也失败时暂存目录保留,因为 `old/` 是上一次产物仅存的一份——终端会打印它的位置,到下一次成功发布之后才清掉),最后删掉暂存目录。运行中的应用在替换瞬间只会读到旧树或新树,重建期间 `registry.json` 不再长时间缺失(只在两次 rename 之间不存在,重试时最长约 1 秒);构建失败时 live 树原封不动。暂存目录与 live 树同在一个卷上(每一步都是 rename),每次构建开始时清掉属主进程已不在的暂存目录(Ctrl+C 打断的那一次);rename 遇到杀毒 / 索引器 / 打开句柄造成的瞬时 `EPERM` / `EBUSY` / `EACCES` / `ENOTEMPTY` 按 50 ms × 20 次重试。[builder.json](../resources/builder.json) 把 `dist/.extensions-build-*/**` 排除在安装包之外([docs/14 §5](./14-packaging.md))。
 
 | 命令 | 产物 | 用途 |
 |---|---|---|
 | `npm run build:extensions` | production | `npm run build` 与打包前用;构建完把 production 树换进 live 树 |
 | `npm run build:extensions:dev`(`--dev`) | development | `npm run dev` 的首建:不压缩、`devtool: 'source-map'` |
 | `npm run watch:extensions`(`--watch`) | production | 盯 `src/extensions/`(递归,400 ms 去抖),失败保留上一次产物并继续盯 |
-| `npm run watch:extensions:dev`(`--watch --dev --skip-initial`) | development | `npm run dev` 的 concurrently 成员;`--skip-initial` 只与 `--watch` 搭配,避免与首建重复 |
+| `npm run watch:extensions:dev`(`--watch --dev --skip-initial`) | development | `npm run dev` 的 concurrently 成员;`--skip-initial` 只与 `--watch` 搭配,避免与首建重复(live 树不存在时照样先建一次) |
 
 dev 模式的两处约束都来自扩展 iframe 的 CSP:**devtool 不能用 eval 系**——除 drawio-editor 与 heic-viewer 外扩展 CSP 没有 `'unsafe-eval'`,eval 出来的模块会被直接拦掉,所以用旁置 `.map`(`whale-extension://` 照常提供,`mimeForPath` 含 `map`);**第三方包按 production 条件解析**(`resolve.conditionNames` 去掉 webpack 在 development 模式下默认追加的 `development` 条件)——否则 Excalidraw 的 exports 会把它解析到 `dist/dev`,与随包发布的是另一份代码。开发 / 生产各用一份 webpack 持久缓存(`ext-dev-<id>` / `ext-<id>`),交替跑不互相作废。
 

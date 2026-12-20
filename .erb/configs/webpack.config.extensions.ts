@@ -89,10 +89,12 @@ export default extensions.map(({ id, entryHtml, entryTs }) =>
     resolve: {
       // A development build is for debugging our own extension code, so
       // third-party packages keep resolving to the entry points a release
-      // uses. webpack's defaults would add the `development` condition, and
+      // uses. webpack's own list is `webpack`, the mode and `browser`: in
+      // development mode that adds the `development` condition, and
       // Excalidraw's exports map that to its `dist/dev` bundle — a different
-      // build from the one that ships. `module` / `import` / `default` stay as
-      // webpack's own defaults have them.
+      // build from the one that ships. This is webpack's production list with
+      // the names it prepends per dependency (`module`, `import`) and the
+      // always-matching `default` spelled out.
       ...(development
         ? { conditionNames: ['webpack', 'production', 'browser', 'module', 'import', 'default'] }
         : {}),

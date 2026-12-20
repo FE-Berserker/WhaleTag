@@ -139,7 +139,7 @@ npm run dev
 
 **症状速查**:见到 `Cannot read properties of undefined (reading 'registerSchemesAsPrivileged')`、或 `process.type === undefined`、或 `require('electron')` 拿到字符串 —— 90% 是 `ELECTRON_RUN_AS_NODE=1` 残留,**先 unset 再查版本兼容**。
 
-**扩展 dist 同步**:Electron 在运行时加载的是 `release/app/dist/extensions/<id>/`(见 [`src/main/ipc/extensions.ts`](../src/main/ipc/extensions.ts) `loadExtensionRegistry` 路径),**不是 `src/extensions/<id>/`**。`npm run dev` 启动时先做一次扩展的 **dev 构建**(`build:extensions:dev`),随后 `watch:extensions:dev` 盯着 `src/extensions/`:改完其下的 **HTML / CSS / TS / 静态资源**后等终端打出 `Built N extension(s)`,再按 `Ctrl+R` 刷新 iframe 或重开该标签——扩展不会热替换,已经打开的 iframe 仍在跑旧 bundle。重建是整棵树原子替换,替换期间 `registry.json` 不会缺失(机制与 dev 模式的取舍见 [docs/07 §1](./07-extensions.md))。dev 产物是未压缩、带 `.map` 的 development 构建;要验证压缩 / 分 chunk 或跑针对现有 `dist` 的冒烟之前,手动出一次 production 产物:
+**扩展 dist 同步**:Electron 在运行时加载的是 `release/app/dist/extensions/<id>/`(见 [`src/main/ipc/extensions.ts`](../src/main/ipc/extensions.ts) `loadExtensionRegistry` 路径),**不是 `src/extensions/<id>/`**。`npm run dev` 启动时先做一次扩展的 **dev 构建**(`build:extensions:dev`),随后 `watch:extensions:dev` 盯着 `src/extensions/`:改完其下的 **HTML / CSS / TS / 静态资源**后等终端打出 `Built N extension(s)`,再按 `Ctrl+R` 刷新 iframe 或重开该标签——扩展不会热替换,已经打开的 iframe 仍在跑旧 bundle。重建是整棵树原子替换,重建期间 `registry.json` 不再长时间缺失(只在换树的两次 rename 之间不存在,通常一瞬间、重试时最长约 1 秒;机制与 dev 模式的取舍见 [docs/07 §1](./07-extensions.md))。dev 产物是未压缩、带 `.map` 的 development 构建;要验证压缩 / 分 chunk 或跑针对现有 `dist` 的冒烟之前,手动出一次 production 产物:
 
 ```bash
 npm run build:extensions       # 重新生成 release/app/dist/extensions/<id>/

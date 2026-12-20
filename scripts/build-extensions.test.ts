@@ -534,6 +534,7 @@ const os = require('node:os') as typeof import('node:os');
 const {
   publishTree,
   discardFailedBuild,
+  renameWithRetry,
   sweepStaleBuildDirs,
   parseBuildFlags,
   BUILD_TMP_PREFIX,
@@ -546,9 +547,23 @@ const {
     }
   ) => void;
   discardFailedBuild: (build: { root: string; old: string }) => boolean;
+  renameWithRetry: <T>(
+    src: string,
+    dest: string,
+    options?: {
+      attempts?: number;
+      delayMs?: number;
+      rename?: (from: string, to: string) => T;
+      sleep?: (ms: number) => void;
+    }
+  ) => T;
   sweepStaleBuildDirs: (
     parent: string,
-    options?: { prefix?: string; isAlive?: (pid: number) => boolean }
+    options?: {
+      prefix?: string;
+      isAlive?: (pid: number) => boolean;
+      keepRescue?: boolean;
+    }
   ) => string[];
   parseBuildFlags: (
     argv: readonly string[]
@@ -691,6 +706,51 @@ describe('extension build publish', () => {
     assert.ok(errors[0].includes(dirs.live));
   });
 
+  it('reports both trees when another build takes the live folder while this one waits', () => {
+    const dirs = scratch();
+    const other = path.join(path.dirname(dirs.live), 'other-build');
+    writeTree(dirs.live, { 'registry.json': 'previous' });
+    writeTree(dirs.staging, { 'registry.json': 'next' });
+    writeTree(other, { 'registry.json': 'other' });
+    const refused = new Error('folder in use');
+    const errors: string[] = [];
+    const error = console.error;
+    console.error = (...args: unknown[]) => {
+      errors.push(args.join(' '));
+    };
+    let hops = 0;
+
+    try {
+      assert.throws(
+        () =>
+          publishTree(dirs, {
+            rename: (src, dest) => {
+              hops += 1;
+              if (hops === 2) {
+                // Between the two hops another build publishes into the live folder.
+                fs.renameSync(other, dirs.live);
+                throw refused;
+              }
+              if (hops === 3) throw new Error('destination taken');
+              fs.renameSync(src, dest);
+            },
+          }),
+        (thrown: unknown) => thrown === refused
+      );
+    } finally {
+      console.error = error;
+    }
+
+    // What is live is complete, so nothing is missing; the previous tree is
+    // parked, and the report says why it was not put back.
+    assert.equal(readText(path.join(dirs.live, 'registry.json')), 'other');
+    assert.equal(readText(path.join(dirs.old, 'registry.json')), 'previous');
+    assert.equal(readText(path.join(dirs.staging, 'registry.json')), 'next');
+    assert.equal(errors.length, 1);
+    assert.ok(errors[0].includes('taken by another tree'));
+    assert.ok(errors[0].includes(dirs.old));
+  });
+
   it('drops a failed build, unless the previous tree is still parked in its folder', () => {
     const rolledBack = fs.mkdtempSync(path.join(os.tmpdir(), 'whale-ext-discard-a-'));
     const parked = fs.mkdtempSync(path.join(os.tmpdir(), 'whale-ext-discard-b-'));
@@ -709,6 +769,72 @@ describe('extension build publish', () => {
       fs.rmSync(rolledBack, { recursive: true, force: true });
       fs.rmSync(parked, { recursive: true, force: true });
     }
+  });
+});
+
+describe('extension build rename retry', () => {
+  const refused = (code: string): Error & { code: string } =>
+    Object.assign(new Error(code), { code });
+
+  it('retries a refusal that clears by itself, and gives up with the last error', () => {
+    const calls: string[] = [];
+    const sleeps: number[] = [];
+    let attempts = 0;
+
+    // Refused twice, through the third time.
+    const moved = renameWithRetry('a', 'b', {
+      rename: (src, dest) => {
+        calls.push(`${src}>${dest}`);
+        attempts += 1;
+        if (attempts === 1) throw refused('EPERM');
+        if (attempts === 2) throw refused('EBUSY');
+        return 'moved';
+      },
+      sleep: (ms) => sleeps.push(ms),
+    });
+    assert.equal(moved, 'moved');
+    assert.deepEqual(calls, ['a>b', 'a>b', 'a>b']);
+    assert.deepEqual(sleeps, [50, 50]);
+
+    // Out of attempts: each one is tried, and the last error is the one thrown.
+    calls.length = 0;
+    sleeps.length = 0;
+    attempts = 0;
+    const last = refused('EACCES');
+    assert.throws(
+      () =>
+        renameWithRetry('a', 'b', {
+          attempts: 3,
+          delayMs: 5,
+          rename: () => {
+            calls.push('try');
+            attempts += 1;
+            throw attempts < 3 ? refused('EPERM') : last;
+          },
+          sleep: (ms) => sleeps.push(ms),
+        }),
+      (thrown: unknown) => thrown === last
+    );
+    assert.deepEqual(calls, ['try', 'try', 'try']);
+    assert.deepEqual(sleeps, [5, 5]);
+  });
+
+  it('does not wait for a refusal that will not clear by itself', () => {
+    const missing = refused('ENOENT');
+    let calls = 0;
+
+    assert.throws(
+      () =>
+        renameWithRetry('a', 'b', {
+          rename: () => {
+            calls += 1;
+            throw missing;
+          },
+          sleep: () => assert.fail('a permanent error is not waited out'),
+        }),
+      (thrown: unknown) => thrown === missing
+    );
+    assert.equal(calls, 1);
   });
 });
 
@@ -735,6 +861,21 @@ describe('stale build folder sweep', () => {
       'a build still running in another process keeps its folder'
     );
     assert.equal(readText(path.join(unrelated, 'staging/registry.json')), 'x');
+
+    // A folder that still parks the previous tree in `old/` (a swap that could
+    // not be rolled back) outlives dead builds: until one has published again,
+    // that tree is the only previous build there is.
+    const parked = path.join(parent, `${BUILD_TMP_PREFIX}4194306-parked1`);
+    writeTree(parked, { 'staging/registry.json': 'x', 'old/registry.json': 'previous' });
+    assert.deepEqual(sweepStaleBuildDirs(parent, { isAlive: (pid) => pid === 4194305 }), []);
+    assert.equal(readText(path.join(parked, 'old', 'registry.json')), 'previous');
+    // Published: nothing left to rescue. A build still running is still left alone.
+    assert.deepEqual(
+      sweepStaleBuildDirs(parent, { isAlive: (pid) => pid === 4194305, keepRescue: false }),
+      [path.basename(parked)]
+    );
+    assert.equal(fs.existsSync(parked), false);
+    assert.equal(readText(path.join(running, 'staging/registry.json')), 'x');
   });
 
   it('is a no-op for a folder that does not exist', () => {

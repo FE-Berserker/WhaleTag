@@ -575,7 +575,7 @@ function buildInto(dist, { dev = false } = {}) {
 
   for (const { id } of extensions) {
     copyExtensionStaticFiles(id, dist);
-    // Symlink/copy shared api into each extension folder so relative ./extension-api.js works.
+    // Copy the shared api into each extension folder so relative ./extension-api.js works.
     fs.copyFileSync(sharedApi, path.join(dist, id, 'extension-api.js'));
   }
 
@@ -647,14 +647,22 @@ function isTransientRenameError(error) {
   return ['EPERM', 'EBUSY', 'EACCES', 'ENOTEMPTY'].includes(error?.code);
 }
 
-function renameWithRetry(src, dest, { attempts = 20, delayMs = 50 } = {}) {
+/**
+ * `rename`, retried while Windows reports a refusal that clears by itself. One
+ * that does not is thrown at once, and so is the last one once the attempts
+ * are used up. `rename` and `sleep` are inputs for the tests.
+ */
+function renameWithRetry(
+  src,
+  dest,
+  { attempts = 20, delayMs = 50, rename = fs.renameSync, sleep = sleepSync } = {}
+) {
   for (let attempt = 1; ; attempt += 1) {
     try {
-      fs.renameSync(src, dest);
-      return;
+      return rename(src, dest);
     } catch (error) {
       if (attempt >= attempts || !isTransientRenameError(error)) throw error;
-      sleepSync(delayMs);
+      sleep(delayMs);
     }
   }
 }
@@ -683,20 +691,27 @@ function removeBuildDir(dir) {
 /** Removes the build folders of builds that died between staging and cleanup
  *  (Ctrl+C mid-build, a crash in webpack): those of processes that are gone,
  *  and this process's own from earlier builds. A folder that belongs to a
- *  build still running in another process is left alone. Returns what went. */
+ *  build still running in another process is left alone, and so is one that
+ *  still parks a tree in `old/`: `publishTree` could not roll back, and until
+ *  a build has published again that tree is the only previous build there is
+ *  (`keepRescue: false` is for after such a publish). A PID that Windows has
+ *  handed to a new process keeps its dead build's folder until that process
+ *  exits; that only costs disk space. Returns what went. */
 function sweepStaleBuildDirs(
   parent,
-  { prefix = BUILD_TMP_PREFIX, isAlive = isProcessAlive } = {}
+  { prefix = BUILD_TMP_PREFIX, isAlive = isProcessAlive, keepRescue = true } = {}
 ) {
   const removed = [];
   if (!fs.existsSync(parent)) return removed;
   for (const entry of fs.readdirSync(parent, { withFileTypes: true })) {
     if (!entry.isDirectory() || !entry.name.startsWith(prefix)) continue;
+    const dir = path.join(parent, entry.name);
+    if (keepRescue && fs.existsSync(path.join(dir, 'old'))) continue;
     const owner = /^(\d+)-/.exec(entry.name.slice(prefix.length));
     if (!owner) continue;
     const pid = Number(owner[1]);
     if (pid !== process.pid && isAlive(pid)) continue;
-    removeBuildDir(path.join(parent, entry.name));
+    removeBuildDir(dir);
     removed.push(entry.name);
   }
   return removed;
@@ -714,11 +729,12 @@ function createBuildDir() {
 /**
  * Makes `staging` the tree at `live` without ever exposing a half-built one.
  * The live folder moves aside, the staged one takes its place: a running app
- * reads either the previous complete build or the new one, and the only
- * instant the path does not exist is between those two renames. If the
- * second hop fails, the previous tree is put straight back. Should that fail
- * as well, `old` is the only copy of the previous build: it is left there and
- * reported, and `discardFailedBuild` keeps the folder.
+ * reads either the previous complete build or the new one, and the path is
+ * missing only between those two renames — a moment, or for as long as the
+ * second one is retried (a second at most). If the second hop fails, the
+ * previous tree is put straight back. Should that fail as well, `old` is the
+ * only copy of the previous build: it is left there and reported, and
+ * `discardFailedBuild` keeps the folder.
  */
 function publishTree(
   { staging, live, old },
@@ -763,20 +779,26 @@ function main({ dev = false } = {}) {
   const startedAt = Date.now();
   console.log(`Building Whale extensions${dev ? ' (development)' : ''}...`);
 
-  sweepStaleBuildDirs(path.dirname(DIST_EXTENSIONS));
+  const parent = path.dirname(DIST_EXTENSIONS);
+  sweepStaleBuildDirs(parent);
   const build = createBuildDir();
   let built;
   try {
     built = buildInto(build.staging, { dev });
     publishTree({ staging: build.staging, live: DIST_EXTENSIONS, old: build.old });
   } catch (error) {
-    // The live tree is as it was, or back in place: drop the staged output,
-    // so a failed build leaves exactly the previous build behind.
+    // Normally the live tree is as it was, or back in place, and the staged
+    // output is dropped: a failed build leaves exactly the previous build
+    // behind. The one case that is neither — the swap could not be rolled
+    // back — keeps its folder (`discardFailedBuild`).
     discardFailedBuild(build);
     throw error;
   }
   // From here on `old` is the tree that was live until a moment ago.
   removeBuildDir(build.root);
+  // A complete tree is published, so no folder kept as a rescue copy has
+  // anything left to rescue.
+  sweepStaleBuildDirs(parent, { keepRescue: false });
   console.log(
     `Built ${built} extension(s) to ${DIST_EXTENSIONS} in ${((Date.now() - startedAt) / 1000).toFixed(1)}s`
   );
@@ -863,6 +885,7 @@ module.exports = {
   // The publish step, exercised on scratch folders by build-extensions.test.ts.
   publishTree,
   discardFailedBuild,
+  renameWithRetry,
   sweepStaleBuildDirs,
   parseBuildFlags,
   BUILD_TMP_PREFIX,
@@ -879,8 +902,9 @@ if (require.main === module) {
   }
 
   // `dev` builds the extensions right before starting this watcher and passes
-  // `--skip-initial`, so the same build does not run twice at start-up.
-  if (!flags.skipInitial) {
+  // `--skip-initial`, so the same build does not run twice at start-up. With
+  // nothing published yet there is no build to skip: a watcher needs a tree.
+  if (!flags.skipInitial || !fs.existsSync(DIST_EXTENSIONS)) {
     try {
       main({ dev: flags.dev });
     } catch (error) {
