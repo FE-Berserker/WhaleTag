@@ -25,8 +25,12 @@ const DEFAULT_CAPACITY = 20;
  * map click or marker drag.
  *
  * The pure state machine lives in `./useUndoStack-impl.ts`; this hook just
- * wires it to React state. The returned object is memoised so it can be a
- * `useEffect` dependency without re-firing the effect on every render.
+ * wires it to React state. `push`, `undo` and `clear` keep the same identity
+ * for the life of the hook; the returned object does not — `canUndo` is a
+ * snapshot, so the object is re-memoised whenever the stack length changes.
+ * An effect may therefore depend on the individual functions, but never on
+ * the object itself: an effect keyed on the object re-runs after every push,
+ * undo and clear.
  */
 export function useUndoStack<T>(
   capacity: number = DEFAULT_CAPACITY

@@ -34,3 +34,8 @@ export interface MapiquePrefs {
   trayFilter?: TrayFilter;
   traySort?: TraySort;
 }
+
+// Extracted from `MapiqueView.tsx` (docs/19 P3-30).
+// P3-3: notices can be plain (e.g. "Coordinates copied") or undoable
+// (e.g. "Location updated" with a Snackbar action button).
+export type MapiqueNotice = { message: string; undoable?: boolean };
