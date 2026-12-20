@@ -31,6 +31,8 @@ let openWithExtensionImpl: (entry: { path: string }, manifest: { id: string }) =
 type SaveCurrent = () => Promise<boolean>;
 const registeredSaveHandlers = new Map<string, SaveCurrent>();
 const hostNotices: string[] = [];
+/** The severity of each notice in `hostNotices`, in the same order. */
+const hostNoticeSeverities: string[] = [];
 const renameCalls: Array<{ from: string; to: string }> = [];
 const closeTabCalls: string[] = [];
 const openWithExtensionCalls: string[] = [];
@@ -87,8 +89,9 @@ before(() => {
     },
   });
   injectMock('-/services/app-notice', {
-    notifyApp: (message: string) => {
+    notifyApp: (message: string, severity: string = 'error') => {
       hostNotices.push(message);
+      hostNoticeSeverities.push(severity);
     },
   });
   injectMock('react-redux', {
@@ -178,6 +181,7 @@ afterEach(() => {
   cleanup();
   dispatchedActions.length = 0;
   hostNotices.length = 0;
+  hostNoticeSeverities.length = 0;
   registeredSaveHandlers.clear();
   writeFileWithRevisionImpl = async () => {};
   renameImpl = async () => {};
@@ -877,7 +881,8 @@ describe('ExtensionHost hot-path subscriptions', () => {
 
 describe('ExtensionHost rename', () => {
   // Both refusals and a failed rename are reported through notifyApp, which
-  // the module mock collects in `hostNotices`.
+  // the module mock collects in `hostNotices`, the severity of each in
+  // `hostNoticeSeverities`.
   beforeEach(() => {
     hostEditState.dirty = false;
   });
@@ -954,6 +959,8 @@ describe('ExtensionHost rename', () => {
     assert.deepEqual(renameCalls, []);
     assert.deepEqual(closeTabCalls, []);
     assert.deepEqual(hostNotices, ['saveBeforeRename']);
+    // A reminder, not a failure.
+    assert.deepEqual(hostNoticeSeverities, ['warning']);
   });
 
   it('keeps the old tab and reports the failure when the rename fails', async () => {
@@ -967,5 +974,6 @@ describe('ExtensionHost rename', () => {
     assert.deepEqual(closeTabCalls, []);
     assert.deepEqual(openWithExtensionCalls, []);
     assert.deepEqual(hostNotices, ['operationFailed: access denied']);
+    assert.deepEqual(hostNoticeSeverities, ['error']);
   });
 });
