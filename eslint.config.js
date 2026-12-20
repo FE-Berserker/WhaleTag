@@ -38,9 +38,8 @@ module.exports = [
       // scan of `.` walks the 40 MB+ `dist/` bundle and reports thousands of
       // bogus errors on minified code.
       'dist/',
-      // Vendored / non-source dirs (UI design export, samples, runtime tools).
+      // Vendored / non-source dirs (samples, runtime tools).
       'WhaleTag_Page/',
-      'UI_Design/',
       'LightWork/',
       'artifacts/',
       'build-cache/',
