@@ -14,14 +14,9 @@ import { extensionOrigin } from '../../shared/extension-types';
 const require_ = createRequire(__filename);
 const IPC_API_MODULE = '-/services/ipc-api';
 const HOST_MODULE = './ExtensionHost';
-const BINARY_BASE64 = 'AAECf4D+/w==';
+const THUMBNAIL = 'data:image/webp;base64,dGh1bWJuYWls';
 
-let readImageFileAsDataUrl: (filePath: string) => Promise<string>;
-let readFileBase64Impl: (filePath: string) => Promise<string>;
-let base64Calls: string[];
-let legacyReadCalls: number;
-let btoaCalls: number;
-let originalBtoa: typeof globalThis.btoa | undefined;
+let getThumbnailImpl: (filePath: string) => Promise<string>;
 let ExtensionHostComponent: typeof import('./ExtensionHost').default;
 let jsdomCleanup: (() => void) | null = null;
 let writeFileWithRevisionImpl: (filePath: string, content: string) => Promise<void>;
@@ -44,6 +39,13 @@ type HostAction = {
 const dispatchedActions: HostAction[] = [];
 const hostEditState = { dirty: true, saving: false };
 
+/** One dispatch for the whole file, like react-redux (same function for the
+ *  store's lifetime). The message listener lists it as a dependency. */
+function dispatchAction(action: HostAction): HostAction {
+  dispatchedActions.push(action);
+  return action;
+}
+
 const savedCache = new Map<string, NodeJS.Module | undefined>();
 /** Contents `handleSave` handed back to the provider after a successful write. */
 const markedSavedContent = new Map<string, string>();
@@ -64,22 +66,15 @@ function injectMock(moduleName: string, exports: unknown): void {
 
 before(() => {
   jsdomCleanup = globalJsdom() as unknown as () => void;
-  base64Calls = [];
-  legacyReadCalls = 0;
-  btoaCalls = 0;
   markedSavedContent.clear();
-  readFileBase64Impl = async () => BINARY_BASE64;
+  getThumbnailImpl = async () => THUMBNAIL;
   writeFileWithRevisionImpl = async () => {};
   renameImpl = async () => {};
   closeTabImpl = async () => 'closed';
   openWithExtensionImpl = async () => {};
   injectMock(IPC_API_MODULE, {
     ipcApi: {
-      readFileBase64: (filePath: string) => readFileBase64Impl(filePath),
-      readFile: async () => {
-        legacyReadCalls += 1;
-        throw new Error('legacy byte-array read must not be used');
-      },
+      getThumbnail: (filePath: string) => getThumbnailImpl(filePath),
       writeFileWithRevision: (filePath: string, content: string) =>
         writeFileWithRevisionImpl(filePath, content),
       rename: (from: string, to: string) => {
@@ -95,10 +90,7 @@ before(() => {
     },
   });
   injectMock('react-redux', {
-    useDispatch: () => (action: HostAction) => {
-      dispatchedActions.push(action);
-      return action;
-    },
+    useDispatch: () => dispatchAction,
     useSelector: (
       selector: (state: {
         extensions: { editState: Record<string, typeof hostEditState> };
@@ -110,38 +102,43 @@ before(() => {
       });
     },
   });
+  // One `t` for the whole file, as react-i18next hands a mounted component:
+  // `handleSave` lists it as a dependency of the message listener.
+  const t = (key: string, options?: { message?: string }) =>
+    options?.message ? `${key}: ${options.message}` : key;
   injectMock('react-i18next', {
-    useTranslation: () => ({
-      t: (key: string, options?: { message?: string }) =>
-        options?.message ? `${key}: ${options.message}` : key,
-      i18n: { language: 'en' },
-    }),
+    useTranslation: () => ({ t, i18n: { language: 'en' } }),
   });
+  // Context values are stable objects in the real providers; the host's
+  // callbacks list them as dependencies.
+  const extensionContext = {
+    openWithExtension: (entry: { path: string }, manifest: { id: string }) => {
+      openWithExtensionCalls.push(entry.path);
+      return openWithExtensionImpl(entry, manifest);
+    },
+    requestCloseCurrent: () => {},
+    closeTab: (tabId: string) => {
+      closeTabCalls.push(tabId);
+      return closeTabImpl(tabId);
+    },
+    registerSaveCurrent: (tabId: string, handler: SaveCurrent | null) => {
+      if (handler) registeredSaveHandlers.set(tabId, handler);
+      else registeredSaveHandlers.delete(tabId);
+    },
+    markTabSavedContent: (tabId: string, content: string) => {
+      markedSavedContent.set(tabId, content);
+    },
+  };
+  const directoryUI = { refresh: () => {} };
+  const directoryTreeRefresh = { refreshTree: () => {} };
   injectMock('-/hooks/ExtensionContextProvider', {
-    useExtensionContext: () => ({
-      openWithExtension: (entry: { path: string }, manifest: { id: string }) => {
-        openWithExtensionCalls.push(entry.path);
-        return openWithExtensionImpl(entry, manifest);
-      },
-      requestCloseCurrent: () => {},
-      closeTab: (tabId: string) => {
-        closeTabCalls.push(tabId);
-        return closeTabImpl(tabId);
-      },
-      registerSaveCurrent: (tabId: string, handler: SaveCurrent | null) => {
-        if (handler) registeredSaveHandlers.set(tabId, handler);
-        else registeredSaveHandlers.delete(tabId);
-      },
-      markTabSavedContent: (tabId: string, content: string) => {
-        markedSavedContent.set(tabId, content);
-      },
-    }),
+    useExtensionContext: () => extensionContext,
   });
   injectMock('-/hooks/DirectoryContentContextProvider', {
-    useDirectoryUI: () => ({ refresh: () => {} }),
+    useDirectoryUI: () => directoryUI,
   });
   injectMock('-/hooks/DirectoryTreeRefreshContextProvider', {
-    useDirectoryTreeRefresh: () => ({ refreshTree: () => {} }),
+    useDirectoryTreeRefresh: () => directoryTreeRefresh,
   });
   injectMock('./extension-host/rpc-cases', {
     createRpcHandler: () => () => false,
@@ -168,13 +165,7 @@ before(() => {
   } catch {
     // The host has not been loaded yet.
   }
-  ({ readImageFileAsDataUrl, default: ExtensionHostComponent } = require_(HOST_MODULE));
-
-  originalBtoa = globalThis.btoa;
-  globalThis.btoa = () => {
-    btoaCalls += 1;
-    throw new Error('renderer base64 encoding must not be used');
-  };
+  ({ default: ExtensionHostComponent } = require_(HOST_MODULE));
 });
 
 afterEach(() => {
@@ -183,6 +174,7 @@ afterEach(() => {
   hostNotices.length = 0;
   hostNoticeSeverities.length = 0;
   registeredSaveHandlers.clear();
+  getThumbnailImpl = async () => THUMBNAIL;
   writeFileWithRevisionImpl = async () => {};
   renameImpl = async () => {};
   closeTabImpl = async () => 'closed';
@@ -197,8 +189,6 @@ afterEach(() => {
 after(() => {
   cleanup();
   jsdomCleanup?.();
-  if (originalBtoa) globalThis.btoa = originalBtoa;
-  else delete (globalThis as { btoa?: typeof globalThis.btoa }).btoa;
   for (const [modulePath, original] of savedCache.entries()) {
     if (original) require_.cache[modulePath] = original;
     else delete require_.cache[modulePath];
@@ -208,53 +198,6 @@ after(() => {
   } catch {
     // Nothing to clear.
   }
-});
-
-describe('ExtensionHost image embed base64 transport', () => {
-  it('uses the Main base64 string verbatim, without byte reads or btoa', async () => {
-    base64Calls = [];
-    legacyReadCalls = 0;
-    btoaCalls = 0;
-    readFileBase64Impl = async (filePath) => {
-      base64Calls.push(filePath);
-      return BINARY_BASE64;
-    };
-
-    const result = await readImageFileAsDataUrl('/root/pixel.png');
-
-    assert.equal(result, `data:image/png;base64,${BINARY_BASE64}`);
-    assert.deepEqual(base64Calls, ['/root/pixel.png']);
-    assert.equal(legacyReadCalls, 0);
-    assert.equal(btoaCalls, 0);
-  });
-
-  it('maps every supported original-image extension to its actual MIME type', async () => {
-    readFileBase64Impl = async () => BINARY_BASE64;
-    const cases = [
-      ['avif', 'image/avif'],
-      ['tiff', 'image/tiff'],
-      ['tif', 'image/tiff'],
-      ['ico', 'image/x-icon'],
-    ];
-    for (const [extension, mime] of cases) {
-      assert.equal(
-        await readImageFileAsDataUrl(`/root/pixel.${extension}`),
-        `data:${mime};base64,${BINARY_BASE64}`
-      );
-    }
-  });
-
-  it('keeps read failures rejecting into the existing generic-icon fallback', async () => {
-    legacyReadCalls = 0;
-    btoaCalls = 0;
-    readFileBase64Impl = async () => {
-      throw new Error('read denied');
-    };
-
-    await assert.rejects(readImageFileAsDataUrl('/root/pixel.png'), /read denied/);
-    assert.equal(legacyReadCalls, 0);
-    assert.equal(btoaCalls, 0);
-  });
 });
 
 describe('ExtensionHost revision protocol', () => {
@@ -833,6 +776,100 @@ describe('ExtensionHost hot-path subscriptions', () => {
       ['extensions/SET_FILE_EDIT_STATE']
     );
     assert.deepEqual(dispatchedActions[0].payload?.state, { dirty: false });
+  });
+
+  /** A mounted host whose frame records what the host posts into it. */
+  function wireFrame() {
+    const view = renderHost();
+    const iframe = document.querySelector('iframe');
+    assert.ok(iframe);
+    const posted: HostMessage[] = [];
+    Object.defineProperty(iframe.contentWindow, 'postMessage', {
+      configurable: true,
+      value: (envelope: { message: HostMessage }) => {
+        posted.push(envelope.message);
+      },
+    });
+    const emit = (message: ExtensionMessage) => {
+      act(() => {
+        window.dispatchEvent(new window.MessageEvent('message', {
+          source: iframe.contentWindow,
+          origin: extensionOrigin(manifest.id),
+          data: { protocolVersion: 1, source: 'extension', message },
+        }));
+      });
+    };
+    return { view, posted, emit };
+  }
+
+  it('answers a requestFileEmbed once when the same id arrives again while the thumbnail is in flight', async (context) => {
+    const { posted, emit } = wireFrame();
+    let release: (thumbnail: string) => void = () => {};
+    getThumbnailImpl = () =>
+      new Promise<string>((resolve) => {
+        release = resolve;
+      });
+    const request = {
+      type: 'requestFileEmbed',
+      path: '/tmp/dropped.txt',
+      requestId: 'drop-1',
+    } as const;
+    const warnings: unknown[][] = [];
+    context.mock.method(console, 'warn', (...args: unknown[]) => {
+      warnings.push(args);
+    });
+
+    emit(request);
+    await act(async () => {});
+    emit(request);
+    await act(async () => {});
+    const replies = () => posted.filter((message) => message.type === 'fileEmbed');
+    assert.deepEqual(replies(), [], 'nothing is answered before the thumbnail arrives');
+
+    await act(async () => {
+      release(THUMBNAIL);
+    });
+    assert.deepEqual(replies(), [
+      {
+        type: 'fileEmbed',
+        path: '/tmp/dropped.txt',
+        name: 'dropped.txt',
+        thumbnailDataUrl: THUMBNAIL,
+        requestId: 'drop-1',
+      },
+    ]);
+    assert.equal(warnings.length, 1, 'the replay is reported, once');
+    assert.match(String(warnings[0][0]), /duplicate fileEmbed request id ignored/);
+  });
+
+  it('keeps its window subscriptions when the host re-renders with unchanged inputs', (context) => {
+    const view = renderHost();
+    const added: string[] = [];
+    const removed: string[] = [];
+    context.mock.method(window, 'addEventListener', (type: string) => {
+      added.push(type);
+    });
+    context.mock.method(window, 'removeEventListener', (type: string) => {
+      removed.push(type);
+    });
+
+    view.rerender(
+      createElement(ExtensionHostComponent, {
+        tabId: 'tab-1',
+        manifest,
+        filePath,
+        fileContent: 'disk',
+        encoding: 'utf8' as const,
+        readOnly: false,
+        theme: 'light' as const,
+        onRequestRevisionHistory: () => {},
+      })
+    );
+
+    // `message` (inbound), `whale:extdrag-start` / `whale:extdrag-end` and
+    // `dragend` (drag forwarding): none of them is bound to a per-render value.
+    assert.deepEqual(added, [], 'no listener re-registered');
+    assert.deepEqual(removed, [], 'no listener dropped');
   });
 
   it('treats the save-time revision as current when intermediate reports were skipped', async () => {
