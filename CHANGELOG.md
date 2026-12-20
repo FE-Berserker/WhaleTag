@@ -12,6 +12,11 @@ Only the unreleased work and the current minor series (0.8.x) are kept here. Rel
 
 ## [Unreleased]
 
+### Fixed
+
+- **Windows CI 的测试一步转绿**:文件夹共享的 13 个测试在 GitHub 的 Windows runner 上一直失败——runner 的临时目录是 8.3 短名拼写,测试按它登记位置,被测代码却拿长名来核对。现在这些测试统一在规范拼写的临时目录下建目录并登记位置。只改测试,应用不受影响。
+  **The test step of Windows CI is green again**: 13 folder-sharing tests kept failing on GitHub's Windows runner, whose temp folder is spelled by an 8.3 short name — the tests registered the location by that spelling while the code under test checked the long one. These tests now build their folders under the canonical spelling of the temp folder and register that. Tests only; the app is unchanged.
+
 ## [0.8.1] - 2026-12-20
 
 ### Added

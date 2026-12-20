@@ -26,7 +26,13 @@ import {
  */
 
 const skip = process.platform !== 'win32' ? { skip: 'Windows only' } : {};
-const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'whaletag-win-share-scripts-'));
+/**
+ * The temp folder in its canonical spelling: a GitHub Windows runner spells
+ * it by an 8.3 short name, and the scripts report a folder reached through a
+ * link by its resolved long name (docs/09 §39).
+ */
+const tmp = fs.realpathSync.native(os.tmpdir());
+const dir = fs.mkdtempSync(path.join(tmp, 'whaletag-win-share-scripts-'));
 after(() => {
   fs.rmSync(dir, { recursive: true, force: true });
 });
@@ -326,7 +332,11 @@ describe('win-share PowerShell scripts', () => {
   it('ELEVATE_SCRIPT runs the apply script only while both hashes still hold', skip, async () => {
     const intact = await runGuard();
     assert.equal(intact.code, 0);
-    assert.equal(intact.result?.ran, true, 'nothing changed, so the apply script runs');
+    assert.equal(
+      intact.result?.ran,
+      true,
+      `nothing changed, so the apply script runs; launcher outcome: ${JSON.stringify(intact)}`
+    );
 
     // "Changed during the prompt" is played by having the launcher hash
     // another file than the one the guard will check.

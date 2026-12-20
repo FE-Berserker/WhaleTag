@@ -58,6 +58,14 @@ let outside: string;
 
 const owner = os.userInfo().username;
 const real = (p: string): string => fs.realpathSync.native(p);
+/**
+ * The temp folder in its canonical spelling. A GitHub Windows runner spells
+ * `os.tmpdir()` by an 8.3 short name (`C:\Users\RUNNER~1\…`) while the code
+ * under test hands `assertLocationPath` the native `realpath` result, which
+ * is long: the folder registered one way and asked about the other, every
+ * location was refused on CI and nowhere else (docs/09 §39).
+ */
+const tmp = real(os.tmpdir());
 const descriptorFile = (p: string): string => path.join(p, '.whale', 'wss.json');
 
 const foreign: WinShareDescriptor = {
@@ -92,7 +100,7 @@ const post = (locationPath: string, text: string, mentions: string[], file?: str
 before(async () => {
   config = await import('./config');
   mod = await import('./messages');
-  root = fs.mkdtempSync(path.join(os.tmpdir(), 'whaletag-share-messages-'));
+  root = fs.mkdtempSync(path.join(tmp, 'whaletag-share-messages-'));
   folder = path.join(root, 'share');
   inner = path.join(root, 'share', 'inner');
   member = path.join(root, 'member');
@@ -100,7 +108,7 @@ before(async () => {
   for (const dir of [folder, inner, member, outside]) fs.mkdirSync(dir, { recursive: true });
   // A location path is only looked at when it is inside a configured
   // location (see assertLocationPath in share.ts); these folders are.
-  setAllowedRoots([os.tmpdir()]);
+  setAllowedRoots([tmp]);
 });
 
 beforeEach(async () => {

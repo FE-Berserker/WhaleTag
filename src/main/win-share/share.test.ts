@@ -89,6 +89,12 @@ let board: BoardModule;
 let keepAwake: KeepAwakeModule;
 
 const real = (p: string): string => fs.realpathSync.native(p);
+/**
+ * The temp folder in its canonical spelling: the location check compares
+ * native `realpath` results, and a GitHub runner spells its temp folder by
+ * an 8.3 short name (docs/09 §39).
+ */
+const tmp = real(os.tmpdir());
 
 function okStatusResult(extra: Record<string, unknown> = {}): PowerShellRunResult {
   return {
@@ -133,7 +139,7 @@ before(async () => {
   // A location path is only looked at when it is inside a configured
   // location (see assertLocationPath); these tests keep their folders in
   // the temp folder, so that is the one location.
-  setAllowedRoots([os.tmpdir()]);
+  setAllowedRoots([tmp]);
 });
 
 after(() => {
@@ -454,7 +460,7 @@ describe('applyWinShare', () => {
   let other = '';
   let added = '';
   before(() => {
-    root = fs.mkdtempSync(path.join(os.tmpdir(), 'whaletag-win-share-folder-'));
+    root = fs.mkdtempSync(path.join(tmp, 'whaletag-win-share-folder-'));
     folder = path.join(root, 'docs');
     other = path.join(root, 'photos');
     added = path.join(root, 'books');
@@ -814,7 +820,7 @@ describe('applyWinShare', () => {
 describe('setWinShareKeepAwake', () => {
   let root = '';
   before(() => {
-    root = fs.mkdtempSync(path.join(os.tmpdir(), 'whaletag-win-share-awake-'));
+    root = fs.mkdtempSync(path.join(tmp, 'whaletag-win-share-awake-'));
     fs.mkdirSync(path.join(root, 'docs'));
   });
   after(() => {
@@ -912,11 +918,11 @@ describe('share description and board', () => {
   };
 
   before(() => {
-    root = fs.mkdtempSync(path.join(os.tmpdir(), 'whaletag-win-share-board-'));
+    root = fs.mkdtempSync(path.join(tmp, 'whaletag-win-share-board-'));
     folder = path.join(root, 'folder');
     moved = path.join(root, 'moved');
     member = path.join(root, 'member');
-    outside = fs.mkdtempSync(path.join(os.tmpdir(), 'whaletag-win-share-outside-'));
+    outside = fs.mkdtempSync(path.join(tmp, 'whaletag-win-share-outside-'));
     for (const dir of [folder, moved, member]) fs.mkdirSync(dir);
   });
 
@@ -1116,7 +1122,7 @@ describe('share description and board', () => {
       assert.equal(await mod.getShareBoard('\\\\192.0.2.1\\Docs'), null);
       assert.equal(probed, 2);
     } finally {
-      setAllowedRoots([os.tmpdir()]);
+      setAllowedRoots([tmp]);
     }
   });
 
