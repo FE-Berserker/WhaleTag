@@ -876,7 +876,8 @@ describe('ExtensionHost hot-path subscriptions', () => {
 });
 
 describe('ExtensionHost rename', () => {
-  // Rename is only offered for a clean tab; a dirty tab hits the alert guard.
+  // Both refusals and a failed rename are reported through notifyApp, which
+  // the module mock collects in `hostNotices`.
   beforeEach(() => {
     hostEditState.dirty = false;
   });
@@ -944,8 +945,18 @@ describe('ExtensionHost rename', () => {
     ]);
   });
 
-  it('keeps the old tab when the rename fails', async (context) => {
-    context.mock.method(window, 'alert', () => undefined);
+  it('refuses to rename a dirty tab with a notice, before touching the disk', async () => {
+    hostEditState.dirty = true;
+
+    const view = renderHost();
+    await confirmRename(view);
+
+    assert.deepEqual(renameCalls, []);
+    assert.deepEqual(closeTabCalls, []);
+    assert.deepEqual(hostNotices, ['saveBeforeRename']);
+  });
+
+  it('keeps the old tab and reports the failure when the rename fails', async () => {
     renameImpl = async () => {
       throw new Error('access denied');
     };
@@ -955,5 +966,6 @@ describe('ExtensionHost rename', () => {
 
     assert.deepEqual(closeTabCalls, []);
     assert.deepEqual(openWithExtensionCalls, []);
+    assert.deepEqual(hostNotices, ['operationFailed: access denied']);
   });
 });

@@ -28,6 +28,7 @@ import {
 } from '../../shared/extension-types';
 import { ipcApi } from '-/services/ipc-api';
 import { notifyApp } from '-/services/app-notice';
+import { errorMessage } from '-/services/errors';
 import { basename, parentDir } from '-/services/path-util';
 import { isImageFile } from '../../shared/whale-meta';
 import { useExtensionContext } from '-/hooks/ExtensionContextProvider';
@@ -555,14 +556,16 @@ export default function ExtensionHost({
 
   // Rename the open file: rename on disk, then reopen under the new path so the
   // editor, toolbar title, and subsequent saves all use it. Blocked while dirty
-  // (reopening reloads from disk, which would drop unsaved edits).
+  // (reopening reloads from disk, which would drop unsaved edits). Both the
+  // refusal and a failed rename are notices on the same channel as the save
+  // failures: this host owns them, not a blocking alert.
   const handleRename = useCallback(
     async (rawName: string) => {
       setRenameOpen(false);
       const newName = rawName.trim();
       if (!newName || newName === basename(filePath)) return;
       if (dirty) {
-        alert(t('saveBeforeRename'));
+        notifyApp(t('saveBeforeRename'), 'warning');
         return;
       }
       const sep = Math.max(
@@ -595,7 +598,7 @@ export default function ExtensionHost({
         await refresh().catch(() => undefined);
         refreshTree(dir);
       } catch (e) {
-        alert(e instanceof Error ? e.message : String(e));
+        notifyApp(t('operationFailed', { message: errorMessage(e) }));
       }
     },
     [closeTab, dirty, filePath, manifest, openWithExtension, refresh, refreshTree, tabId, t]
