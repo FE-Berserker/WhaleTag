@@ -23,6 +23,7 @@ import { killThumbWorker } from './thumb-worker-host';
 // Persistent PowerShell host behind the non-elevated folder-sharing scripts
 // (docs/22 §3.6); killed on quit so no powershell.exe outlives the app.
 import { stopPowerShellSession } from './win-share/run';
+import { restoreKeepAwake, stopKeepAwake } from './win-share/keep-awake';
 // Local MCP server (Streamable HTTP on 127.0.0.1) that exposes WhaleTag's
 // search / tagging / packaging to external AI clients. Opt-in, bearer-token
 // gated — see docs/21-mcp.md.
@@ -384,6 +385,11 @@ function bootstrap(): void {
       mainWindow?.close();
     },
   });
+  // Folder sharing's keep-awake switch (docs/22 §3.7) is in effect from the
+  // start: the persisted intent is read once and the power save blocker held
+  // when it is on. powerSaveBlocker needs the app to be ready, like the
+  // handlers registered above.
+  restoreKeepAwake();
   // docs/04 §10: forward index-worker build progress to the renderer
   // (SearchBar's index build + Settings → Full-text builds). Broadcast to
   // every window like the auto-update events above; consumers filter by
@@ -464,6 +470,9 @@ function bootstrap(): void {
         killThumbWorker();
         // Folder-sharing PowerShell session host (docs/22 §3.6); best-effort kill.
         stopPowerShellSession();
+        // Folder sharing's keep-awake switch (docs/22 §3.7): release the power
+        // save blocker with the app instead of leaving it to process exit.
+        stopKeepAwake();
         // docs/04 §10: location fs.watch handles.
         closeAllWatchers();
         // MCP listener: deny pending approvals and release the port. Await it

@@ -249,6 +249,14 @@ export const SEARCH_ENTRIES: SettingsSearchEntry[] = [
     keywords: ['share', 'smb', 'network', 'windows', '共享', '局域网'],
   },
   {
+    id: 'share-keep-awake',
+    section: 'share',
+    titleKey: 'shareKeepAwake',
+    hintKey: 'shareKeepAwakeHint',
+    anchor: 'settings-anchor-share-keep-awake',
+    keywords: ['sleep', 'awake', 'standby', 'idle', 'power', '待机', '睡眠', '休眠', '省电'],
+  },
+  {
     id: 'user-commands',
     section: 'commands',
     titleKey: 'commandsTitle',

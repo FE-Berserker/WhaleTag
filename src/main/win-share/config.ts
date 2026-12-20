@@ -116,7 +116,7 @@ export function normalizeWinShareConfig(loaded: unknown): WinShareConfig {
         users: accessOf(share?.users).filter((u) => known.has(u.name.toLowerCase())),
       });
     }
-    return { users, shares };
+    return withKeepAwake({ users, shares }, doc.keepAwake);
   }
 
   // The earlier layout: one shared folder at the top level.
@@ -124,10 +124,20 @@ export function normalizeWinShareConfig(loaded: unknown): WinShareConfig {
   const shareName = text(doc.shareName);
   if (doc.enabled !== true || !folderPath || !shareName) return { users: [], shares: [] };
   const users = accessOf(doc.users);
-  return {
+  return withKeepAwake({
     users: users.map(({ name }) => ({ name })),
     shares: [{ folderPath, shareName, users }],
-  };
+  }, doc.keepAwake);
+}
+
+/**
+ * The keep-awake switch of the document (docs/22 §3.7) on the config: on only
+ * when it is written as the boolean `true` — anything else (absent, `false`,
+ * a string) is off, and off is not written at all, so the file stays as it
+ * was before the switch existed.
+ */
+function withKeepAwake(config: WinShareConfig, value: unknown): WinShareConfig {
+  return value === true ? { ...config, keepAwake: true } : config;
 }
 
 let cached: WinShareConfig | null = null;
@@ -137,13 +147,15 @@ function configPath(): string {
 }
 
 function copyOf(config: WinShareConfig): WinShareConfig {
-  return {
+  const copy: WinShareConfig = {
     users: config.users.map((u) => ({ ...u })),
     shares: config.shares.map((s) => ({
       ...s,
       users: s.users.map((u) => ({ ...u })),
     })),
   };
+  if (config.keepAwake === true) copy.keepAwake = true;
+  return copy;
 }
 
 function loadWinShareConfig(): WinShareConfig {

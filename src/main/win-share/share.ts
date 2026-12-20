@@ -20,6 +20,7 @@ import {
   writeShareDescriptor,
 } from './board';
 import { getWinShareConfig, saveWinShareConfig } from './config';
+import { setKeepAwake } from './keep-awake';
 import { isSmbReachable } from './network';
 import { runPowerShellScript, type PowerShellRunResult } from './run';
 import { APPLY_SCRIPT, STATUS_SCRIPT } from './scripts';
@@ -565,12 +566,43 @@ async function applyWinShareUnlocked(raw: unknown): Promise<WinShareApplyResult>
     if (!run.result || run.result.ok !== true) throw new Error(describeFailure(run));
   }
 
+  // The keep-awake switch (docs/22 §3.7) is not decided by an apply: the
+  // request replaces the folders and the users, the switch stays as it was.
+  if (previous.keepAwake === true) next.keepAwake = true;
   await saveWinShareConfig(next);
   // The access users' rights may have changed: the next write asks again.
   forgetWritableProbes();
   const status = await getWinShareStatus();
   const warning = await syncShareDescriptors(next, previous, status.computerName);
   return { cancelled: false, status, warning };
+}
+
+/**
+ * Turn the keep-awake switch (docs/22 §3.7) on or off: persist it, make the
+ * process hold or release the power save blocker, and answer a fresh
+ * snapshot. No UAC prompt — nothing is asked of Windows; the blocker belongs
+ * to this process. Runs under the apply lock because it, too, replaces the
+ * whole intended state with one computed from the list read at its start.
+ */
+export function setWinShareKeepAwake(raw: unknown): Promise<WinShareStatus> {
+  return withLock(APPLY_LOCK, () => setWinShareKeepAwakeUnlocked(raw));
+}
+
+async function setWinShareKeepAwakeUnlocked(raw: unknown): Promise<WinShareStatus> {
+  if (process.platform !== 'win32') {
+    throw new Error('Folder sharing is only available on Windows');
+  }
+  // The renderer's payload is untrusted: anything but a boolean is refused
+  // rather than read as "on" or "off".
+  if (typeof raw !== 'boolean') throw new Error('Keep-awake must be on or off');
+  const previous = getWinShareConfig();
+  if ((previous.keepAwake === true) !== raw) {
+    await saveWinShareConfig({ ...previous, keepAwake: raw });
+  }
+  // Also when the intent already says so: a blocker lost along the way is
+  // held again, and the blocker is idempotent while it is held.
+  setKeepAwake(raw);
+  return getWinShareStatus();
 }
 
 /**

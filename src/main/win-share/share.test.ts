@@ -28,7 +28,25 @@ fs.mkdirSync(TMP_USER_DATA, { recursive: true });
 const configFile = path.join(TMP_USER_DATA, 'win-share.json');
 const skip = process.platform !== 'win32' ? { skip: 'Windows only' } : {};
 
-const electronStub: any = { app: { getPath: () => TMP_USER_DATA } };
+/** The keep-awake blocker (docs/22 §3.7) as asked of Electron: one line per call. */
+const blockerCalls: string[] = [];
+const blockersStarted = new Set<number>();
+let blockerSeq = 0;
+const electronStub: any = {
+  app: { getPath: () => TMP_USER_DATA },
+  powerSaveBlocker: {
+    start: (type: string) => {
+      blockerCalls.push(`start:${type}`);
+      blockersStarted.add(++blockerSeq);
+      return blockerSeq;
+    },
+    isStarted: (id: number) => blockersStarted.has(id),
+    stop: (id: number) => {
+      blockerCalls.push(`stop:${id}`);
+      return blockersStarted.delete(id);
+    },
+  },
+};
 
 type RunCall = PowerShellRunOptions & { script: string };
 let runCalls: RunCall[] = [];
@@ -63,10 +81,12 @@ type ShareModule = typeof import('./share');
 type ScriptsModule = typeof import('./scripts');
 type ConfigModule = typeof import('./config');
 type BoardModule = typeof import('./board');
+type KeepAwakeModule = typeof import('./keep-awake');
 let mod: ShareModule;
 let scripts: ScriptsModule;
 let config: ConfigModule;
 let board: BoardModule;
+let keepAwake: KeepAwakeModule;
 
 const real = (p: string): string => fs.realpathSync.native(p);
 
@@ -109,6 +129,7 @@ before(async () => {
   config = await import('./config');
   board = await import('./board');
   mod = await import('./share');
+  keepAwake = await import('./keep-awake');
   // A location path is only looked at when it is inside a configured
   // location (see assertLocationPath); these tests keep their folders in
   // the temp folder, so that is the one location.
@@ -124,6 +145,8 @@ after(() => {
 beforeEach(() => {
   config.__resetWinShareConfigForTest();
   fs.rmSync(configFile, { force: true });
+  keepAwake.__resetKeepAwakeForTest();
+  blockerCalls.length = 0;
   runCalls = [];
   smbReachable = null;
   runImpl = async (call) =>
@@ -785,6 +808,68 @@ describe('applyWinShare', () => {
       config.getWinShareConfig().shares.map((s) => s.shareName),
       ['Books']
     );
+  });
+});
+
+describe('setWinShareKeepAwake', () => {
+  let root = '';
+  before(() => {
+    root = fs.mkdtempSync(path.join(os.tmpdir(), 'whaletag-win-share-awake-'));
+    fs.mkdirSync(path.join(root, 'docs'));
+  });
+  after(() => {
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+
+  it('refuses anything but a boolean and leaves nothing behind', skip, async () => {
+    for (const bad of ['true', 1, null, undefined, { enabled: true }]) {
+      await assert.rejects(mod.setWinShareKeepAwake(bad), /on or off/);
+    }
+    assert.equal(fs.existsSync(configFile), false);
+    assert.equal(keepAwake.isKeepAwakeActive(), false);
+  });
+
+  it('turns on without a UAC prompt: saved, held, and shown by the status', skip, async () => {
+    const status = await mod.setWinShareKeepAwake(true);
+    assert.equal(status.config.keepAwake, true);
+    assert.equal(JSON.parse(fs.readFileSync(configFile, 'utf8')).keepAwake, true);
+    assert.deepEqual(blockerCalls, ['start:prevent-app-suspension']);
+    assert.equal(keepAwake.isKeepAwakeActive(), true);
+    // The status is read (read-only); the apply script, the one behind UAC, never runs.
+    assert.equal(applyCalls().length, 0);
+  });
+
+  it('turns off: released, and the key leaves the file', skip, async () => {
+    await mod.setWinShareKeepAwake(true);
+    blockerCalls.length = 0;
+    const status = await mod.setWinShareKeepAwake(false);
+    assert.equal(status.config.keepAwake, undefined);
+    assert.equal('keepAwake' in JSON.parse(fs.readFileSync(configFile, 'utf8')), false);
+    assert.equal(blockerCalls.length, 1);
+    assert.match(blockerCalls[0], /^stop:\d+$/);
+    assert.equal(keepAwake.isKeepAwakeActive(), false);
+  });
+
+  it('holds the blocker again when asked for the state it already saved', skip, async () => {
+    await mod.setWinShareKeepAwake(true);
+    // As if the blocker was lost along the way: the saved intent is still on.
+    keepAwake.stopKeepAwake();
+    assert.equal(keepAwake.isKeepAwakeActive(), false);
+    assert.equal((await mod.setWinShareKeepAwake(true)).config.keepAwake, true);
+    assert.equal(keepAwake.isKeepAwakeActive(), true);
+  });
+
+  it('is not decided by an apply: the folders change, the switch stays on', skip, async () => {
+    await mod.setWinShareKeepAwake(true);
+    const r = await mod.applyWinShare({
+      kind: 'shares',
+      shares: [{ folderPath: path.join(root, 'docs'), shareName: 'Docs' }],
+      users: [{ name: 'reader', password: 'pw' }],
+    });
+    assert.equal(r.cancelled, false);
+    assert.equal(r.status.config.keepAwake, true);
+    assert.equal(JSON.parse(fs.readFileSync(configFile, 'utf8')).keepAwake, true);
+    assert.equal(keepAwake.isKeepAwakeActive(), true);
   });
 });
 

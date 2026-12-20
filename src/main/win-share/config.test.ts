@@ -175,9 +175,39 @@ describe('normalizeWinShareConfig', () => {
         shares: [{ folderPath: 'C:\\Photos', shareName: 'Photos', users: ['bob'] }],
       }),
       {
-        users: [{ name: 'kim' }, { name: 'bob' }],
-        shares: [{ folderPath: 'C:\\Photos', shareName: 'Photos', users: [{ name: 'bob', permission: 'read' }] }],
-      }
+       users: [{ name: 'kim' }, { name: 'bob' }],
+       shares: [{ folderPath: 'C:\\Photos', shareName: 'Photos', users: [{ name: 'bob', permission: 'read' }] }],
+     }
+   );
+ });
+
+  it('keeps the keep-awake switch only when it is written as true', () => {
+    const on = { users: ['kim'], shares: [], keepAwake: true };
+    assert.deepEqual(mod.normalizeWinShareConfig(on), {
+      users: [{ name: 'kim' }],
+      shares: [],
+      keepAwake: true,
+    });
+    // Absent, false or anything but the boolean: off, and the key is not
+    // there — a file from before the switch existed reads the same as ever.
+    assert.deepEqual(mod.normalizeWinShareConfig({ ...on, keepAwake: false }), {
+      users: [{ name: 'kim' }],
+      shares: [],
+    });
+    assert.deepEqual(mod.normalizeWinShareConfig({ ...on, keepAwake: 'yes' }), {
+      users: [{ name: 'kim' }],
+      shares: [],
+    });
+    // The earlier single-folder layout carries it too.
+    assert.deepEqual(
+      mod.normalizeWinShareConfig({
+        enabled: true,
+        folderPath: 'C:\\Docs',
+        shareName: 'Docs',
+        users: ['kim'],
+        keepAwake: true,
+      }).keepAwake,
+      true
     );
   });
 });
@@ -219,6 +249,18 @@ describe('win-share config persistence', () => {
     a.shares.push({ folderPath: 'C:\\', shareName: 'everything', users: [] });
     const b = mod.getWinShareConfig();
     assert.deepEqual(b, next());
+  });
+
+  it('round-trips the keep-awake switch, and leaves it out when off', async () => {
+    await mod.saveWinShareConfig({ ...next(), keepAwake: true });
+    assert.equal(JSON.parse(fs.readFileSync(configFile, 'utf8')).keepAwake, true);
+    mod.__resetWinShareConfigForTest();
+    assert.equal(mod.getWinShareConfig().keepAwake, true);
+
+    await mod.saveWinShareConfig({ ...next(), keepAwake: false });
+    assert.equal('keepAwake' in JSON.parse(fs.readFileSync(configFile, 'utf8')), false);
+    mod.__resetWinShareConfigForTest();
+    assert.equal('keepAwake' in mod.getWinShareConfig(), false);
   });
 
   it('falls back to defaults on a corrupt file and leaves it untouched', () => {

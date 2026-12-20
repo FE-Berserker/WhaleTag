@@ -292,6 +292,8 @@ const whaleApi: WhaleApi = {
   // Windows folder sharing (docs/22): read-only status + one UAC-gated apply.
   getWinShareStatus: () => invokeChannel('share:getStatus'),
   applyWinShare: (req) => invokeChannel('share:apply', req),
+  // The keep-awake switch (docs/22 §3.7): applies at once, no UAC prompt.
+  setShareKeepAwake: (enabled) => invokeChannel('share:setKeepAwake', enabled),
   // The share board of a location, and finding / opening the shares of other computers.
   describeShareLocation: (locationPath) => invokeChannel('share:describeLocation', locationPath),
   getShareBoard: (locationPath) => invokeChannel('share:getBoard', locationPath),

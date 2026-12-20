@@ -28,6 +28,7 @@ const shareStub = {
     applyCalls.push([req]);
     return applyImpl(req);
   },
+  setWinShareKeepAwake: passthrough('setWinShareKeepAwake'),
   describeShareLocation: passthrough('describeShareLocation'),
   getShareBoard: passthrough('getShareBoard'),
 };
@@ -116,6 +117,7 @@ describe('Windows folder sharing IPC', () => {
       'share:listRemoteShares',
       'share:postMessage',
       'share:readMessages',
+      'share:setKeepAwake',
       'share:setMessageIdentity',
     ]);
   });
@@ -124,6 +126,17 @@ describe('Windows folder sharing IPC', () => {
     const status = await invoke('share:getStatus');
     assert.deepEqual(status, { platform: process.platform, supported: false });
     assert.equal(statusCalls, 1);
+  });
+
+  it('hands the boolean to setWinShareKeepAwake untouched and returns its result', async () => {
+    const result = await invoke('share:setKeepAwake', [true]);
+    assert.deepEqual(result, { echoed: [true], method: 'setWinShareKeepAwake' });
+    assert.deepEqual(argsOf('setWinShareKeepAwake'), [[true]]);
+    // What is not a boolean reaches main too: it refuses it there, like the rest.
+    assert.deepEqual(await invoke('share:setKeepAwake', ['yes']), {
+      echoed: ['yes'],
+      method: 'setWinShareKeepAwake',
+    });
   });
 
   it('hands the payload to applyWinShare untouched and returns its result', async () => {

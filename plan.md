@@ -30,7 +30,7 @@
 | [docs/19-code-audit.md](./docs/19-code-audit.md) | 代码质量审计与改进清单(§D 例外:追踪文档)|
 | [docs/20-relative-links.md](./docs/20-relative-links.md) | drawio/excalidraw 文件链接相对路径方案(§D 例外:方案追踪)|
 | [docs/21-mcp.md](./docs/21-mcp.md) | 本地 MCP 服务器（默认关闭、只读、仅回环地址 + Bearer token）:外部 AI 搜索/读取/整理已打开的位置;写操作在已配置位置内免审批,删除文件与添加位置需用户批准 |
-| [docs/22-win-share.md](./docs/22-win-share.md) | Windows 文件夹共享（设置里把若干个文件夹交给系统 SMB 共享:共享文件夹列表 + 所有共享共用的一份共享用户名单,一次 UAC;每个共享的访问表在它的工作台里定;密码不落盘）、两端都装 WhaleTag 时的共享看板与「添加网络位置」、共享成员之间按文件存的 `@` 留言 |
+| [docs/22-win-share.md](./docs/22-win-share.md) | Windows 文件夹共享（设置里把若干个文件夹交给系统 SMB 共享:共享文件夹列表 + 所有共享共用的一份共享用户名单,一次 UAC;每个共享的访问表在它的工作台里定;密码不落盘；可选的「保持电脑不休眠」开关让托管共享的电脑不因闲置睡眠）、两端都装 WhaleTag 时的共享看板与「添加网络位置」、共享成员之间按文件存的 `@` 留言 |
 
 > 找不到某模块的现状?直接从对应 `docs/0X-*.md` 入口找,不必翻 git 历史。
 

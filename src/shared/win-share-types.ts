@@ -40,6 +40,12 @@ export interface WinShareConfig {
   users: WinSharePoolUser[];
   /** The shared folders, in the order they were added. */
   shares: WinShareFolder[];
+  /**
+   * Keep the computer from going to sleep on its own while WhaleTag runs,
+   * so the other devices can reach the shares at any time (docs/22 §3.7).
+   * Absent when off — the switch is only written while it is on.
+   */
+  keepAwake?: boolean;
 }
 
 /** A share user as submitted for apply; `password` is set when it must be created or changed. */

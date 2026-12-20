@@ -322,6 +322,7 @@ export interface IpcChannels {
   'app:update-set-auto-check': { args: [enabled: boolean]; result: void };
   'share:getStatus': { args: []; result: WinShareStatus };
   'share:apply': { args: [req: WinShareApplyRequest]; result: WinShareApplyResult };
+  'share:setKeepAwake': { args: [enabled: boolean]; result: WinShareStatus };
   'share:describeLocation': { args: [locationPath: string]; result: ShareLocationRole | null };
   'share:getBoard': { args: [locationPath: string]; result: ShareBoard | null };
   'share:discoverHosts': { args: []; result: SmbHost[] };
@@ -620,6 +621,12 @@ export interface WhaleApi {
   getWinShareStatus: () => Promise<WinShareStatus>;
   /** Apply the whole draft; creating or changing accounts needs the password set. */
   applyWinShare: (req: WinShareApplyRequest) => Promise<WinShareApplyResult>;
+  /**
+   * Turn the keep-awake switch on or off (docs/22 §3.7): while on, WhaleTag
+   * keeps the computer from sleeping on its own so the shares stay reachable.
+   * Applies at once, without a UAC prompt; answers a fresh snapshot.
+   */
+  setShareKeepAwake: (enabled: boolean) => Promise<WinShareStatus>;
   /** How a location relates to sharing (the shared folder, or somebody else's share); null for an ordinary one. */
   describeShareLocation: (locationPath: string) => Promise<ShareLocationRole | null>;
   /** What the share board shows for a location; null for an ordinary one. */

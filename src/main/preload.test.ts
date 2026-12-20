@@ -162,6 +162,7 @@ describe('preload bridge — exposed shape', () => {
       'mcpCompleteAddLocation',
       'getWinShareStatus',
       'applyWinShare',
+      'setShareKeepAwake',
       'describeShareLocation',
       'getShareBoard',
       'discoverShareHosts',

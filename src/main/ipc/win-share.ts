@@ -13,6 +13,7 @@ import {
   describeShareLocation,
   getShareBoard,
   getWinShareStatus,
+  setWinShareKeepAwake,
 } from '../win-share/share';
 import type { ShareConnectRequest } from '../../shared/win-share-types';
 
@@ -51,12 +52,14 @@ export async function confirmForceConnect(
  * snapshot; apply validates the untrusted payload itself (not the renderer's
  * types) and raises a single UAC prompt. The board and network channels take
  * a path, a host name or credentials from the renderer and validate them the
- * same way; no password is kept on this side of the bridge. The message
- * channels take one untrusted request each and validate it whole.
+ * same way; no password is kept on this side of the bridge. The keep-awake
+ * switch (docs/22 §3.7) takes one boolean, validated in main like the rest.
+ * The message channels take one untrusted request each and validate it whole.
  */
 export function registerWinShareHandlers(): void {
   typedHandle('share:getStatus', () => getWinShareStatus());
   typedHandle('share:apply', (_event, req) => applyWinShare(req));
+  typedHandle('share:setKeepAwake', (_event, enabled) => setWinShareKeepAwake(enabled));
   typedHandle('share:describeLocation', (_event, locationPath) =>
     describeShareLocation(locationPath)
   );

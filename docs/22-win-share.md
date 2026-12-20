@@ -21,16 +21,17 @@
 
 | 文件 | 职责 |
 |---|---|
-| [src/shared/win-share-types.ts](../src/shared/win-share-types.ts) | 契约:`WinShareConfig`(意图态:共享用户名单 `users` + 共享文件夹列表 `shares`,每个共享带自己的访问表)、`WinShareApplyRequest`(三种请求,§3.2)/ `WinShareApplyResult`、`WinShareStatus` 快照、`ShareBoard` |
+| [src/shared/win-share-types.ts](../src/shared/win-share-types.ts) | 契约:`WinShareConfig`(意图态:共享用户名单 `users` + 共享文件夹列表 `shares`,每个共享带自己的访问表;可选的 `keepAwake` 是「保持电脑不休眠」开关,§3.7)、`WinShareApplyRequest`(三种请求,§3.2)/ `WinShareApplyResult`、`WinShareStatus` 快照、`ShareBoard` |
 | [src/shared/win-share-rules.ts](../src/shared/win-share-rules.ts) | 纯校验(§4):共享名 / 账户名的合法字符与长度、保留名、`suggestShareName(folderPath)`;渲染层即时提示与主进程权威校验**共用同一份函数** |
-| [src/main/win-share/config.ts](../src/main/win-share/config.ts) | 意图态 `<userData>/win-share.json`(原子 tmp+rename,`0600`);只存用户名、共享文件夹、共享名与每个共享的访问表(用户名 + 权限),**不存密码**;读入时规范化,并把旧版的单共享布局迁移成新布局(§4) |
+| [src/main/win-share/config.ts](../src/main/win-share/config.ts) | 意图态 `<userData>/win-share.json`(原子 tmp+rename,`0600`);只存用户名、共享文件夹、共享名与每个共享的访问表(用户名 + 权限),**不存密码**;读入时规范化,并把旧版的单共享布局迁移成新布局(§4);`keepAwake` 只有为 true 时才随配置写出,关掉即从文件里消失 |
+| [src/main/win-share/keep-awake.ts](../src/main/win-share/keep-awake.ts) | 「保持电脑不休眠」开关在主进程的那一半:`powerSaveBlocker.start('prevent-app-suspension')` 的启停(只挡系统自己进入睡眠,不挡屏幕关闭,不改 Windows 电源计划;§3.7) |
 | [src/main/win-share/scripts.ts](../src/main/win-share/scripts.ts) | Windows PowerShell 5.1 脚本源码(`String.raw`,只含 ASCII):`STATUS_SCRIPT` 只读、`APPLY_SCRIPT` 提权执行、`ELEVATE_SCRIPT` UAC 启动器、`LIST_SHARES_SCRIPT` 列出别的计算机的共享、`CONNECT_SCRIPT` 用账号密码连接共享(§5),以及拼进 `APPLY_SCRIPT` 的 `NAME_RULES_SCRIPT`(§4 名称规则的 PowerShell 一份) |
 | [src/main/win-share/run.ts](../src/main/win-share/run.ts) | 在私有临时目录里落 `input.json` + 脚本,启动 `powershell.exe`,读回 `result.json`,`finally` 里整目录删除(输入里有密码,不能留;§3.2);以及不提权脚本共用的常驻 PowerShell 会话(§3.6:`SESSION_HOST_SCRIPT` 逐行读脚本路径并用 `&` 运行,空闲 2 分钟自己结束) |
-| [src/main/win-share/share.ts](../src/main/win-share/share.ts) | `parseApplyRequest`(不可信载荷的校验矩阵)、`getWinShareStatus`、`applyWinShare`(三种请求,`withLock` 串行,含同步 `.whale/wss.json`;不可共享目录的判定问 [allowed-roots.ts](../src/main/allowed-roots.ts) 的 `isProtectedDir` / `containsProtectedDir` / `systemRootAtOrBelow`)、`describeShareLocation` / `getShareBoard`(看板数据),以及留言通道共用的位置定位 `assertLocationPath` / `reachableLocationPath`(配置过位置的词法闸) |
+| [src/main/win-share/share.ts](../src/main/win-share/share.ts) | `parseApplyRequest`(不可信载荷的校验矩阵)、`getWinShareStatus`、`applyWinShare`(三种请求,`withLock` 串行,含同步 `.whale/wss.json`;不可共享目录的判定问 [allowed-roots.ts](../src/main/allowed-roots.ts) 的 `isProtectedDir` / `containsProtectedDir` / `systemRootAtOrBelow`)、`setWinShareKeepAwake`(不休眠开关,§3.7)、`describeShareLocation` / `getShareBoard`(看板数据),以及留言通道共用的位置定位 `assertLocationPath` / `reachableLocationPath`(配置过位置的词法闸) |
 | [src/main/win-share/board.ts](../src/main/win-share/board.ts) | 共享说明文件 `<文件夹>/.whale/wss.json` 的读 / 写 / 删,`classifyShareLocation`(位置与共享的关系:本机共享优先于文件夹自带的说明)、`shareRoleOf`(读说明 + 判定,`share:describeLocation` / `share:getBoard` / 留言通道共用的唯一入口)、`relatedShares`(与一个位置相关的共享,看板按它出卡片),`probeFolderWritable`(只读共享的判定,结果经 `rememberedWritable` 复用一分钟) |
 | [src/main/win-share/network.ts](../src/main/win-share/network.ts) | 局域网里开着 SMB 端口的计算机的发现(纯 TCP 探测 445 端口 + 反向解析名字)、`listRemoteShares`、`connectShare` |
-| [src/main/ipc/win-share.ts](../src/main/ipc/win-share.ts) | `share:*` 的 12 个 handler:`share:getStatus` / `share:apply` / `share:describeLocation` / `share:getBoard` / `share:discoverHosts` / `share:listRemoteShares` / `share:connectShare`,以及留言的 `share:getMessages` / `share:postMessage` / `share:readMessages` / `share:deleteMessage` / `share:setMessageIdentity`(§8) |
-| [src/renderer/components/WinShareSection.tsx](../src/renderer/components/WinShareSection.tsx) | 设置 › 文件夹共享面板:共享文件夹与共享用户两块,草稿编辑 + Apply |
+| [src/main/ipc/win-share.ts](../src/main/ipc/win-share.ts) | `share:*` 的 13 个 handler:`share:getStatus` / `share:apply` / `share:setKeepAwake` / `share:describeLocation` / `share:getBoard` / `share:discoverHosts` / `share:listRemoteShares` / `share:connectShare`,以及留言的 `share:getMessages` / `share:postMessage` / `share:readMessages` / `share:deleteMessage` / `share:setMessageIdentity`(§8) |
+| [src/renderer/components/WinShareSection.tsx](../src/renderer/components/WinShareSection.tsx) | 设置 › 文件夹共享面板:共享文件夹与共享用户两块,草稿编辑 + Apply;底下的「保持电脑不休眠」开关(§3.7)即时生效,不走 Apply |
 | [src/renderer/hooks/useShareRole.ts](../src/renderer/hooks/useShareRole.ts) | 当前位置与共享有没有关系(本机共享的、或别人的共享);监听 `SHARE_CHANGED_EVENT` 重新询问 |
 | [src/renderer/hooks/useShareParticipants.ts](../src/renderer/hooks/useShareParticipants.ts) | 侧边栏「共享用户」芯片用的名单:位置参与共享时取一次 `getShareMessages().participants`,共享变化时重问 |
 | [src/renderer/components/ShareUserChips.tsx](../src/renderer/components/ShareUserChips.tsx) | 侧边栏智能标签下的共享用户芯片(`@用户名`,可拖) |
@@ -45,7 +46,7 @@
 | [src/renderer/domain/share-credentials.ts](../src/renderer/domain/share-credentials.ts) | 纯渲染层域逻辑:用户名 / 密码的自动生成;本次运行里记住的密码(模块级 Map,不落盘) |
 | [src/renderer/domain/shared-folder.ts](../src/renderer/domain/shared-folder.ts) | 纯渲染层域逻辑:`sharedFolderSegments`(共享文件夹在位置里的「位置名 › 子 › 孙」显示) |
 
-IPC 契约在 [ipc-types.ts](../src/shared/ipc-types.ts) 的 `IpcChannels` / `WhaleApi`,preload 暴露 `getWinShareStatus()` / `applyWinShare(req)` / `describeShareLocation(path)` / `getShareBoard(path)` / `discoverShareHosts()` / `listRemoteShares(host)` / `connectShare(req)`,以及留言的 `getShareMessages(req)` / `postShareMessage(req)` / `readShareMessages(req)` / `deleteShareMessage(req)` / `setShareMessageIdentity(req)`;类型在 [win-share-types.ts](../src/shared/win-share-types.ts) 与 [share-messages.ts](../src/shared/share-messages.ts)。
+IPC 契约在 [ipc-types.ts](../src/shared/ipc-types.ts) 的 `IpcChannels` / `WhaleApi`,preload 暴露 `getWinShareStatus()` / `applyWinShare(req)` / `setShareKeepAwake(enabled)` / `describeShareLocation(path)` / `getShareBoard(path)` / `discoverShareHosts()` / `listRemoteShares(host)` / `connectShare(req)`,以及留言的 `getShareMessages(req)` / `postShareMessage(req)` / `readShareMessages(req)` / `deleteShareMessage(req)` / `setShareMessageIdentity(req)`;类型在 [win-share-types.ts](../src/shared/win-share-types.ts) 与 [share-messages.ts](../src/shared/share-messages.ts)。
 
 ## 3. 两个通道
 
@@ -120,6 +121,17 @@ IPC 契约在 [ipc-types.ts](../src/shared/ipc-types.ts) 的 `IpcChannels` / `Wh
 - 空闲 2 分钟自己结束(`SESSION_IDLE_MS`),到期定时器与子进程句柄都 `unref`,不拖住主进程的事件循环;一条命令超时就结束整个会话(挂住的进程不再复用),下一条命令起新的;会话起不来(`SESSION_START_TIMEOUT_MS` 内没有 READY)则 10 分钟内退回每次新起进程。`APPLY_SCRIPT` / `ELEVATE_SCRIPT` 要提权,仍每次各起一个进程。
 - 退出时 `main.ts` 的 `before-quit` 调 `stopPowerShellSession()`。[run.test.ts](../src/main/win-share/run.test.ts) 用真实 PowerShell 盖住:类型留在进程里、抛错不换进程、超时换进程、停会话后换进程。
 
+### 3.7 `share:setKeepAwake` → `WinShareStatus`
+
+- 「保持电脑不休眠」开关(`shareKeepAwake`)。开着时,只要 WhaleTag 在运行,Windows 就不会因为闲置自己进入睡眠,共享的文件夹一直可以访问——用软件的人通常不碰电脑,闲置睡眠是共享掉线最常见的原因。**不弹 UAC、不走 Apply**:扳动开关立即生效,与共享列表的草稿无关。
+- 主进程 `setWinShareKeepAwake(enabled)`(share.ts,经 `withLock` 与 Apply 串行):参数必须是布尔值,否则抛 `Keep-awake must be on or off`;非 Windows 抛 `Folder sharing is only available on Windows`。开关与已保存的值不同时才 `saveWinShareConfig({ ...previous, keepAwake })`,然后调 [keep-awake.ts](../src/main/win-share/keep-awake.ts) 的 `setKeepAwake(enabled)`:
+  - 开:`powerSaveBlocker.start('prevent-app-suspension')`,同一时刻只持有一个 blocker(已经是开的就不重复起);
+  - 关:`powerSaveBlocker.stop(id)`;
+  - 返回 `getWinShareStatus()` 快照(`config.keepAwake` 跟着变),面板据此重画,自己不留一份开关状态。
+- 挡住的只是**系统因闲置而睡眠**:屏幕照常关闭;合上盖子、手动睡眠、关机或退出 WhaleTag 仍会让共享离线;WhaleTag 不改 Windows 的电源计划。
+- 启动时 `main.ts` 注册完 IPC handler 后调 `restoreKeepAwake()`:已保存的开关为 true 才起 blocker;读不到配置只写一条 `console.warn`,不影响启动。`before-quit` 里 `stopKeepAwake()` 放掉它。`applyWinShare` 保存新的意图态时原样带上 `keepAwake`——一次 Apply 不决定开关。
+- 配置文件里 `keepAwake` 只有为 true 时才写出(`withKeepAwake`),关掉后这个键从 `win-share.json` 里消失;读入时不是 `true` 的一律当作关。
+
 ## 4. 校验规则(渲染层、主进程与提权脚本同一套)
 
 - **共享名**:1–80 字符,不含 `` \ / ] [ : | < > + = ; , * ? " `` 与控制字符(C0 / DEL / C1),不以 `$` 结尾(`$` 结尾是隐藏共享),不得是 `admin$` / `c$` / `ipc$` / `print$`。
@@ -180,6 +192,7 @@ IPC 契约在 [ipc-types.ts](../src/shared/ipc-types.ts) 的 `IpcChannels` / `Wh
 - 状态行:`Sharing is set up.` / `Cancelled: no administrator approval.` / 「共享在 Windows 中已不存在」(列表里有共享但 `actual` 里对应的是 `null`)/ 默认提示「Windows 将请求管理员确认」。UAC 被拒时草稿原样保留。
 - 失败展示沿用 [docs/10 §11](./10-ui.md):`errorMessage()` 的原始信息进 `Alert`,不静默。
 - **共享说明同步失败**同样是警告:`WinShareApplyResult.warning` 非空时面板顶部出一条 warning `Alert`(共享本身已生效,只是别人那边的 WhaleTag 暂时认不出它),并在成功后派发 `SHARE_CHANGED_EVENT`,当前位置的共享角色与看板随之重新询问。
+- **保持电脑不休眠**(`shareKeepAwake` / `shareKeepAwakeHint`):Apply 那一行底下的一个 `SettingsRow` + `Switch`(搜索锚点 `settings-anchor-share-keep-awake`,设置搜索里也登记为 `share-keep-awake`)。它不是草稿:扳动即调 `setShareKeepAwake(开/关)`(§3.7),不弹 UAC、不需要 Apply,共享文件夹的未保存改动原样留着;开关的状态只来自 `status.config.keepAwake`。非 Windows、或正在 Apply / 正在切换时开关不可用;切换失败时顶部出一条 `shareKeepAwakeError` 的 `Alert`(`errorMessage()` 原文),开关留在原来的位置。默认关。
 
 ### 6.2 共享看板
 
@@ -283,6 +296,7 @@ IPC 契约在 [ipc-types.ts](../src/shared/ipc-types.ts) 的 `IpcChannels` / `Wh
 
 - 每次 Apply 都是一次 UAC;Windows 没有「记住」选项,这是系统行为。
 - 共享启用后 Windows 的「密码保护共享」(网络发现与文件共享设置)仍由用户自己决定;WhaleTag 不改这些全局开关。
+- 「保持电脑不休眠」(§3.7)只在 WhaleTag 运行期间挡住系统因闲置而睡眠:合上盖子、手动睡眠、关机或退出 WhaleTag 都会让共享离线;它也不改 Windows 的电源计划(合盖睡眠、睡眠超时等设置由用户在系统里决定)。默认关,由每个用户自己打开。
 - 文件夹 NTFS 授权用 `icacls` 直接加 ACE,不会触碰该文件夹上其他用户已有的授权(`/grant:r` 只替换同名账户的条目);移除用户或更换共享文件夹时,WhaleTag 给出的授权按 `计算机名\用户名` 精确收回。
 - 共享者一侧的留言面板只属于 `role.folderPath` 那一个共享文件夹:一个位置里套着好几个共享时,能被 @ 的是这一个共享的访问用户,别的共享的人不在名单里;要给另一个共享的人留言,进到那个文件夹再打开工作台。
 - 访问表的继承规则是定死的:改了共享名的共享按文件夹继承原访问表,换了文件夹的按共享名继承。同一请求里既改了 A 的共享名、又把 A 的旧共享名给了别的文件夹时,两边都会带着 A 的访问表,要在工作台里手动收拾。

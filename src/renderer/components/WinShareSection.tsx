@@ -14,6 +14,7 @@ import {
   IconButton,
   InputAdornment,
   Stack,
+  Switch,
   TextField,
   Tooltip,
   Typography,
@@ -193,6 +194,10 @@ export default function WinShareSection(): JSX.Element {
   );
   const [removing, setRemoving] = useState<RemovingUser | null>(null);
   const [busy, setBusy] = useState(false);
+  /** The keep-awake switch is being turned; it is the only control that waits. */
+  const [keepAwakeBusy, setKeepAwakeBusy] = useState(false);
+  /** The keep-awake switch failed to turn; its own wording, as nothing was "applied". */
+  const [keepAwakeError, setKeepAwakeError] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<'applied' | 'cancelled' | null>(null);
   /** Set when Windows took the changes but something around them did not work. */
@@ -301,6 +306,9 @@ export default function WinShareSection(): JSX.Element {
     adding === null &&
     editing === null &&
     removing === null;
+  /** The keep-awake switch (docs/22 §3.7): on in the saved settings, and not while an apply or its own change is in flight. */
+  const keepAwake = config?.keepAwake === true;
+  const canToggleKeepAwake = status?.supported === true && !busy && !keepAwakeBusy;
 
   /** Called by the in-app picker with a folder chosen from one of the locations. */
   const chooseFolder = (dir: string): void => {
@@ -430,6 +438,22 @@ export default function WinShareSection(): JSX.Element {
     );
   };
 
+  /**
+   * Turns the keep-awake switch (docs/22 §3.7). It takes effect at once — no
+   * UAC prompt, nothing to apply — and the answered snapshot replaces the
+   * status. The draft is left alone: the switch touches neither the folders
+   * nor the users, so unsaved edits stay in place.
+   */
+  const toggleKeepAwake = (enabled: boolean): void => {
+    setKeepAwakeBusy(true);
+    setKeepAwakeError(null);
+    void ipcApi
+      .setShareKeepAwake(enabled)
+      .then((s) => setStatus(s))
+      .catch((e) => setKeepAwakeError(errorMessage(e)))
+      .finally(() => setKeepAwakeBusy(false));
+  };
+
   const copyText = (key: string, text: string): void => {
     if (!navigator.clipboard) return;
     void navigator.clipboard
@@ -470,6 +494,11 @@ export default function WinShareSection(): JSX.Element {
       {error ? (
         <Alert severity="error" onClose={() => setError(null)}>
           {t('shareError', { message: error })}
+        </Alert>
+      ) : null}
+      {keepAwakeError ? (
+        <Alert severity="error" onClose={() => setKeepAwakeError(null)}>
+          {t('shareKeepAwakeError', { message: keepAwakeError })}
         </Alert>
       ) : null}
       {status?.error ? (
@@ -769,6 +798,21 @@ export default function WinShareSection(): JSX.Element {
           {statusLine ?? t('shareUacHint')}
         </Typography>
       </Box>
+
+      <SettingsGroup>
+        <SettingsRow
+          id="settings-anchor-share-keep-awake"
+          label={t('shareKeepAwake')}
+          hint={t('shareKeepAwakeHint')}
+        >
+          <Switch
+            checked={keepAwake}
+            onChange={(e) => toggleKeepAwake(e.target.checked)}
+            disabled={!canToggleKeepAwake}
+            slotProps={{ input: { 'aria-label': t('shareKeepAwake') } }}
+          />
+        </SettingsRow>
+      </SettingsGroup>
 
       <Dialog
         open={removing !== null}

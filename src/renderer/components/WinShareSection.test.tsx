@@ -34,6 +34,9 @@ let Section: typeof import('./WinShareSection').default;
 let statusImpl: () => Promise<WinShareStatus>;
 let applyCalls: WinShareApplyRequest[] = [];
 let applyImpl: (req: WinShareApplyRequest) => Promise<WinShareApplyResult>;
+/** Every turn of the keep-awake switch, in order. */
+let keepAwakeCalls: boolean[] = [];
+let keepAwakeImpl: (enabled: boolean) => Promise<WinShareStatus>;
 let listImpl: (dir: string) => Promise<DirEntry[]>;
 /** Everything the component wrote to the clipboard, in order. */
 let copiedText: string[] = [];
@@ -182,6 +185,9 @@ before(async () => {
           shareApplied: 'Sharing is set up.',
           shareShareMissing: 'The share no longer exists in Windows.',
           shareUacHint: 'Windows will ask for administrator confirmation.',
+          shareKeepAwake: 'Keep the computer awake',
+          shareKeepAwakeHint: 'Windows does not put the computer to sleep on its own.',
+          shareKeepAwakeError: 'Could not change the keep-awake setting: {{message}}',
           shareCancelled: 'Cancelled: no administrator approval.',
           shareError: 'Could not apply the sharing settings: {{message}}',
           shareStatusError: 'Could not read the sharing status: {{message}}',
@@ -218,6 +224,10 @@ before(async () => {
         applyCalls.push(req);
         return applyImpl(req);
       },
+      setShareKeepAwake: (enabled: boolean) => {
+        keepAwakeCalls.push(enabled);
+        return keepAwakeImpl(enabled);
+      },
       listDirectory: (dir: string) => listImpl(dir),
     },
   });
@@ -249,11 +259,14 @@ function resetMocks(): void {
     };
   };
   listImpl = async () => [];
+  keepAwakeImpl = async (enabled) =>
+    status({ config: { ...status().config, ...(enabled ? { keepAwake: true } : {}) } });
 }
 
 afterEach(() => {
   cleanup();
   applyCalls = [];
+  keepAwakeCalls = [];
   copiedText = [];
   clearSharePasswords();
   resetMocks();
@@ -281,6 +294,8 @@ async function renderLoaded(ready?: (view: View) => void): Promise<View> {
 }
 
 const applyButton = (view: View) => view.getByRole('button', { name: 'Apply' }) as HTMLButtonElement;
+const keepAwakeSwitch = (view: View) =>
+  view.getByRole('switch', { name: 'Keep the computer awake' }) as HTMLInputElement;
 
 /** Opens the folder picker, walks the given folders, and uses the last one. */
 async function pickFolder(view: View, ...names: string[]): Promise<void> {
@@ -784,6 +799,10 @@ describe('WinShareSection', () => {
     assert.equal((getByRole('button', { name: 'Add folder' }) as HTMLButtonElement).disabled, true);
     assert.equal((getByRole('button', { name: 'Add user' }) as HTMLButtonElement).disabled, true);
     assert.equal((getByRole('button', { name: 'Apply' }) as HTMLButtonElement).disabled, true);
+    assert.equal(
+      (getByRole('switch', { name: 'Keep the computer awake' }) as HTMLInputElement).disabled,
+      true
+    );
   });
 
   it('surfaces a failed apply, and a declined prompt that keeps the draft', async () => {
@@ -839,5 +858,60 @@ describe('WinShareSection', () => {
     } finally {
       window.removeEventListener(SHARE_CHANGED_EVENT, listener);
     }
+  });
+
+  it('shows the keep-awake switch off by default and turns it on at once, with nothing to apply', async () => {
+    const view = await renderLoaded();
+    const toggle = keepAwakeSwitch(view);
+    assert.equal(toggle.disabled, false);
+    assert.equal(toggle.checked, false);
+    view.getByText('Windows does not put the computer to sleep on its own.');
+
+    fireEvent.click(toggle);
+    await waitFor(() => assert.deepEqual(keepAwakeCalls, [true]));
+    await waitFor(() => assert.equal(toggle.checked, true));
+    // It is the switch that changed, not the folders: no apply, nothing pending.
+    assert.equal(applyCalls.length, 0);
+    assert.equal(applyButton(view).disabled, true);
+  });
+
+  it('shows a switch that was saved on, and turns it off with false', async () => {
+    statusImpl = async () => status({ config: { ...status().config, keepAwake: true } });
+    const view = await renderLoaded();
+    const toggle = keepAwakeSwitch(view);
+    assert.equal(toggle.checked, true);
+
+    fireEvent.click(toggle);
+    await waitFor(() => assert.deepEqual(keepAwakeCalls, [false]));
+    await waitFor(() => assert.equal(toggle.checked, false));
+    // The shared folder is untouched by the switch.
+    view.getByRole('button', { name: 'Remove Home › Docs' });
+  });
+
+  it('keeps unsaved edits of the folders when the switch is turned', async () => {
+    const view = await renderLoaded();
+    fireEvent.click(view.getByRole('button', { name: 'Remove Home › Docs' }));
+    assert.equal(applyButton(view).disabled, false);
+
+    fireEvent.click(keepAwakeSwitch(view));
+    await waitFor(() => assert.deepEqual(keepAwakeCalls, [true]));
+    await waitFor(() => assert.equal(keepAwakeSwitch(view).checked, true));
+    // The removal is still a draft: nothing was sent for it, and Apply waits.
+    assert.equal(applyCalls.length, 0);
+    assert.equal(applyButton(view).disabled, false);
+    assert.equal(view.queryAllByText('Home › Docs').length, 0);
+  });
+
+  it('a switch that cannot be turned reports it and stays where it was', async () => {
+    const view = await renderLoaded();
+    keepAwakeImpl = async () => {
+      throw new Error('win-share.json: EACCES');
+    };
+    fireEvent.click(keepAwakeSwitch(view));
+    await waitFor(() => {
+      view.getByText('Could not change the keep-awake setting: win-share.json: EACCES');
+    });
+    assert.equal(keepAwakeSwitch(view).checked, false);
+    assert.equal(keepAwakeSwitch(view).disabled, false);
   });
 });
