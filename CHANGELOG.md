@@ -12,10 +12,21 @@ Only the unreleased work and the current minor series (0.8.x) are kept here. Rel
 
 ## [Unreleased]
 
+## [0.8.1] - 2026-12-20
+
 ### Added
 
 - **留言面板的「已发送」标签页**:工作台的留言面板原来只有「未读」「已读」两个标签页,自己发出去的留言在工作台上哪里都不显示,发完只能看输入框清空,想回看给谁留过什么没有入口。现在多一个「已发送」标签页,列出这个账号发出去的全部留言(按文件成卡片,与另外两个标签页一样),从面板发出一条留言后自动切过去;便签上没有「标为已读」,可以删的仍然能删;卡片上的留言条数把自己发的也算进去。属性托盘里的紧凑面板不变。
   **"Sent" tab of the message panel**: the workbench message panel had only the Unread and Read tabs, and the messages this account sent were shown nowhere on the workbench — after sending, the field just cleared and there was no way to look back at what had been left for whom. There is now a Sent tab listing everything this account sent (as file cards, like the other two tabs), and the panel switches to it right after a message is posted from it; its notes offer no "mark as read" but can be deleted where this account may, and a card's message count includes the sent ones. The compact panel in the properties tray is unchanged.
+
+### Changed
+
+- **高级搜索的标签条件走 `file_tags` 索引**:高级搜索里的标签条件此前只能逐行对整列 `tags` 做匹配,命中稀少时要把整个名字索引扫一遍(20 万行上 53 ms)。现在索引里多一张 `file_tags` 表(每个标签一行,由触发器随文件表一起维护),带标签的查询先数一数每个标签的候选数:不超过 4000 时直接按标签取出候选路径再读回整行,否则保持原来的查询。20 万行实测:100 个候选 53 ms → 0.11 ms,2000 个 6.1 → 1.0 ms,4000 个 3.2 → 1.9 ms。这张表是可选的加速器:升级后第一次带标签的搜索时自动建好,建不出来就退回原来的查询,结果不变。
+  **Tag filters of advanced search go through a `file_tags` index**: the tag conditions of advanced search could only be matched row by row against the whole `tags` column, so a sparse match walked the entire name index (53 ms on 200k rows). The index now keeps a `file_tags` table (one row per tag, maintained by triggers together with the file table), and a tagged query first counts each tag's candidates: with at most 4000 it takes the candidate paths straight from the table and reads the rows back by key, otherwise it keeps the original query. Measured on 200k rows: 100 candidates 53 ms → 0.11 ms, 2000: 6.1 → 1.0 ms, 4000: 3.2 → 1.9 ms. The table is an optional accelerator: it builds itself on the first tagged search after the upgrade, and a failure to create it falls back to the original query with the same results.
+- **扩展里的改名提示改为应用内通知**:在扩展编辑器里给文件改名时,「文件还有未保存的修改」的拒绝与改名失败此前各弹一个阻塞的系统对话框,现在和同一处的保存失败一样走应用内通知(前者是警告,后者是错误)。
+  **Rename notices inside the extensions are in-app toasts**: renaming a file from an extension editor used to raise a blocking system alert both for the refusal while the file had unsaved edits and for a failed rename; they now go through the in-app notices like the save failures of the same component (a warning for the refusal, an error for the failure).
+- **`npm run dev` 构建并监听扩展**:开发模式现在先用开发配置构建一遍内置扩展(改了 `src/extensions/` 后等 `Built N extension(s)` 再 `Ctrl+R`),整棵扩展树先在暂存目录里编译完再一次性换进去,正在运行的应用不会读到半成品,构建失败时线上的扩展树保持原样。
+  **`npm run dev` builds and watches the extensions**: dev mode now builds the built-in extensions once in development configuration (after a change under `src/extensions/`, wait for `Built N extension(s)` and press `Ctrl+R`), and the whole extension tree is compiled in a staging folder and swapped in at once, so a running app never reads a half-built tree and a failed build leaves the live tree as it was.
 
 ### Fixed
 
@@ -24,6 +35,8 @@ Only the unreleased work and the current minor series (0.8.x) are kept here. Rel
 
 - **只读共享里每进一个文件夹都弹「无法保存此文件夹的视图偏好」**:使用者以只读身份打开别人的共享时,切换视图或拖动条目大小,主进程按「位置只读」拒绝写入 `.whale/wsm.json`,这个每次都会发生的拒绝被当成了写盘故障,橙色提示随之出现。现在只读的拒绝不再算故障:视图照常切换并保持到离开这个文件夹,不提示也不记日志;真正的写盘失败仍然提示。
   **"Couldn't save this folder's view preference" on every folder entered inside a read-only share**: opening somebody else's share with read-only access, switching the view or dragging the entry size had main refuse the `.whale/wsm.json` write as "read-only location", and that refusal — which comes every time — was taken for a write failure and raised the orange notice. A read-only refusal is no longer a failure: the view switches and lasts until the folder is left, with no notice and no log line; genuine write failures are still reported.
+- **同一个搜索标签写两遍只算一次**:高级搜索里一个标签填了两次,此前会被探测两次,「任一」查询的候选数也被重复扣减,本可以走标签索引的查询因此退回全表扫描(结果一直是对的)。现在每个标签只查一次、只数一次。
+  **A search tag typed twice is counted once**: a tag given twice in one advanced-search query was probed twice and, for an "any" query, had its candidates subtracted twice, so a query that fitted the tag index fell back to the scan (the results were never wrong). Each tag is now looked up and counted once.
 
 ## [0.8.0] - 2026-12-20
 
