@@ -57,9 +57,9 @@ describe('view render discipline', () => {
   });
 
   it('FileList passes the memoised column labels, never an object literal', () => {
-    const source = read('FileList.tsx');
     // The column strip (`RowColumnLabels`) is the only consumer of the
     // captions; the toolbar never rendered them.
+    const source = read('FileList.tsx');
     assert.match(source, /labels=\{columnLabels\}/);
     assert.doesNotMatch(source, /\bcolumnLabels=\{\{|labels=\{\{/);
   });
@@ -93,11 +93,13 @@ describe('view render discipline', () => {
     // helpers below are O(1) in production and keep an O(N) fallback only for
     // hosts that don't provide one. A re-inlined `entries.find(...)` would
     // still pass every DOM assertion, hence this guard.
+    // P3-28 split: the Gantt's Triage drop lookup moved with its hook into
+    // `gantt/useGanttTriage.ts`; `GanttView.tsx` only composes now.
     for (const file of [
       'EntryCard.tsx',
       'calendar/CalendarEntryItem.tsx',
       'calendar/DayCell.tsx',
-      'GanttView.tsx',
+      'gantt/useGanttTriage.ts',
       'KnowledgeGraphView.tsx',
     ]) {
       const source = read(file);
@@ -108,6 +110,11 @@ describe('view render discipline', () => {
         `${file} must not scan entries on the hot path`
       );
     }
+    assert.doesNotMatch(
+      read('GanttView.tsx'),
+      /\bentries\s*\.\s*find(Index)?\s*\(/,
+      'GanttView.tsx must not scan entries on the hot path'
+    );
   });
 
   it('the list date format reaches the grid and the properties tray', () => {
