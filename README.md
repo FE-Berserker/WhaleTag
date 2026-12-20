@@ -227,8 +227,8 @@ only the unreleased work and the current 0.8.x series; releases up to 0.7.1 are 
 
 ### License
 
-MIT. Third-party notices, including bundled FFmpeg under GPL-3.0, are in
-[LICENSES/](LICENSES/).
+MIT — the licence text is in [LICENSE](LICENSE). Third-party notices, including
+bundled FFmpeg under GPL-3.0, are in [LICENSES/](LICENSES/).
 
 ---
 
@@ -378,4 +378,4 @@ npm run package:linux  # Linux（AppImage）
 
 ### 许可证
 
-MIT。第三方声明（包括 GPL-3.0 的内置 FFmpeg）见 [LICENSES/](LICENSES/)。
+MIT，正文见 [LICENSE](LICENSE)。第三方声明（包括 GPL-3.0 的内置 FFmpeg）见 [LICENSES/](LICENSES/)。
