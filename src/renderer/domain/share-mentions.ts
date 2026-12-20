@@ -237,32 +237,56 @@ export function splitMessageText(
   return segments;
 }
 
+/** Whether this account wrote the message — told by the author's name, whatever its case. */
+export function isOwnMessage(message: ShareMessage, identity: string): boolean {
+  return sameName(message.author, identity);
+}
+
 /**
  * Whether a message is the reader's business: addressed to everybody (no
  * names) or to them by name — never their own.
  */
 export function isForReader(message: ShareMessage, identity: string): boolean {
-  if (sameName(message.author, identity)) return false;
+  if (isOwnMessage(message, identity)) return false;
   return (
     message.mentions.length === 0 || message.mentions.some((name) => sameName(name, identity))
   );
 }
 
-/** The two tabs of the panel: what is for this account and not read yet, and what was read. */
-export function splitMessages(
-  view: ShareMessagesView
-): { unread: ShareMessage[]; read: ShareMessage[] } {
+/** The messages of the three tabs of the panel. */
+export interface MessageTrays {
+  /** What is for this account and not read yet. */
+  unread: ShareMessage[];
+  /** What was read. */
+  read: ShareMessage[];
+  /** What this account sent, to whoever — what they wrote is theirs to look over. */
+  sent: ShareMessage[];
+}
+
+/** No message on any tab: what the panel has to show before its account is chosen. */
+export const EMPTY_MESSAGE_TRAYS: MessageTrays = { unread: [], read: [], sent: [] };
+
+/**
+ * The messages of the panel under its tabs: unread and read hold what is
+ * for this account, sent what this account wrote itself. Every message
+ * lands in one of the three at most — own notes never count as mail, not
+ * even where they name the sender.
+ */
+export function splitMessages(view: ShareMessagesView): MessageTrays {
   const identity = view.identity;
-  if (identity === null) return { unread: [], read: [] };
+  if (identity === null) return EMPTY_MESSAGE_TRAYS;
   const read = new Set(view.readIds);
   const unread: ShareMessage[] = [];
   const done: ShareMessage[] = [];
+  const sent: ShareMessage[] = [];
   for (const message of view.messages) {
-    if (!isForReader(message, identity)) continue;
-    if (read.has(message.id)) done.push(message);
-    else unread.push(message);
+    if (isOwnMessage(message, identity)) sent.push(message);
+    else if (isForReader(message, identity)) {
+      if (read.has(message.id)) done.push(message);
+      else unread.push(message);
+    }
   }
-  return { unread, read: done };
+  return { unread, read: done, sent };
 }
 
 /**

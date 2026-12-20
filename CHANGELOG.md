@@ -12,6 +12,11 @@ Only the unreleased work and the current minor series (0.8.x) are kept here. Rel
 
 ## [Unreleased]
 
+### Added
+
+- **留言面板的「已发送」标签页**:工作台的留言面板原来只有「未读」「已读」两个标签页,自己发出去的留言在工作台上哪里都不显示,发完只能看输入框清空,想回看给谁留过什么没有入口。现在多一个「已发送」标签页,列出这个账号发出去的全部留言(按文件成卡片,与另外两个标签页一样),从面板发出一条留言后自动切过去;便签上没有「标为已读」,可以删的仍然能删;卡片上的留言条数把自己发的也算进去。属性托盘里的紧凑面板不变。
+  **"Sent" tab of the message panel**: the workbench message panel had only the Unread and Read tabs, and the messages this account sent were shown nowhere on the workbench — after sending, the field just cleared and there was no way to look back at what had been left for whom. There is now a Sent tab listing everything this account sent (as file cards, like the other two tabs), and the panel switches to it right after a message is posted from it; its notes offer no "mark as read" but can be deleted where this account may, and a card's message count includes the sent ones. The compact panel in the properties tray is unchanged.
+
 ### Fixed
 
 - **共享文件夹的工作台、「共享用户」芯片与留言面板在启动后不出现**:进入一个参与共享的位置时,WhaleTag 问主进程「这个位置与共享有没有关系」,而主进程的位置路径闸要求路径落在已配置的位置里。应用启动或刚添加位置时,这一问完全可能先于位置登记到达,被按「未配置任何位置」拒绝,渲染层把这次拒绝当成「无关」,而位置不变就不再重问——于是看台视图、侧栏「智能标签」下的「共享用户」、文件属性里的「留言」全都不出现,只有切换位置或重新应用一次共享才恢复。现在这一问(以及位置索引状态的读取)先等位置登记完成再发出,等待期间按「可能有」处理。

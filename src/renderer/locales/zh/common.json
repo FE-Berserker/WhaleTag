@@ -754,6 +754,8 @@
   "msgTabRead": "已读",
   "msgUnreadEmpty": "没有 @你 的未读留言",
   "msgReadEmpty": "没有已读留言",
+  "msgTabSent": "已发送",
+  "msgSentEmpty": "还没有发出去的留言",
   "msgFileEmpty": "这个文件还没有留言",
   "msgMarkRead": "标为已读",
   "msgNoteExpand": "展开",

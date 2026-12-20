@@ -754,6 +754,8 @@
   "msgTabRead": "既読",
   "msgUnreadEmpty": "あなた宛ての未読メッセージはありません",
   "msgReadEmpty": "既読のメッセージはありません",
+  "msgTabSent": "送信済み",
+  "msgSentEmpty": "送信したメッセージはありません",
   "msgFileEmpty": "このファイルへのメッセージはまだありません",
   "msgMarkRead": "既読にする",
   "msgNoteExpand": "すべて表示",

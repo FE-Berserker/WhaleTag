@@ -268,6 +268,64 @@ describe('ShareMessages', () => {
     assert.equal(screen.queryByText('msgUnreadEmpty'), null);
   });
 
+  it("lists this account's own messages on the sent tab and on no other, with nothing to mark as read", async () => {
+    const forBob = message('m-1', 'alice', ['bob'], 'first for bob');
+    const own = message('m-2', 'Bob', ['alice'], 'mine to alice');
+    const ownToAll = message('m-3', 'bob', [], 'mine to all');
+    const forCarol = message('m-4', 'alice', ['carol'], 'not for bob');
+    reply = view({ messages: [forBob, own, ownToAll, forCarol] });
+    const screen = renderPanel();
+    await screen.findByText('first for bob');
+    // Neither on the unread tab nor on the read tab.
+    assert.equal(screen.queryByText('mine to alice'), null);
+    assert.equal(screen.queryByText('mine to all'), null);
+    fireEvent.click(screen.getByText('msgTabRead'));
+    assert.equal(screen.queryByText('mine to alice'), null);
+    assert.equal(screen.queryByText('mine to all'), null);
+
+    fireEvent.click(screen.getByText('msgTabSent'));
+    screen.getByText('mine to alice');
+    screen.getByText('mine to all');
+    assert.equal(screen.queryByText('first for bob'), null);
+    assert.equal(screen.queryByText('not for bob'), null);
+    // The notes are this account's own, whatever the case of its name, and none is to mark as read.
+    assert.equal(screen.getAllByText('msgMe').length, 2);
+    assert.equal(screen.queryByTestId('share-message-read'), null);
+    // This computer shares the folder: the own notes may be deleted here as on any tab.
+    assert.equal(screen.getAllByTestId('share-message-delete').length, 2);
+
+    // Back on the unread tab the sent ones are gone again.
+    fireEvent.click(screen.getByText('msgTabUnread'));
+    screen.getByText('first for bob');
+    assert.equal(screen.queryByText('mine to alice'), null);
+  });
+
+  it('opens the sent tab for a note sent from here, and lists it there once the share says so', async () => {
+    const unread = message('m-0', 'alice', ['bob'], 'an unread one');
+    const own = message('m-1', 'bob', ['alice'], 'please look at it');
+    reply = view({ messages: [unread] });
+    const screen = renderPanel();
+    const input = (await screen.findByTestId('share-message-input')) as HTMLTextAreaElement;
+    await screen.findByText('an unread one');
+    fireEvent.change(input, { target: { value: '@Alice please look at it' } });
+    fireEvent.click(screen.getByTestId('share-message-send'));
+    await waitFor(() => assert.equal(posts.length, 1));
+    // The answer of the change holds nothing yet: the sent tab is open and says so,
+    // and the unread note is not on it.
+    await screen.findByText('msgSentEmpty');
+    assert.equal(screen.getByText('msgTabSent').closest('[role="tab"]')?.getAttribute('aria-selected'), 'true');
+    assert.equal(screen.queryByText('an unread one'), null);
+
+    // A read that brings the note shows it where the sender looks for it.
+    reply = view({ messages: [unread, own] });
+    window.dispatchEvent(new window.Event(SHARE_CHANGED_EVENT));
+    await screen.findByText(own.text);
+    assert.equal(screen.queryByText('an unread one'), null);
+    fireEvent.click(screen.getByText('msgTabUnread'));
+    screen.getByText('an unread one');
+    assert.equal(screen.queryByText(own.text), null);
+  });
+
   it('posts a message with the @names it addresses and clears the field', async () => {
     const screen = renderPanel();
     const input = (await screen.findByTestId('share-message-input')) as HTMLTextAreaElement;
@@ -542,8 +600,8 @@ describe('ShareMessages', () => {
     assert.equal(within(a).getAllByTestId('share-message-item').length, 2);
     within(a).getByText('look here');
     within(a).getByText('and again');
-    // The count is of what this account is shown.
-    within(a).getByText('2 messages about this file');
+    // The count is of what this account is shown: the own note counts, it is on the sent tab.
+    within(a).getByText('3 messages about this file');
     // Both files lie in one folder, asked for once.
     assert.deepEqual(listed, ['C:\\Users\\me\\Team\\docs']);
     // Messages about no file: a card of their own.

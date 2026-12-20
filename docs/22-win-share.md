@@ -40,7 +40,7 @@
 | [src/renderer/domain/share-network.ts](../src/renderer/domain/share-network.ts) | 纯渲染层域逻辑:`\\计算机\共享` 地址拼装与解析、主机排序、Windows 错误码到提示的分类;窗口事件 `SHARE_CHANGED_EVENT` 的名字也在这里 |
 | [src/main/win-share/messages.ts](../src/main/win-share/messages.ts) | 留言:位置重新定位并确认它参与共享、`.whale\messages\` 下逐文件的读写与校验、删除权限、本机的留言状态文件 `<userData>/share-messages.json` |
 | [src/shared/share-messages.ts](../src/shared/share-messages.ts) | 留言的形状与校验(schema `whaletag-share-message/1`、正文 / `@` / 名单的规则、`canDeleteShareMessage`),渲染层与主进程共用同一份 |
-| [src/renderer/components/ShareMessages.tsx](../src/renderer/components/ShareMessages.tsx) | 留言面板(工作台与属性托盘共用):输入与 `@` 补全、未读 / 已读两个标签页、发送 / 标已读 / 删除、拖放接收、30 秒轮询 |
+| [src/renderer/components/ShareMessages.tsx](../src/renderer/components/ShareMessages.tsx) | 留言面板(工作台与属性托盘共用):输入与 `@` 补全、未读 / 已读 / 已发送三个标签页、发送 / 标已读 / 删除、拖放接收、30 秒轮询 |
 | [src/renderer/components/ShareMessageNotes.tsx](../src/renderer/components/ShareMessageNotes.tsx) | 便签看板:一个文件一张卡片、便签折叠与「显示更多」、文件还在不在的查询(经 [share-listing-cache.ts](../src/renderer/services/share-listing-cache.ts),一个文件夹 30 秒内只读一次目录) |
 | [src/renderer/domain/share-mentions.ts](../src/renderer/domain/share-mentions.ts) | 纯渲染层域逻辑:`@` 的识别与边界、输入到一半的 `@` 查询(`mentionQueryAt` / `mentionCandidates`)、补全 |
 | [src/renderer/domain/share-credentials.ts](../src/renderer/domain/share-credentials.ts) | 纯渲染层域逻辑:用户名 / 密码的自动生成;本次运行里记住的密码(模块级 Map,不落盘) |
@@ -267,7 +267,7 @@ IPC 契约在 [ipc-types.ts](../src/shared/ipc-types.ts) 的 `IpcChannels` / `Wh
     - 鼠标点候选同样补全,焦点始终留在输入框:候选列表虽挂在 `<body>` 下,鼠标按下事件仍会沿组件树冒到文件列表(它一收到就把焦点抢给自己),所以列表根节点拦下这个事件。
   - 上限:正文最多 2000 字符,@ 最多 20 个。
   - 发送需要至少 @ 一位其他用户:没有 @、或只 @ 了自己时发送禁用并提示「用 @ 点名至少一位其他用户」;输入框里出现名单之外的 `@名字` 时发送同样禁用,并点名是哪几个不在共享里。
-- **两个标签页**:**未读**是别人留给这个账号的留言——@ 了这个账号的,或者一个名字都没 @ 的(读到的旧数据才可能有这种),带未读数;**已读**是点过「标为已读」的。自己发出去的、@ 了别人的留言都不进这两个标签页。每条留言是一张便签:作者(自己的显示「我」)、时间、正文(@ 的名字高亮成标签)和「标为已读」;可以删的便签右上角还有一个删除按钮。
+- **三个标签页**:**未读**是别人留给这个账号的留言——@ 了这个账号的,或者一个名字都没 @ 的(读到的旧数据才可能有这种),带未读数;**已读**是点过「标为已读」的;**已发送**是这个账号自己发出去的留言——不管 @ 了谁,发件人靠它回看给谁留过什么(@ 了别人的留言不进未读 / 已读)。从工作台面板发出一条留言后自动切到「已发送」,发送的人当场看到它落下;属性托盘里的面板没有标签页,不受影响。在别人的共享里换了账号,「已发送」跟着换:列出的是新账号发的。每条留言是一张便签:作者(自己的显示「我」)、时间、正文(@ 的名字高亮成标签)和「标为已读」(只在「未读」上有;「已发送」上没有);可以删的便签右上角还有一个删除按钮。卡片上「关于这个文件的 N 条留言」数的是这个账号在三个标签页上看得到的便签,自己发的也算。
 - **共享用户芯片(侧边栏「智能标签」下)**:
   - 位置参与共享时,侧边栏 [TagGroups](../src/renderer/components/TagGroups.tsx) 的智能标签下面多出一行「共享用户」,共享里的每个账号一枚芯片 [`ShareUserChips`](../src/renderer/components/ShareUserChips.tsx),写着 `@用户名`;名单来自 [`useShareParticipants`](../src/renderer/hooks/useShareParticipants.ts)(只对参与共享的位置问一次,`SHARE_CHANGED_EVENT` 时重问;读不到名单时整行不出现)。
   - 芯片只能拖,没有点击动作,拖的载荷是普通标签 `@用户名` 外加 `mention: 用户名`:拖到文件上就是给文件打上 `@用户名` 标签(与智能标签同一条拖放通道,`DND_TYPE_TAG`)。

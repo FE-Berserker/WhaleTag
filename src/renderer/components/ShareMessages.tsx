@@ -57,6 +57,7 @@ import {
 } from './ShareMessageNotes';
 import { SHARE_CHANGED_EVENT } from '../domain/share-network';
 import {
+  EMPTY_MESSAGE_TRAYS,
   completeMention,
   type FileMessageGroup,
   groupMessagesByFile,
@@ -65,6 +66,7 @@ import {
   mentionQueryAt,
   readMentions,
   splitMessages,
+  isOwnMessage,
   type MentionQuery,
   userChipName,
 } from '../domain/share-mentions';
@@ -86,7 +88,7 @@ export interface ShareMessagesProps {
   onShowInList?: ((absolutePath: string) => void) | undefined;
 }
 
-type TabValue = 'unread' | 'read';
+type TabValue = 'unread' | 'read' | 'sent';
 
 interface ErrorNote {
   /** A failed read clears away with the next good read; a failed change stays until the next change. */
@@ -244,14 +246,17 @@ function MessageBoard({
 
 /**
  * Messages of a shared folder (docs/22 §8): a composer whose @names address
- * the other accounts, and below it — on the workbench — the two tabs, unread
- * and read, each a board of cards. A card is a file with the sticky notes
- * about it together: the first ones shown and the rest folded behind a
- * line, a long one folded to its first lines; messages about no file get a
- * card of their own, and the board lays out twenty cards at a time. Opened
- * on somebody else's share, the panel first asks which account this
- * WhaleTag posts as. With `file` set (the properties tray) it shows every
- * message about that one file, as notes on one card, instead of the tabs.
+ * the other accounts, and below it — on the workbench — the three tabs,
+ * unread, read and sent, each a board of cards. A card is a file with the
+ * sticky notes about it together: the first ones shown and the rest folded
+ * behind a line, a long one folded to its first lines; messages about no
+ * file get a card of their own, and the board lays out twenty cards at a
+ * time. Opened on somebody else's share, the panel first asks which
+ * account this WhaleTag posts as. With `file` set (the properties tray) it
+ * shows every message about that one file, as notes on one card, instead
+ * of the tabs. A note sent from here lands on the sent tab only — the
+ * sender's own notes are on no other —, which opens for it so that the
+ * sender sees it land.
  * A note this account may delete — its own, or anybody's where this computer
  * shares the folder — has a button for it in its corner, which asks first.
  */
@@ -441,37 +446,50 @@ export default function ShareMessages({
   const addressable = participants.filter(
     (p) => identity === null || p.name.toLowerCase() !== identity.toLowerCase()
   );
-  const { unread, read } = useMemo(
-    () => (view ? splitMessages(view) : { unread: [], read: [] }),
+  const { unread, read, sent } = useMemo(
+    () => (view ? splitMessages(view) : EMPTY_MESSAGE_TRAYS),
     [view]
   );
-  // What this account is shown, on either tab: a card counts the notes about
-  // its file among these, not the notes meant for somebody else.
+  // What this account is shown, on any tab: a card counts the notes about
+  // its file among these — sent ones included — not the ones meant for somebody else.
   const about = useMemo(
     () => (file: string | undefined): number =>
-      unread.filter((m) => m.file === file).length + read.filter((m) => m.file === file).length,
-    [unread, read]
+      unread.filter((m) => m.file === file).length +
+      read.filter((m) => m.file === file).length +
+      sent.filter((m) => m.file === file).length,
+    [unread, read, sent]
   );
   const listed = useMemo(
-    () => (compact ? (view?.messages ?? []) : tab === 'unread' ? unread : read),
-    [compact, view, tab, unread, read]
+    () =>
+      compact
+        ? (view?.messages ?? [])
+        : tab === 'unread'
+          ? unread
+          : tab === 'read'
+            ? read
+            : sent,
+    [compact, view, tab, unread, read, sent]
   );
   const groups = useMemo(() => (compact ? [] : groupMessagesByFile(listed)), [compact, listed]);
   const mine = useCallback(
-    (message: ShareMessage): boolean =>
-      identity !== null && message.author.toLowerCase() === identity.toLowerCase(),
+    (message: ShareMessage): boolean => identity !== null && isOwnMessage(message, identity),
     [identity]
   );
 
+  // A note sent from here shows up on the sent tab only: the tab opens for
+  // it, so that the sender sees it land.
   const submit = useCallback(async () => {
     if (!canSend) return;
-    const sent = await change(() =>
+    const posted = await change(() =>
       file
         ? ipcApi.postShareMessage({ locationPath: location.path, text: body, mentions, file })
         : ipcApi.postShareMessage({ locationPath: location.path, text: body, mentions })
     );
-    if (sent) setText('');
-  }, [canSend, change, file, location.path, body, mentions]);
+    if (posted) {
+      setText('');
+      if (!compact) setTab('sent');
+    }
+  }, [canSend, change, file, compact, location.path, body, mentions]);
 
   const markRead = useCallback(
     (id: string): void => {
@@ -753,7 +771,9 @@ export default function ShareMessages({
             ? t('msgFileEmpty')
             : tab === 'unread'
               ? t('msgUnreadEmpty')
-              : t('msgReadEmpty')}
+              : tab === 'read'
+                ? t('msgReadEmpty')
+                : t('msgSentEmpty')}
         </Typography>
       ) : null}
       {compact && listed.length > 0 ? (
@@ -804,6 +824,7 @@ export default function ShareMessages({
           }
         />
         <Tab value="read" label={t('msgTabRead')} />
+        <Tab value="sent" label={t('msgTabSent')} />
       </Tabs>
     ) : null;
 

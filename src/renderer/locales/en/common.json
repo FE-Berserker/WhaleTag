@@ -770,6 +770,8 @@
   "msgTabRead": "Read",
   "msgUnreadEmpty": "No unread messages for you",
   "msgReadEmpty": "No messages read yet",
+  "msgTabSent": "Sent",
+  "msgSentEmpty": "No messages sent yet",
   "msgFileEmpty": "No messages about this file yet",
   "msgMarkRead": "Mark as read",
   "msgNoteExpand": "Show more",

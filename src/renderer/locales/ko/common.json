@@ -754,6 +754,8 @@
   "msgTabRead": "읽음",
   "msgUnreadEmpty": "내게 온 읽지 않은 메시지가 없습니다",
   "msgReadEmpty": "읽은 메시지가 없습니다",
+  "msgTabSent": "보냄",
+  "msgSentEmpty": "보낸 메시지가 없습니다",
   "msgFileEmpty": "이 파일에 대한 메시지가 아직 없습니다",
   "msgMarkRead": "읽음으로 표시",
   "msgNoteExpand": "더 보기",

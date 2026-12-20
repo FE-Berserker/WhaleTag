@@ -235,22 +235,42 @@ describe('share-mentions', () => {
     assert.equal(isForReader(message('a', 'bob', ['alice'], 'mine'), 'bob'), false);
   });
 
-  it('divides the messages into the unread and the read tab, keeping only what is for this account', () => {
+  it('divides the messages into the unread, the read and the sent tab', () => {
     const forBob = message('1', 'alice', ['bob'], 'first');
     const read = message('2', 'carol', ['bob'], 'second');
     const forCarol = message('3', 'alice', ['carol'], 'third');
     const toAll = message('4', 'carol', [], 'fourth');
     const own = message('5', 'bob', ['alice'], 'fifth');
+    const ownToAll = message('6', 'Bob', [], 'sixth');
+    const ownToSelf = message('7', 'bob', ['bob'], 'a note to myself');
     const data: ShareMessagesView = {
-      messages: [own, toAll, forCarol, read, forBob],
+      messages: [ownToSelf, ownToAll, own, toAll, forCarol, read, forBob],
       participants: people,
       identity: 'bob',
       identityLocked: true,
       canWrite: true,
       readIds: ['2'],
     };
-    assert.deepEqual(splitMessages(data), { unread: [toAll, forBob], read: [read] });
-    assert.deepEqual(splitMessages({ ...data, identity: null }), { unread: [], read: [] });
+    // What this account wrote is on the sent tab whatever its case and
+    // whoever it names — even this account itself — and nowhere else.
+    assert.deepEqual(splitMessages(data), {
+      unread: [toAll, forBob],
+      read: [read],
+      sent: [ownToSelf, ownToAll, own],
+    });
+    // Seen as alice: the note bob meant only for himself is none of hers,
+    // his two others and carol's are for her to read, and her own two — to
+    // bob and to carol — are hers to look over.
+    assert.deepEqual(splitMessages({ ...data, identity: 'Alice' }), {
+      unread: [ownToAll, own, toAll],
+      read: [],
+      sent: [forCarol, forBob],
+    });
+    assert.deepEqual(splitMessages({ ...data, identity: null }), {
+      unread: [],
+      read: [],
+      sent: [],
+    });
   });
 
   it('groups the messages under their file, as many as there are about it, and those about none apart', () => {
