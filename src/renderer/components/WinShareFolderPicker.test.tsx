@@ -19,6 +19,8 @@ const require_ = createRequire(__filename);
 const { inject, restore: restoreInjectedModules } = createModuleInjector(require_);
 let cleanupDom: (() => void) | undefined;
 let Picker: typeof import('./WinShareFolderPicker').default;
+/** The last mounted picker, so `afterEach` can close its dialog in place. */
+let lastView: ReturnType<TestingLibrary['render']> | undefined;
 
 /** The default listing: `C:\Media\Photos` alone has a subfolder. */
 function defaultListing(dir: string): Promise<DirEntry[]> {
@@ -64,7 +66,8 @@ function pickerElement(open: boolean, initialPath: string | null) {
 }
 
 function openPicker(initialPath: string | null) {
-  return render(pickerElement(true, initialPath));
+  lastView = render(pickerElement(true, initialPath));
+  return lastView;
 }
 
 before(async () => {
@@ -105,7 +108,14 @@ before(async () => {
   Picker = (await import('./WinShareFolderPicker')).default;
 });
 
-afterEach(() => {
+afterEach(async () => {
+  // Close the dialog and let it finish leaving while the jsdom window still
+  // exists; a focus event fired after the teardown is an uncaught error.
+  if (lastView) {
+    lastView.rerender(pickerElement(false, null));
+    await waitFor(() => assert.ok(!document.querySelector('[role="dialog"]'), 'the dialog closed'));
+    lastView = undefined;
+  }
   cleanup();
   state = { locations: { items: [HOME, MEDIA] } };
   listed = [];
