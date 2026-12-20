@@ -8,7 +8,7 @@
 >
 > **范围与边界**：本篇聚焦**正确性 bug + 测试缺口 + 类型/可维护性**；**不重复** [docs/09](./09-known-issues.md)（已知坑主档）、[docs/13](./13-security.md)（安全模型）、[docs/15](./15-perf-audit.md)（性能）、[docs/16](./16-cross-platform.md)（跨平台）。评估后**不做**的项集中在文末「已接受的取舍」。
 >
-> **现状**：P0–P3 全部闭环；未完成项见两个「⬜ 待办」节——2026-12-07 轮 4 项（`npm run dev` 扩展仍走完整 production 构建、`UI_Design/` 设计稿入库无引用、`watch:extensions` 接入 dev 前的产物替换方式、超大文件待拆）；2026-12-19 全仓架构审阅 11 项（P3-20：`share:apply` 互斥与链接复查、位置闸门、系统目录单一来源、名称规则向量测试、IPC 契约棘轮；第二批：常驻 PowerShell 会话、状态读取共用、探测记忆上限、`force` 断开确认；第三批：「位置 → 归属共享」收敛为 `shareRoleOf`；第四批：IPC 契约覆盖全部 94 个 `invoke` 通道、裸注册归零；第五批：`main.ts` 协议拆分），**全部实施**。
+> **现状**：P0–P3 全部闭环；未完成项只剩 2026-12-07「⬜ 待办」节的 4 项（`npm run dev` 扩展仍走完整 production 构建、`UI_Design/` 设计稿入库无引用、`watch:extensions` 接入 dev 前的产物替换方式、超大文件待拆）。2026-12-19 全仓架构审阅（文件夹协作专项，P3-20 与第二批至第五批）已全部实施归档。
 
 ---
 
@@ -131,15 +131,11 @@
 
 ---
 
-## ⬜ 待办 — 2026-12-19 全仓架构审阅（文件夹协作专项）
+## ✅ 已完成 — 2026-12-19 全仓架构审阅（文件夹协作专项）
 
-> 本轮为只读审阅，重点是 `76e0bab` / `59671e8` 两个提交加入的 [src/main/win-share/](../src/main/win-share/) 与渲染层的共享代码。2026-12-19 已实施 5 条（P3-20）并从本节移走；下面每条**尚未实施**，做完一项按本篇惯例压成 1–2 行 ✅ 并从本节移走；已经定下的行为与取舍仍以 [docs/22 §9](./22-win-share.md) 与 [docs/09 §36](./09-known-issues.md) 为准，这里不重复。
+> 本轮为只读审阅，重点是 `76e0bab` / `59671e8` 两个提交加入的 [src/main/win-share/](../src/main/win-share/) 与渲染层的共享代码。第一批（P3-20，见上）与第二批至第五批均已实施，归档如下；定下的行为与取舍以 [docs/22 §9](./22-win-share.md) 与 [docs/09 §36](./09-known-issues.md) 为准，这里不重复。
 >
-> **复核状态**：除标注〔待复核〕的一条外，全部由主控逐行读源码确认；子智能体给出的两条证据经核对**不成立**，已剔除并记在文末，勿重复排查。
-
-### 文件夹共享 — 安全与正确性
-
-### 文件夹共享 — 结构与可维护性
+> **复核状态**：全部由主控逐行读源码确认；子智能体给出的两条证据经核对**不成立**，已剔除并记在文末，勿重复排查。
 
 - ✅ **2026-12-19 第二批（架构审阅同日实施）**：① 不提权的三段脚本（`STATUS_SCRIPT` / `LIST_SHARES_SCRIPT` / `CONNECT_SCRIPT`）改走常驻 PowerShell 会话（[run.ts](../src/main/win-share/run.ts) `SESSION_HOST_SCRIPT`：逐行读脚本路径用 `&` 运行，`Add-Type` 类型留在进程里且带 `-as [type]` 守卫，空闲 2 分钟自退、超时换进程、退出时 `stopPowerShellSession()`；[run.test.ts](../src/main/win-share/run.test.ts) 用真实 PowerShell 盖住），非提权脚本每次约 40–110 ms（首个约 600 ms 含启动与编译）；② 同一时刻同一提问共用一次状态读取（[share.ts](../src/main/win-share/share.ts) `runStatusScript`）；③ 写探测记忆改按路径键的 `Map`、上限 16 条（[board.ts](../src/main/win-share/board.ts) `rememberedWritable`）；④ `force` 断开改由主进程 `dialog.showMessageBox` 确认后再执行，拒绝返回 `{ ok: false, code: 1219, cancelled: true }`（[ipc/win-share.ts](../src/main/ipc/win-share.ts) `confirmForceConnect`，与 [permanent-delete.ts](../src/main/permanent-delete.ts) 同一口径）。细节见 [docs/22 §3.1 / §3.5 / §3.6](./22-win-share.md)。
 - ✅ **「位置 → 归属共享」收敛成一处（2026-12-19 第三批）**：[board.ts](../src/main/win-share/board.ts) 新增 `shareRoleOf(locationPath, config)`——读文件夹自己的说明再交给 `classifyShareLocation`（admin 优先于 member）；`share:describeLocation`（[share.ts](../src/main/win-share/share.ts) `describeShareLocation`）、`share:getBoard`（`getShareBoard`）与留言通道（[messages.ts](../src/main/win-share/messages.ts) `locate`）都经它判定，`classifyShareLocation` 在 src/ 里不再有绕过它的调用方；`getShareBoard` 的 `admin.shares` 仍由同一个 `relatedShares` 构造，`role.folderPath` 就是它的第一项（`board.test.ts`「shareRoleOf」用真说明文件盖住 admin / member 两边）。参与者名单读失败**有意不加** Retry：[useShareParticipants.ts](../src/renderer/hooks/useShareParticipants.ts) 只在 IPC 被 reject 时整行不出现，而离线的共享位置走的是 `describeShareLocation → null` 的空视图路径、并不是 reject；[docs/22 §8](./22-win-share.md) 已写明。
