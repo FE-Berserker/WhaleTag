@@ -56,7 +56,7 @@ Whale：本地优先、离线、隐私安全的 Electron 文件管理与打标�
 - 新增模块文档：头部加 `← 返回 [plan.md](../plan.md)`，并登记进 plan.md 索引表。
 - 跨文档引用格式：plan.md → `./docs/0X.md`；docs 互引 → `./0X.md`；docs 指源码 → `../src/...`。
 - 审计追踪类文档（docs/15、19、20）遵守"完成即压缩成 ✅ 1-2 行"的闭环约定。
-- `CHANGELOG.md`：Keep a Changelog 风格，**中文段落 + 英文段落成对**，按 Added/Fixed 分节；发版时补齐。**版本号要同时改 `package.json` 和 `release/app/package.json` 两处**。只保留 Unreleased 与当前次版本系列（现为 0.7.x）；次版本系列被取代后，各段**原样**移到 `CHANGELOG-archive.md`（两个文件头部互相链接，不改写历史条目）。
+- `CHANGELOG.md`：Keep a Changelog 风格，**中文段落 + 英文段落成对**，按 Added/Fixed 分节；发版时补齐。**版本号要同时改 `package.json` 和 `release/app/package.json` 两处**。只保留 Unreleased 与当前次版本系列（现为 0.8.x）；次版本系列被取代后，各段**原样**移到 `CHANGELOG-archive.md`（两个文件头部互相链接，不改写历史条目）。
 
 ## 提交约定（commit-helper 重点）
 
