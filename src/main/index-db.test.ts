@@ -1552,6 +1552,12 @@ describe('index-db tag index (advanced search)', () => {
       assert.deepEqual(paths(m.expectSame(q({ tags: ['small'] }), ['small'])), ['small.txt']);
       assert.deepEqual(paths(m.expectSame(q({ tags: ['big', 'small'] }), ['small'])), ['small.txt']);
       assert.equal(m.expectSame(q({ tags: ['big', 'small'], tagMatch: 'any' }), null).length, 300);
+      // A tag given twice is one set: looked up and counted once.
+      assert.deepEqual(
+        paths(m.expectSame(q({ tags: ['small', 'small'], tagMatch: 'any' }), ['small'])),
+        ['small.txt']
+      );
+      assert.deepEqual(paths(m.expectSame(q({ tags: ['small', 'small'] }), ['small'])), ['small.txt']);
     } finally {
       await m.close();
     }
@@ -1568,10 +1574,20 @@ describe('index-db tag index (advanced search)', () => {
       await ingestFiles(root, entries);
       assert.deepEqual(paths(advancedQuery(root, q({ tags: ['x'] }))), ['a.txt', 'b.txt']);
 
-      // Reopened with the current layout: reused, not rebuilt.
+      // Reopened with the current layout: reused, not rebuilt. Shown with a
+      // row no build leaves behind: it survives the reopen, because a rebuild
+      // starts from an empty table (and the scan's WHERE keeps it out of the
+      // results).
       closeDb(root);
+      const tampered = new Database(path.join(root, META_DIR, 'index.db'), { fileMustExist: true });
+      try {
+        tampered.exec("INSERT INTO file_tags (tag, path) VALUES ('stale', 'gone/file.txt')");
+      } finally {
+        tampered.close();
+      }
       assert.deepEqual(paths(advancedQuery(root, q({ tags: ['x'] }))), ['a.txt', 'b.txt']);
       assert.deepEqual(_lastTagDriveForTest(), ['x']);
+      assert.ok(readTagIndex(root).rows.some((row) => row.tag === 'stale'));
 
       // As if left by another layout version and reopened since (a connection
       // decides once, on its first search by tag): emptied and flagged stale.
@@ -1611,6 +1627,36 @@ describe('index-db tag index (advanced search)', () => {
         assert.deepEqual(paths(m.expectSame(q({ tags: [tag] }), [tag])), ['literal.txt'], tag);
       }
       assert.deepEqual(paths(m.expectSame(q({ tags: ['to-do'] }), ['to-do'])), ['lookalike.txt']);
+    } finally {
+      await m.close();
+    }
+  });
+
+  it('tags outside ASCII, and empty tokens in the stored string, agree on both plans', async () => {
+    const m = await mirror();
+    try {
+      // An empty tag in the array puts two spaces in the stored string.
+      const files = [
+        entry({ path: 'cjk.txt', name: 'cjk.txt', tags: ['标签', 'café'] }),
+        entry({ path: 'cafe.txt', name: 'cafe.txt', tags: ['cafe'] }),
+        entry({ path: 'gapped.txt', name: 'gapped.txt', tags: ['gap', '', 'ped'] }),
+      ];
+      await m.both((root) => ingestFiles(root, files));
+      blockTagIndex(m.scanned);
+      assert.deepEqual(paths(m.expectSame(q({ tags: ['标签'] }), ['标签'])), ['cjk.txt']);
+      assert.deepEqual(paths(m.expectSame(q({ tags: ['café'] }), ['café'])), ['cjk.txt']);
+      assert.deepEqual(paths(m.expectSame(q({ tags: ['cafe'] }), ['cafe'])), ['cafe.txt']);
+      // NOCASE folds the 26 ASCII letters and so does LIKE: É and é stay apart.
+      assert.deepEqual(m.expectSame(q({ tags: ['CAFÉ'] }), ['CAFÉ']), []);
+      assert.deepEqual(paths(m.expectSame(q({ tags: ['gap'] }), ['gap'])), ['gapped.txt']);
+      assert.deepEqual(paths(m.expectSame(q({ tags: ['ped'] }), ['ped'])), ['gapped.txt']);
+      assert.deepEqual(
+        paths(m.expectSame(q({ tags: ['gap', 'ped'], tagMatch: 'any' }), ['gap', 'ped'])),
+        ['gapped.txt']
+      );
+      // Built by the first query above: one row per token, and the empty token
+      // makes none.
+      assert.deepEqual(readTagIndex(m.indexed).rows, tokenRows(files));
     } finally {
       await m.close();
     }

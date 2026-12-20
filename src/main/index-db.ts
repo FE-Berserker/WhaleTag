@@ -664,10 +664,13 @@ const TAG_INDEX_BUILT_KEY = 'tag_index_built';
  * Driving costs about 0.4 us per candidate (one `files` lookup by path, plus
  * the final sort) whatever the index size. The scan it replaces walks the
  * whole ordering index when matches are sparse and stops early when they are
- * not. Measured on 200k rows: 100 candidates 0.18 ms (scan 53 ms), 2 000:
- * 0.92 ms (6.2), 4 000: 1.7 ms (3.4, best case ~1), 8 000: 3.3 ms (1.8),
- * 40 000: 14.6 ms (0.4). Up to 4 000 the index never loses more than ~0.6 ms
- * against the scan's best case and saves up to 50 ms against its worst.
+ * not. Measured on 200k rows through `advancedQuery`: 100 candidates 53 ms ->
+ * 0.11 ms, 2 000: 6.1 -> 1.0 ms, 4 000: 3.2 -> 1.9 ms. Forced past the limit,
+ * driving cost 3.3 ms for 8 000 candidates where the scan takes 1.8, and
+ * 14.6 ms for 40 000 where it takes 0.4. Up to 4 000 the index loses at most
+ * about 0.8 ms against the scan's best case (0.27 us per candidate: the
+ * matches sit at the front of the ordering) and saves up to 50 ms against its
+ * worst.
  */
 const TAG_DRIVE_LIMIT = 4000;
 
@@ -711,8 +714,9 @@ function tagSplitSql(srcPath: string, srcTags: string, select: string, from = ''
  * (two B-tree inserts per token instead of one).
  *
  * The table lives outside SCHEMA on purpose. It is an optional accelerator:
- * `ensureTagIndex` builds it lazily and a database that refuses it (read-only,
- * a leftover object of the same name) keeps answering with the scan.
+ * `ensureTagIndex` builds it lazily, and a database that refuses it — read-only,
+ * or holding a leftover object of the same name that does not fit — keeps
+ * answering with the scan.
  */
 const TAG_INDEX_SCHEMA = `
   CREATE TABLE IF NOT EXISTS file_tags (
@@ -739,7 +743,7 @@ const TAG_INDEX_SCHEMA = `
   END;`;
 
 /** Fills an empty tag index from every tagged row of `files` in one statement
- *  (182 ms for 200k rows). The triggers own it from then on. */
+ *  (150 to 180 ms for 200k rows). The triggers own it from then on. */
 const TAG_INDEX_BACKFILL = `INSERT OR IGNORE INTO file_tags (tag, path) ${tagSplitSql(
   'path',
   'tags',
@@ -788,8 +792,9 @@ function ensureTagIndex(db: DB): boolean {
 }
 
 /** A query tag the index can look up as one token: non-empty and without a
- *  space. To the LIKE, `"a b"` means "a and b adjacent" and it may match a
- *  file although neither token is a tag of its own, so it stays on the scan. */
+ *  space. `"a b"` is two adjacent tokens to the LIKE — two tags in a row, or
+ *  one two-word tag — and `file_tags` holds a row per token, never for the
+ *  pair, so it stays on the scan. */
 function isDrivableTag(tag: string): boolean {
   return tag !== '' && !tag.includes(' ');
 }
@@ -805,10 +810,11 @@ function isDrivableTag(tag: string): boolean {
  *  - `all`: the rarest drivable tag is enough, the predicate applies the rest.
  *  - `any`: every tag has to be drivable (one that is not may be the only tag
  *    a file carries) and their sets together have to stay under the limit.
+ * A tag given twice is one set: looked up and counted once.
  */
 function tagDrive(db: DB, q: SearchQuery): string[] | null {
   if (!ensureTagIndex(db)) return null;
-  const drivable = q.tags.filter(isDrivableTag);
+  const drivable = [...new Set(q.tags.filter(isDrivableTag))];
   if (drivable.length === 0) return null;
   // Only "at most `bound`" is ever needed, so no probe reads past its bound.
   const count = prepareCached(
@@ -819,7 +825,7 @@ function tagDrive(db: DB, q: SearchQuery): string[] | null {
     (count.get(tag, bound) as { c: number }).c;
 
   if (q.tagMatch === 'any') {
-    if (drivable.length !== q.tags.length) return null;
+    if (!q.tags.every(isDrivableTag)) return null;
     let room = TAG_DRIVE_LIMIT;
     for (const tag of drivable) {
       room -= atMost(tag, room + 1);

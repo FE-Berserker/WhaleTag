@@ -13,7 +13,7 @@
 - `fulltext_fts`:FTS5 virtual table(全文 snippet)
 - `exif_processed`:已抽 GPS 的文件缓存(防止 N 次扫描重抽)
 - 触发器同步 `files` ↔ `files_fts`
-- `file_tags`:高级搜索的标签索引,`(tag, path)` 每个 `files.tags` 的空格分隔 token 一行(`WITHOUT ROWID`,`tag` 列 `COLLATE NOCASE`),三个触发器随 `files` 的插入 / 改标签或路径 / 删除同步。**不在固定 schema 里、按需建**:第一次带标签的高级查询才建表、装触发器并从 `files` 一次性回填(20 万行约 150 ms);建不出来(只读库、同名残留对象)就 `console.warn` 并继续用全表扫描,索引照常可写可查。见 §5。
+- `file_tags`:高级搜索的标签索引,`(tag, path)` 每个 `files.tags` 的空格分隔 token 一行(`WITHOUT ROWID`,`tag` 列 `COLLATE NOCASE`),三个触发器随 `files` 的插入 / 改标签或路径 / 删除同步。**不在固定 schema 里、按需建**:第一次带标签的高级查询才建表、装触发器并从 `files` 一次性回填(20 万行 150–180 ms);建不出来(只读库、形状对不上的同名残留对象)就 `console.warn` 并继续用全表扫描,搜索照常可用。见 §5。
 
 **增量重建**:`buildFulltextIndex` 只 select `path + mtime + size`(**不把全文 content load 进内存**);mtime 与 size 都未变的行原样留在表里(不重抽、不重插),改动 / 新增才抽 → `insertFulltext`,消失的 path → `deleteFulltextPaths`。size 签名另存在 `fulltext_sig` 表(FTS5 虚表不能 `ALTER`),与 `fulltext_fts` 同事务写入、随行删除;只有 mtime 一个维度时,"同秒内截短再写回 / 替换成同 mtime 的另一份"会被当成未改动而继续留着旧正文。升级前建好的旧行没有签名(`fulltextPrior` 报 `size: null`),仍只按 mtime 判断,不为此强制重抽;调度在 [src/main/fulltext.ts](../src/main/fulltext.ts) 的 `buildFulltextIndex`,这两个批量写函数本身定义在 [src/main/index-db.ts](../src/main/index-db.ts)。**读取失败 ≠ 文件被删**:遍历中打不开的目录 / 条目、以及超过 128 MiB 的 PDF 记入 `skipped`,它们既有的行**保留**(仍然可搜索,等下一次构建成功再刷新),绝不算进 removed —— 瞬时权限错误不会把已索引内容清空。读取失败与"空文件"在 `extractText` 内部用 `unreadable` 标志区分。
 
@@ -77,11 +77,11 @@ loadExifProcessed(rootPath)                 // 查询(IPC `exif:load-processed`)
 
 **标签过滤的两种计划(结果逐行相同)**:`files.tags` 是一整个字符串,标签条件 `(' ' || tags || ' ') LIKE '% tag %'` 只能对扫描到的每一行求值——命中稀疏时要把 20 万行的排序索引走完(实测 53 ms)。带标签的查询先看 `file_tags`([src/main/index-db.ts](../src/main/index-db.ts) 的 `tagDrive`):
 
-- 每个可查标签(非空且不含空格)用 `LIMIT N+1` 的 `count` 探测候选数,任何探测都不会读过上界。候选数不大时改为「`file_tags` 按主键取候选路径 → 逐个按主键回 `files` 查行」:`all` 取最稀有的那个标签驱动(探测上界随之收紧),`any` 要求全部标签可查且各集合之和也在上限内。
-- 上限 `TAG_DRIVE_LIMIT = 4000`。驱动成本只跟候选数有关(约 0.4 µs/行),全表扫描最好情况约 0.27 µs/行、最坏走完整张表。实测(20 万行):100 候选 53 ms → 0.11 ms,2000:6.1 → 1.0 ms,4000:3.2 → 1.9 ms,8000:1.7 → 1.9 ms——所以上限取 4000,最坏比扫描慢约 0.6 ms;超过上限的标签保持原查询,只多一次有界探测(≤ 0.2 ms)。
+- 每个可查标签(非空且不含空格)用 `LIMIT N+1` 的 `count` 探测候选数,任何探测都不会读过上界。候选数不大时改为「`file_tags` 按主键取候选路径 → 逐个按主键回 `files` 查行」:`all` 取最稀有的那个标签驱动(探测上界随之收紧),`any` 要求全部标签可查且各集合之和也在上限内(重复给出的标签只算一个集合)。
+- 上限 `TAG_DRIVE_LIMIT = 4000`。驱动成本只跟候选数有关(约 0.4 µs/行),全表扫描最好情况约 0.27 µs/行、最坏走完整张表。实测(20 万行,真实 `advancedQuery`,箭头为「改动前 → 改动后」):100 候选 53 ms → 0.11 ms,2000:6.1 → 1.0 ms,4000:3.2 → 1.9 ms;超过上限的标签保持原查询,只多一次有界探测(8000 候选:1.7 → 1.9 ms)。所以上限取 4000:命中稀疏时省下最多约 50 ms,命中全排在排序索引最前面(扫描的最好情况,4000 候选约 1.1 ms)时最多慢不到 1 ms。
 - 驱动查询**保留原 WHERE 的全部条件**(含标签 LIKE 本身),候选集只需是超集:两种计划返回同一批行;`file_tags` 里残留的过期行会被 WHERE 滤掉,只有缺行才会让结果变少(触发器与 `files` 的写入在同一事务里;`files` 的写路径只有一处 upsert 和两处按路径删除,更新触发器同时盯着 `tags` 与 `path`,以后即使出现就地改路径也不会留下旧行)。写成 `path IN (子查询)` 时优化器会把它翻回 `files` 的扫描(42.8 ms,驱动写法 0.026 ms),所以用 `CROSS JOIN` 钉住循环顺序。
 - `ORDER BY is_dir DESC, name, rowid`:末尾的 `rowid` 让同名条目(不同文件夹里的同名文件)固定按写入顺序排列。两种计划访问 `files` 的顺序不同,没有它时 `ADV_LIMIT` 的截断可能落在并列组的不同行上;`files_dir_name` 对相等键本来就按 rowid 排,执行计划与耗时不变。
-- 不驱动的情形:无标签;标签含空格(`"a b"` 对 LIKE 的含义是「token a 和 b 相邻」,可能匹配到一个并没有这两个标签的文件;`all` 下只要另有一个可查标签即可驱动,`any` 下则必须全部可查);候选过多;标签索引建不出来。
+- 不驱动的情形:无标签;标签含空格(`"a b"` 对 LIKE 的含义是「token a 和 b 相邻」——可能是两个相邻的标签,也可能是一个带空格的标签,而 `file_tags` 只有逐 token 的行,查不了这一对;`all` 下只要另有一个可查标签即可驱动,`any` 下则必须全部可查);候选过多;标签索引建不出来。
 
 ## 6. 保存的搜索
 
@@ -116,7 +116,7 @@ loadExifProcessed(rootPath)                 // 查询(IPC `exif:load-processed`)
 - 索引丢失单事务原子性(可接受,缓存可重建)
 - **`fulltext_fts` 不换 trigram 分词器(已知取舍)**:trigram 能让 CJK 子串查询走索引,但每份已有索引都要重建一次、索引体积约 3.5×,而且它同样答不了 2 字查询;现在的 `content LIKE` 扫描在索引 worker 里约 1 ms/MB 正文,凑满 100 条即提前收手。
 - **`index.db` 没有 schema 版本号 / 迁移(已知取舍)**:改表结构时靠"索引可重建"这条兜底(删 `.whale/index.db` 重建),没有版本检测。唯一的例外是标签索引 `file_tags`:它自带布局版本(`meta.tag_index_built`),版本不符时在下一个连接的第一次按标签搜索里整表重建——因为它是可选加速,错了只会让搜索变慢,而重建只需要 `files` 自己。
-- **标签索引是可选加速,不是依赖**:建不出来时只 `console.warn` 一次(每个连接)并回退全表扫描,搜索照常可用。代价两处:升级后第一次按标签搜索多一次回填(20 万行约 150 ms,在索引 worker 内);带标签的行首次全量入库每行多一次 `file_tags` 主键插入(43% 行带标签的合成 20 万行上 +22%)。
+- **标签索引是可选加速,不是依赖**:建不出来时只 `console.warn` 一次(每个连接)并回退全表扫描,搜索照常可用。代价两处:升级后第一次按标签搜索多一次回填(20 万行 150–180 ms,在索引 worker 内);带标签的行首次全量入库每行多一次 `file_tags` 主键插入(43% 行带标签的合成 20 万行上 +22%)。
 - **SQLite 在 worker 中执行**：索引 / 全文 / EXIF 管线位于 `utilityProcess`（`serviceName: 'whale-index'`，入口 `src/main/index-worker.ts`，宿主 `index-worker-host.ts`），同步 DB 调用不阻塞主进程。better-sqlite3 的 `openDbs` 缓存 scoped 到该子进程；批让步（`INGEST_BATCH=1000` / `setImmediate` / `mapWithConcurrency`）也在子进程内执行。`assertWithinAllowedRoot` 仍在主进程校验，不信任 renderer、不在下游重复。**等就绪的请求不等满超时**：spawn 之后 worker 若在报 `ready` 之前就 `exit`，挂着的请求立刻以 `index worker exited unexpectedly (code=N)` 拒绝，而不是坐满 10 s 的 `READY_TIMEOUT_MS`；下一次请求照常重新拉起 worker。设计 / 排坑见 [docs/15 P0-2](./15-perf-audit.md)。
 
 ## 10. 索引一致性与边界
