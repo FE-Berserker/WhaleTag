@@ -99,6 +99,9 @@ const SCHEMA = `
   -- (is_dir DESC, name) the plan is a bare index scan: 0.125 / 0.133 / 1.818 ms.
   -- Cost: ~42 ms once when an existing 200k-row index is first opened (SCHEMA
   -- runs on every getDb), and ~2.1 us per ingested row (50k rows: 92 -> 198 ms).
+  -- advancedQuery ends in ORDER BY is_dir DESC, name, rowid: the trailing
+  -- rowid only fixes the order of same-named entries (it is the index's own
+  -- order for equal keys) and leaves these plans untouched.
   CREATE INDEX IF NOT EXISTS files_dir_name ON files (is_dir DESC, name);
   CREATE VIRTUAL TABLE IF NOT EXISTS files_fts USING fts5(
     name, path, tags, content='files', tokenize='trigram'
@@ -644,6 +647,209 @@ export function queryFiles(rootPath: string, q: string, pathPrefix = ''): IndexE
   return rows.map(rowToEntry);
 }
 
+// ---------------------------------------------------------------------------
+// Tag index for advanced search
+// ---------------------------------------------------------------------------
+
+/** Layout version of the tag index. Bump it when the table or a trigger body
+ *  below changes: an index storing another version is rebuilt from `files`
+ *  (the old triggers then need a `DROP TRIGGER IF EXISTS` in front of the
+ *  `CREATE TRIGGER IF NOT EXISTS` here, which alone never replaces one). */
+const TAG_INDEX_VERSION = 1;
+const TAG_INDEX_BUILT_KEY = 'tag_index_built';
+
+/**
+ * Widest candidate set a tag search may be driven from the tag index with.
+ *
+ * Driving costs about 0.4 us per candidate (one `files` lookup by path, plus
+ * the final sort) whatever the index size. The scan it replaces walks the
+ * whole ordering index when matches are sparse and stops early when they are
+ * not. Measured on 200k rows: 100 candidates 0.18 ms (scan 53 ms), 2 000:
+ * 0.92 ms (6.2), 4 000: 1.7 ms (3.4, best case ~1), 8 000: 3.3 ms (1.8),
+ * 40 000: 14.6 ms (0.4). Up to 4 000 the index never loses more than ~0.6 ms
+ * against the scan's best case and saves up to 50 ms against its worst.
+ */
+const TAG_DRIVE_LIMIT = 4000;
+
+/**
+ * `WITH RECURSIVE` select over the space-separated tokens of a `files.tags`
+ * expression. `rest` is the unread tail and `token` the token that starts it;
+ * the seed row's token is NULL and empty tokens are dropped, so this is the
+ * split `rowToEntry` does (`tags.split(' ').filter(Boolean)`).
+ *
+ * @param srcPath SQL expression for the owning path, carried through unchanged
+ * @param srcTags SQL expression for the stored tags string
+ * @param select final projection over `split(path, rest, token)`
+ * @param from optional tail of the seed row's SELECT (`FROM files WHERE ...`)
+ */
+function tagSplitSql(srcPath: string, srcTags: string, select: string, from = ''): string {
+  return `WITH RECURSIVE split(path, rest, token) AS (
+      SELECT ${srcPath}, ${srcTags}, NULL${from}
+      UNION ALL
+      SELECT path,
+             CASE WHEN instr(rest, ' ') > 0 THEN substr(rest, instr(rest, ' ') + 1) ELSE NULL END,
+             CASE WHEN instr(rest, ' ') > 0 THEN substr(rest, 1, instr(rest, ' ') - 1) ELSE rest END
+      FROM split WHERE rest IS NOT NULL AND rest != ''
+    )
+    SELECT ${select} FROM split WHERE token IS NOT NULL AND token != ''`;
+}
+
+/**
+ * One `(tag, path)` row per token of `files.tags`, maintained by triggers like
+ * the trigram FTS table. `files.tags` is a single string, so "has tag T" was a
+ * padded LIKE evaluated on every row of the scan; here it is a primary-key
+ * search.
+ *
+ * NOCASE folds the 26 ASCII letters and nothing else — exactly what LIKE folds
+ * — so `tag = 'WORK'` finds the row stored as `work` whenever
+ * `(' ' || tags || ' ') LIKE '% WORK %'` would. The tag predicate stays in the
+ * driven query as the arbiter (see `tagDrive`); this table only narrows.
+ *
+ * No index on `path`: the triggers remove a path's rows through the primary
+ * key by re-splitting the OLD tags, and nothing else looks a path up here.
+ * The secondary index cost 20% more on a first full ingest for nothing
+ * (two B-tree inserts per token instead of one).
+ *
+ * The table lives outside SCHEMA on purpose. It is an optional accelerator:
+ * `ensureTagIndex` builds it lazily and a database that refuses it (read-only,
+ * a leftover object of the same name) keeps answering with the scan.
+ */
+const TAG_INDEX_SCHEMA = `
+  CREATE TABLE IF NOT EXISTS file_tags (
+    tag TEXT NOT NULL COLLATE NOCASE,
+    path TEXT NOT NULL,
+    PRIMARY KEY (tag, path)
+  ) WITHOUT ROWID;
+  CREATE TRIGGER IF NOT EXISTS file_tags_ai AFTER INSERT ON files WHEN new.tags != '' BEGIN
+    INSERT OR IGNORE INTO file_tags (tag, path) ${tagSplitSql('new.path', 'new.tags', 'token, path')};
+  END;
+  -- Skips the rows whose tags and path stayed as they were (an mtime-only
+  -- change, and the keep_tags upsert that keeps the stored tags). The path is
+  -- in the WHEN because the rows are keyed by it: were a row ever renamed in
+  -- place (no statement here does; a renamed folder is deleted and inserted
+  -- again), its rows have to move with it or the file stops being found by
+  -- its tags.
+  CREATE TRIGGER IF NOT EXISTS file_tags_au AFTER UPDATE ON files
+  WHEN old.tags IS NOT new.tags OR old.path IS NOT new.path BEGIN
+    DELETE FROM file_tags WHERE path = old.path AND tag IN (${tagSplitSql('old.path', 'old.tags', 'token')});
+    INSERT OR IGNORE INTO file_tags (tag, path) ${tagSplitSql('new.path', 'new.tags', 'token, path')};
+  END;
+  CREATE TRIGGER IF NOT EXISTS file_tags_ad AFTER DELETE ON files WHEN old.tags != '' BEGIN
+    DELETE FROM file_tags WHERE path = old.path AND tag IN (${tagSplitSql('old.path', 'old.tags', 'token')});
+  END;`;
+
+/** Fills an empty tag index from every tagged row of `files` in one statement
+ *  (182 ms for 200k rows). The triggers own it from then on. */
+const TAG_INDEX_BACKFILL = `INSERT OR IGNORE INTO file_tags (tag, path) ${tagSplitSql(
+  'path',
+  'tags',
+  'token, path',
+  " FROM files WHERE tags != ''"
+)}`;
+
+const tagIndexReady = new WeakMap<DB, boolean>();
+
+/**
+ * Makes the tag index usable on `db`, or finds it unbuildable. Once per
+ * connection: installs the table and triggers and, when this database never
+ * had the tag index (or had another layout version), fills it from `files` in
+ * one transaction. Every write made before that point is covered by the fill.
+ *
+ * A failure is logged, not raised: the table only accelerates, the scan needs
+ * nothing from it, and raising would turn a searchable index into an unopenable
+ * one. The connection stays on the scan and the next one tries again.
+ */
+function ensureTagIndex(db: DB): boolean {
+  const known = tagIndexReady.get(db);
+  if (known !== undefined) return known;
+  let ready = false;
+  try {
+    db.exec(TAG_INDEX_SCHEMA);
+    const built = prepareCached(db, 'SELECT value FROM meta WHERE key = ?').get(
+      TAG_INDEX_BUILT_KEY
+    ) as { value: number } | undefined;
+    if (built === undefined || built.value !== TAG_INDEX_VERSION) {
+      db.transaction(() => {
+        prepareCached(db, 'DELETE FROM file_tags').run();
+        prepareCached(db, TAG_INDEX_BACKFILL).run();
+        prepareCached(
+          db,
+          `INSERT INTO meta(key, value) VALUES('${TAG_INDEX_BUILT_KEY}', ?)
+           ON CONFLICT(key) DO UPDATE SET value = excluded.value`
+        ).run(TAG_INDEX_VERSION);
+      })();
+    }
+    ready = true;
+  } catch (error) {
+    console.warn('[index-db] tag index unavailable, advanced tag search uses the scan:', error);
+  }
+  tagIndexReady.set(db, ready);
+  return ready;
+}
+
+/** A query tag the index can look up as one token: non-empty and without a
+ *  space. To the LIKE, `"a b"` means "a and b adjacent" and it may match a
+ *  file although neither token is a tag of its own, so it stays on the scan. */
+function isDrivableTag(tag: string): boolean {
+  return tag !== '' && !tag.includes(' ');
+}
+
+/**
+ * The query tags an advanced search is driven from, or null to scan `files`.
+ * Calls {@link ensureTagIndex}; null also when the tag index is unavailable,
+ * a tag cannot be looked up, or the candidates are too many to be cheaper than
+ * the scan (see {@link TAG_DRIVE_LIMIT}).
+ *
+ * The driven query keeps the scan's whole WHERE, so the candidates only have
+ * to be a superset of the scan's rows:
+ *  - `all`: the rarest drivable tag is enough, the predicate applies the rest.
+ *  - `any`: every tag has to be drivable (one that is not may be the only tag
+ *    a file carries) and their sets together have to stay under the limit.
+ */
+function tagDrive(db: DB, q: SearchQuery): string[] | null {
+  if (!ensureTagIndex(db)) return null;
+  const drivable = q.tags.filter(isDrivableTag);
+  if (drivable.length === 0) return null;
+  // Only "at most `bound`" is ever needed, so no probe reads past its bound.
+  const count = prepareCached(
+    db,
+    'SELECT count(*) AS c FROM (SELECT 1 FROM file_tags WHERE tag = ? LIMIT ?)'
+  );
+  const atMost = (tag: string, bound: number): number =>
+    (count.get(tag, bound) as { c: number }).c;
+
+  if (q.tagMatch === 'any') {
+    if (drivable.length !== q.tags.length) return null;
+    let room = TAG_DRIVE_LIMIT;
+    for (const tag of drivable) {
+      room -= atMost(tag, room + 1);
+      if (room < 0) return null;
+    }
+    return drivable;
+  }
+  let rarest: string | null = null;
+  let bound = TAG_DRIVE_LIMIT + 1;
+  for (const tag of drivable) {
+    const found = atMost(tag, bound);
+    if (found < bound) {
+      rarest = tag;
+      bound = found + 1;
+    }
+  }
+  return rarest === null ? null : [rarest];
+}
+
+// Test seam: the tags the most recent advancedQuery was driven from, null when
+// it scanned `files`.
+let lastTagDriveForTest: string[] | null = null;
+
+/** Test seam: tags the most recent `advancedQuery` was driven from; null when
+ *  it scanned `files` (no tags, nothing the tag index could use, too many
+ *  candidates, or no tag index). */
+export function _lastTagDriveForTest(): string[] | null {
+  return lastTagDriveForTest;
+}
+
 /** Structured (advanced) search — the SearchQuery compiled to SQL WHERE. */
 function advancedQueryWithDb(db: DB, q: SearchQuery, pathPrefix = ''): IndexEntry[] {
   const where: string[] = [];
@@ -701,12 +907,36 @@ function advancedQueryWithDb(db: DB, q: SearchQuery, pathPrefix = ''): IndexEntr
     where.push(`NOT (${cond.join(' OR ')})`);
   }
 
-  const sql = `SELECT * FROM files ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY is_dir DESC, name LIMIT ?`;
+  // `rowid` last: same-named entries (a file name repeated across folders)
+  // come in insertion order whichever plan below runs. The plans visit `files`
+  // in different orders, so without it the ADV_LIMIT cut could fall on
+  // different rows of a tie group. It costs nothing: the ordering index sorts
+  // equal keys by rowid, so no plan gains a temp B-tree.
+  const tail = `${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY is_dir DESC, name, rowid LIMIT ?`;
   params.push(ADV_LIMIT);
+
+  const drive = q.tags.length > 0 ? tagDrive(db, q) : null;
+  lastTagDriveForTest = drive;
   // P2-3: cache by the assembled SQL string. The same filter shape (same set
   // of active filters) produces identical SQL across keystrokes → cache hit;
   // only the param values differ, and those bind at .all() time.
-  const rows = prepareCached(db, sql).all(...params) as FileRow[];
+  let rows: FileRow[];
+  if (drive) {
+    // CROSS JOIN pins the loop order: the candidate paths drive and each looks
+    // its row up by primary key. Spelled `path IN (subquery)`, the planner
+    // turned it back into a scan of files (42.8 ms where this takes 0.026).
+    // The subquery sits in FROM, so its parameters come before the WHERE's.
+    rows = prepareCached(
+      db,
+      `SELECT files.* FROM (
+         SELECT DISTINCT path AS tagged_path FROM file_tags WHERE tag ${
+           drive.length === 1 ? '= ?' : `IN (${drive.map(() => '?').join(',')})`
+         }
+       ) AS tagged CROSS JOIN files ON files.path = tagged.tagged_path ${tail}`
+    ).all(...drive, ...params) as FileRow[];
+  } else {
+    rows = prepareCached(db, `SELECT * FROM files ${tail}`).all(...params) as FileRow[];
+  }
   return rows.map(rowToEntry);
 }
 

@@ -4,7 +4,7 @@
 
 > 2026-07-12 全量性能审计的追踪清单(plan.md §D「文档维护约定」第 4 条的**例外**)。每项完成后压成 1–2 行 ✅(保留「做了什么 + 关键坑」,细节在 git/code);评估不做的移到文末「已接受的取舍」。审计方法:`src/main` + `src/renderer` 代码扫描 + docs(01/04/06/08/09)遗留提取(代码内无 TODO/FIXME 标记)。
 >
-> **现状**:Tier 0–3 全部闭环;未实施 1 项见文末「2026-12-07 审阅待办」(高级搜索过滤逐行求值);单层 `listDirectory` 的条目上限、`assertWithinAllowedRoot` 的目录级 realpath 缓存与 i18n 语言包按需加载均已于 2026-12-20 接上。0.4.9 瘦身移除的 office / CAD / 电子书 / 压缩包 / pdf-viewer / md-editor / AI 助手模块,其专属性能项已随代码删除、不再追踪,通用教训见「可复用范式」。
+> **现状**:Tier 0–3 全部闭环;单层 `listDirectory` 的条目上限、`assertWithinAllowedRoot` 的目录级 realpath 缓存与 i18n 语言包按需加载均已于 2026-12-20 接上,同日「2026-12-07 审阅待办」的最后一条(高级搜索的标签过滤)也已实施——当前没有未实施的性能项。0.4.9 瘦身移除的 office / CAD / 电子书 / 压缩包 / pdf-viewer / md-editor / AI 助手模块,其专属性能项已随代码删除、不再追踪,通用教训见「可复用范式」。
 >
 > **2026-11-23 GUI 审核 P2 视图性能**(已完成):稳定 `columnLabels`/`commandsDeps`/`cellData` 引用以恢复 memo;目录树缓存原始列表、把隐藏过滤下沉到行构建;MediaLightbox 键盘监听不再随缩放重绑;Mapique 删多余 forceRender;Calendar 的 DayCell/常量数组 memo 化;KnowledgeGraph 的 prefs 写入只在切位置/卸载各一次;四视图的新增/删除/拖拽统一走 `lookupEntry`/`lookupEntryIndex` 的 O(1) 查找;GridCell/PropertiesTray 与 Row 统一 `listDateFormat`。实现细节见对应组件注释。
 
@@ -135,7 +135,7 @@ GanttTimeline 预计算 `scheduledByPath`(保留每 path 首项,等同 Array.fin
 
 ## 剩余
 
-Tier 0–3 全部闭环(P3-1 的 `extractPdfText` 整读内存也已由 `MAX_PDF_BYTES = 128 MiB` 关闭);未实施 1 项见文末「2026-12-07 审阅待办（1 条未实施）」。
+Tier 0–3 全部闭环(P3-1 的 `extractPdfText` 整读内存也已由 `MAX_PDF_BYTES = 128 MiB` 关闭);「2026-12-07 审阅待办」的最后一条(高级搜索的标签过滤)已于 2026-12-20 实施,见下方「2026-12 代码审阅收口」。当前没有未实施的性能项。
 
 ### 2026-12 代码审阅收口(资源开销与渲染边界)✅
 - ✅ **目录排序**:`localeCompare` 带 options 每次比较新建 `Collator`(10k 条 ≈ 395ms),主进程 `fs:listDirectory` 与渲染层 `compareEntries` 改用 [name-collator.ts](../src/shared/name-collator.ts) 的模块级 Collator(≈ 7ms,排序结果逐项相同)。
@@ -160,17 +160,13 @@ Tier 0–3 全部闭环(P3-1 的 `extractPdfText` 整读内存也已由 `MAX_PDF
 - ✅ **目录列举比较器 `compareNames` 与「排两遍」**(原 LAN 列表项;LAN 只读服务随后整体移除,比较器本身仍在):[name-collator.ts](../src/shared/name-collator.ts) 的 `compareNames`(模块级 Collator,本篇实测 10k 条 395 ms → 7 ms)是目录列举(`listDirectory` / `listDirectoryLimited`)与渲染层排序共用的比较器;**第二次排序必须保留**——第一遍只按 `readdir` 的 Dirent 类型决定谁进前 `limit`,第二遍再按 `stat` 的权威结果重排(symlink 指向目录时 `readdir` 报 `isDirectory() === false`,两遍的分类依据不同,删掉会改顺序语义),截断语义不变。
 - ✅ **MCP `whale_list_directory` 的 `limit` 下推到列举层**:[fs-read.ts](../src/main/services/fs-read.ts) `listDirectoryLimited(dirPath, limit)`(`:100-128`)——`readdir` 后按 Dirent 类型 + `compareNames` 排一遍、**只对前 `limit` 个名字**做 `buildEntry`(`stat`)、再按权威 `isDirectory` 重排,返回 `{ entries, total }`(`total` 是隐藏噪声之外的真实条目数);[mcp-tools.ts](../src/main/mcp/mcp-tools.ts) `:981-984` 改用它,`count` = `total`、`truncated = total > limit`。10 万文件目录从 10 万次 `stat` 降到 `limit` 次。
 - ✅ **单层 `listDirectory` 接上条目上限**(原 2026-12-07 待办第 1 条):IPC `fs:listDirectory` 新增可选 `options.limit`([ipc-types.ts](../src/shared/ipc-types.ts)),渲染层 `DirectoryContentContextProvider` 的 depth ≤ 1 路径固定传 `MAX_DIRECTORY_ENTRIES`(= 10000,与递归路径的 `MAX_RECURSIVE_ENTRIES` 同在 [recursive-limits.ts](../src/shared/recursive-limits.ts)、同值),超限时 `flatTruncated` 为 true,[FileList.tsx](../src/renderer/components/FileList.tsx) 在递归截断提示下方再出一条 `flatEntriesTruncated` 警告(五语言);非有限 `limit`(NaN / ±Infinity)抛错,负数 / 小数 / 0 钳到 1;preload 在无 options 时省略第二个参数,无上限调用的 wire 形态不变。
-- ✅ **右键菜单关闭时不再挂载**:[EntryContextMenu.tsx](../src/renderer/components/EntryContextMenu.tsx) 两个组件都在**所有 hook 之后**加 `if (ctx === null) return null`(默认导出 `EntryContextMenu` 在 `cancelCmdClose` 的 cleanup effect 之后;`TagChipContextMenu` 在 `bulk` 计算之后)。`FileList` 侧仍无条件挂载,但关闭态从此不再跑 2×`useSelector` / `applicableCommands` / flyout effect;`EntryContextMenu.test.tsx` 的「closed state」断言仍成立。**必须放在所有 hook 之后**(docs/09 §26),且该 Menu 走 `noTransitionMenuSlotProps`,早退不丢退出动画。
+- ✅ **右键菜单关闭时不再挂载**:[EntryContextMenu.tsx](../src/renderer/components/EntryContextMenu.tsx) 与 [entry-menu/TagChipContextMenu.tsx](../src/renderer/components/entry-menu/TagChipContextMenu.tsx) 两个组件都在**所有 hook 之后**加 `if (ctx === null) return null`(默认导出 `EntryContextMenu` 在 `cancelCmdClose` 的 cleanup effect 之后;`TagChipContextMenu` 在 `bulk` 计算之后)。`FileList` 侧仍无条件挂载,但关闭态从此不再跑 2×`useSelector` / `applicableCommands` / flyout effect;`EntryContextMenu.test.tsx` 的「closed state」断言仍成立。**必须放在所有 hook 之后**(docs/09 §26),且该 Menu 走 `noTransitionMenuSlotProps`,早退不丢退出动画。
 - ✅ **`assertWithinAllowedRoot` 的目录级 realpath 缓存**(原 2026-12-07 待办第 4 条):[allowed-roots.ts](../src/main/allowed-roots.ts) `realpathOfDir` 把 `realpathSync(dir)` 的结果按目录记在 LRU 里(上限 1024),键是 `path.resolve(dir)`,**命中条件是每次重新 `statSync(dir)` 得到的 `(dev, ino)` 与记录一致**——`stat` 跟随链接,目录本身或**任一祖先**被换成指向别处的链接后,stat 报告的是新目标的身份,必然 miss、重新 realpath;指向同一物理目录(同 inode)的链接殊途同归,命中无害。没有 TTL,不是时间缓存。`resolveGuardPath` 现在先 `lstat`:链接仍走完整 `realpathSync`,普通目录走 `realpathOfDir`,普通文件 = 父目录缓存 realpath + 自身文件名;不存在路径仍按原逻辑递归到最近的存在父目录。位置 / 只读位置 / 受保护目录任一变化都清空缓存。**取舍**:`ino` 为 0 的文件系统(FAT、部分网络盘)永不缓存;文件级的 8.3 短名不再由守卫展开(目录级仍展开;文件不会是 root,前缀比较不受影响)。缩略图与索引通道对同一目录下成千上万个文件从每格一次完整 realpath 降到每目录一次 + 每格一次 `lstat` + 一次 `stat`。
 - ✅ **i18n 语言包按需加载**(原 2026-12-07 待办第 2 条):[i18n.ts](../src/renderer/i18n.ts) 只静态内联 `en`,`zh` / `zh-TW` / `ja` / `ko` 改为带 `webpackChunkName` 的动态 `import()`,首次切到某语言时 `ensureLanguageBundle(language)` 拉取该语言 chunk 并 `addResourceBundle`(**不加 magic comment 四个包会被 webpack 合成一个 63 KB 的 chunk**);[configureStore.ts](../src/renderer/store/configureStore.ts) 的启动切语言改经 `ensureLanguageBundle`,进行中的切换记在 `pendingSwitches`,新导出的 `whenLanguageSettled()` 作为 `PersistGate` 的 `onBeforeLift`——非 `en` 用户的组件树**等语言包就位后才挂载**,不会先渲染英文再切换;[Root.tsx](../src/renderer/containers/Root.tsx) 的语言 effect 同样先 `ensureLanguageBundle`,任何路径都不会把 i18next 切到未注册的语言。chunk 加载失败时 `console.error` 并留在 `en`(本会话不重试)。实测 `main.*.js` 556.0 KB → 385.2 KB(−171 KB);四个语言 chunk 各 38–51 KB,只下载当前用户的那一个。
+- ✅ **高级搜索的标签过滤走标签索引**(原 2026-12-07 待办最后一条,2026-12-20):[index-db.ts](../src/main/index-db.ts) 新增按需建的 `file_tags`(`(tag, path)` 每个 token 一行,`WITHOUT ROWID` 主键即索引;不加 path 二级索引——删除改走主键、按旧 tags 重新切分,首建少一次 B-tree 写入),三个触发器随 `files` 同步;`tagDrive` 用 `LIMIT N+1` 的 `count` 探测每个标签的候选数,≤ 4000(`TAG_DRIVE_LIMIT`)时改为「`file_tags` 取候选 → 按主键回 `files`」,`all` 取最稀有的标签、`any` 要求全部可查且集合之和 ≤ 上限,否则保持原查询。驱动查询保留原 WHERE(候选只需是超集),两种计划逐行相同;`ORDER BY` 补 `rowid` 决胜,否则 300 条截断会落在同名并列组的不同行上。文档里的第一条建议(`tags` 落库时前后补空格,查询不再拼接)实测只有 −14%(32.7 → 28.1 ms),没有采用。实测(20 万行,真实 `advancedQuery`):100 候选 53 ms → 0.11 ms(474×),2000:6.1 → 1.0 ms,4000:3.2 → 1.9 ms;超过上限的标签只多 ≤ 0.2 ms 探测。代价:升级后第一次按标签搜索回填一次(20 万行约 150 ms,在索引 worker 内),带标签行的首次全量入库 +22%(合成 20 万行、43% 行带标签);表建不出来时回退扫描。`index-db.test.ts` 用两个内容相同的根(一个建索引、一个被同名残留表挡住)对 26 种查询组合做逐行逐序对照,并盖住候选超限与布局版本重建。见 [docs/04 §5 / §9](./04-search-index.md)。
 
 ---
 
-### 2026-12-07 审阅待办（1 条未实施）
+### 2026-12-07 审阅待办（已全部实施）
 
-> 本轮审阅基线：`npm run lint` 0 warning、`npm run type-check` 干净、`npm test` 2777 个测试 2774 通过 / 0 失败 / 3 跳过（103 s）。**已实施 6 条**（LAN 比较器、MCP limit 下推、右键菜单早退、单层 `listDirectory` 上限、目录级 realpath 缓存、i18n 语言包按需加载，见上方「2026-12 代码审阅收口」的 ✅ 条目）；下面每条**尚未实施**，做完一项就按本篇惯例压成 1–2 行 ✅ 并从本节移走。
->
-> **复核状态**：标〔已复核〕的条目已由主控逐行读源码确认；标〔待复核〕的来自子智能体给的文件:行号证据，动手前先抽查。
-
-
-- ⬜ **高级搜索的过滤条件仍逐行求值**〔已复核 2026-12-19〕：[index-db.ts](../src/main/index-db.ts) 的高级查询是 `SELECT * FROM files ${where} ORDER BY is_dir DESC, name LIMIT ?`（`:704`）。`ORDER BY` 这一半已由 `files_dir_name` 索引覆盖（`:102` `CREATE INDEX IF NOT EXISTS files_dir_name ON files (is_dir DESC, name)`；`:91-101` 的注释记着 20 万行下 7.4 / 10.0 / 8.1 ms → 0.125 / 0.133 / 1.818 ms 的实测），`files` 表除主键外也只有这一个索引（DDL `:82-90`，索引 `:91-102`）。剩下的是过滤：标签过滤 `:694` / `:699` 用 `(' ' || tags || ' ') LIKE ? ESCAPE '\'`，扩展名 `:673-676`、大小 `:677-684`、时间 `:685-692` 同理——这些条件都只能对索引扫出的每个候选行逐行求值，`(' ' || tags || ' ')` 的拼接让 `tags` 列上的任何索引都失效；本篇 P2-2 只把 `count(*)` 轮询改成 O(1)，没覆盖这条查询。建议 `tags` 落库时规范化成前后各一个空格（查询侧就不用再拼），或给标签建 FTS / 关系表。
+> 当天列出的 7 条已全部实施:前 6 条(目录列举比较器、MCP `limit` 下推、右键菜单早退、单层 `listDirectory` 上限、目录级 realpath 缓存、i18n 语言包按需加载)见上方「2026-12 代码审阅收口」的 ✅ 条目;最后一条「高级搜索的过滤条件仍逐行求值」于 2026-12-20 实施并同样移入该节。本节留作索引,不再有待办。

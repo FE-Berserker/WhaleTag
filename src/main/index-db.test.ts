@@ -25,6 +25,7 @@ import {
   markExifProcessed,
   markExifProcessedMany,
   clearExifProcessed,
+  _lastTagDriveForTest,
 } from './index-db';
 import type { IndexEntry } from '../shared/ipc-types';
 import type { SearchQuery } from '../shared/search-query';
@@ -1216,6 +1217,437 @@ describe('index-db (SQLite + FTS5 trigram)', () => {
       closeDb(rootB);
       await fsp.rm(rootA, { recursive: true, force: true });
       await fsp.rm(rootB, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('index-db tag index (advanced search)', () => {
+  /** The `(tag, path)` rows the tag index must hold for these entries. */
+  function tokenRows(entries: readonly { path: string; tags: readonly string[] }[]) {
+    return entries
+      .flatMap((e) =>
+        e.tags
+          .flatMap((t) => t.split(' ').filter(Boolean))
+          .map((tag) => ({ tag, path: e.path }))
+      )
+      .sort((a, b) => `${a.tag}|${a.path}`.localeCompare(`${b.tag}|${b.path}`));
+  }
+
+  function readTagIndex(root: string): {
+    exists: boolean;
+    rows: { tag: string; path: string }[];
+    version: number | undefined;
+    triggers: string[];
+  } {
+    const db = new Database(path.join(root, META_DIR, 'index.db'), {
+      readonly: true,
+      fileMustExist: true,
+    });
+    try {
+      const exists = (
+        db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'file_tags'").get()
+      );
+      if (!exists) return { exists: false, rows: [], version: undefined, triggers: [] };
+      const byKey = (a: { tag: string; path: string }, b: { tag: string; path: string }) =>
+        `${a.tag}|${a.path}`.localeCompare(`${b.tag}|${b.path}`);
+      return {
+        exists: true,
+        // `*`: on a blocked root the table of that name is not ours (and is empty).
+        rows: (
+          db.prepare('SELECT * FROM file_tags').all() as { tag: string; path: string }[]
+        ).map((row) => ({ tag: String(row.tag), path: String(row.path) })).sort(byKey),
+        version: (
+          db.prepare("SELECT value FROM meta WHERE key = 'tag_index_built'").get() as
+            | { value: number }
+            | undefined
+        )?.value,
+        triggers: (
+          db
+            .prepare(
+              "SELECT name FROM sqlite_master WHERE type = 'trigger' AND name LIKE 'file_tags_%'"
+            )
+            .all() as { name: string }[]
+        )
+          .map((row) => row.name)
+          .sort(),
+      };
+    } finally {
+      db.close();
+    }
+  }
+
+  /** Leaves an unrelated table under the tag index's name. `CREATE TABLE IF
+   *  NOT EXISTS` keeps it, so the tag index cannot be built on this root. */
+  function blockTagIndex(root: string): void {
+    closeDb(root);
+    const db = new Database(path.join(root, META_DIR, 'index.db'), { fileMustExist: true });
+    try {
+      db.exec('CREATE TABLE file_tags (unrelated TEXT)');
+    } finally {
+      db.close();
+    }
+  }
+
+  /** Two roots that receive the same writes: `indexed` builds the tag index,
+   *  `scanned` cannot, so one query can run through both plans and the results
+   *  be compared row for row, in order. */
+  async function mirror() {
+    const indexed = await tmpRoot();
+    const scanned = await tmpRoot();
+    await setup(indexed);
+    await setup(scanned);
+    const both = async (write: (root: string) => Promise<void>): Promise<void> => {
+      await write(indexed);
+      await write(scanned);
+    };
+    const warnings: unknown[][] = [];
+    const viaScan = (q: SearchQuery, prefix: string) => {
+      const warn = console.warn;
+      console.warn = (...args: unknown[]) => {
+        warnings.push(args);
+      };
+      try {
+        const rows = advancedQuery(scanned, q, prefix);
+        assert.equal(_lastTagDriveForTest(), null, 'a blocked root must answer with the scan');
+        return rows;
+      } finally {
+        console.warn = warn;
+      }
+    };
+    /** Runs the query through both plans: same rows in the same order, and
+     *  `drive` is what the indexed root was driven from (null: it scanned). */
+    const expectSame = (q: SearchQuery, drive: string[] | null, prefix = ''): IndexEntry[] => {
+      const viaScanned = viaScan(q, prefix);
+      const viaIndexed = advancedQuery(indexed, q, prefix);
+      assert.deepEqual(
+        _lastTagDriveForTest(),
+        drive,
+        `driving tags for ${q.tagMatch} ${JSON.stringify(q.tags)}${prefix ? ` in ${prefix}` : ''}`
+      );
+      assert.deepEqual(viaIndexed, viaScanned, `the plans disagree for ${JSON.stringify(q)}`);
+      return viaIndexed;
+    };
+    return {
+      indexed,
+      scanned,
+      both,
+      warnings,
+      expectSame,
+      close: async () => {
+        closeDb(indexed);
+        closeDb(scanned);
+        await fsp.rm(indexed, { recursive: true, force: true });
+        await fsp.rm(scanned, { recursive: true, force: true });
+      },
+    };
+  }
+
+  const q = (over: Partial<SearchQuery>): SearchQuery => ({ ...emptyQ(), ...over });
+  const paths = (rows: IndexEntry[]) => rows.map((e) => e.path);
+
+  it('advancedQuery with tags is driven from a tag index that the triggers keep in step with files', async () => {
+    const m = await mirror();
+    try {
+      // 320 files with one name in 320 folders: the ADV_LIMIT cut falls inside
+      // a tie group. Inserted backwards, so rowid order is not path order.
+      const tie = Array.from({ length: 320 }, (_, k) => {
+        const i = 319 - k;
+        return entry({ path: `tie-${i}/same.txt`, name: 'same.txt', tags: ['tie'] });
+      });
+      const readme = entry({
+        path: 'docs/readme.md',
+        name: 'readme.md',
+        ext: 'md',
+        size: 10,
+        mtime: 1000,
+        tags: ['work', 'draft'],
+      });
+      const notes = entry({
+        path: 'docs/notes.txt',
+        name: 'notes.txt',
+        ext: 'txt',
+        size: 30,
+        mtime: 3000,
+        tags: ['multi word', 'x'],
+      });
+      const srcReadme = entry({
+        path: 'src/readme.md',
+        name: 'readme.md',
+        ext: 'md',
+        size: 20,
+        mtime: 2000,
+        tags: ['Work'],
+      });
+      const photoA = entry({
+        path: 'photos/a.jpg',
+        name: 'a.jpg',
+        ext: 'jpg',
+        size: 4000,
+        mtime: 4000,
+        tags: ['photo', 'work'],
+      });
+      const photoB = entry({
+        path: 'photos/b.jpg',
+        name: 'b.jpg',
+        ext: 'jpg',
+        size: 50,
+        mtime: 5000,
+        tags: ['photo'],
+      });
+      const projects = entry({ path: 'projects', name: 'projects', isDir: true, tags: ['work'] });
+      const plan = entry({
+        path: 'projects/plan.pdf',
+        name: 'plan.pdf',
+        ext: 'pdf',
+        size: 500,
+        mtime: 6000,
+        tags: ['urgent'],
+      });
+      const retagged = entry({
+        path: 'edit/retag.txt',
+        name: 'retag.txt',
+        size: 1,
+        mtime: 8000,
+        tags: ['after'],
+      });
+      const unreadable = entry({
+        path: 'edit/keep.txt',
+        name: 'keep.txt',
+        size: 70,
+        mtime: 7001,
+        tags: ['ignored'],
+        tagsUnreadable: true,
+      });
+      const plain = entry({ path: 'plain/c.txt', name: 'c.txt' });
+      const v1 = [
+        readme,
+        srcReadme,
+        notes,
+        photoA,
+        photoB,
+        projects,
+        plan,
+        entry({ path: 'old/tagged.txt', name: 'tagged.txt', tags: ['gone'] }),
+        { ...retagged, tags: ['before'], mtime: 8000 },
+        { ...unreadable, mtime: 7000, tags: ['kept'], tagsUnreadable: undefined },
+        plain,
+        ...tie,
+      ];
+      await m.both((root) => ingestFiles(root, v1));
+
+      // Nothing is built until the first search by tag.
+      assert.equal(readTagIndex(m.indexed).exists, false);
+      assert.deepEqual(
+        paths(advancedQuery(m.indexed, q({ tags: ['work'] }))),
+        ['projects', 'photos/a.jpg', 'docs/readme.md', 'src/readme.md']
+      );
+      const built = readTagIndex(m.indexed);
+      assert.deepEqual(built.triggers, ['file_tags_ad', 'file_tags_ai', 'file_tags_au']);
+      assert.equal(built.version, 1);
+      assert.deepEqual(
+        built.rows,
+        tokenRows(v1),
+        'filled from every row written before the tag index existed'
+      );
+
+      // Every way a row's tags can change: a sidecar edit, a removal, an
+      // unreadable sidecar (stored tags kept) and a renamed folder.
+      const v2 = v1
+        .filter((e) => e.path !== 'old/tagged.txt')
+        .map((e) => (e.path === retagged.path ? retagged : e.path === unreadable.path ? unreadable : e));
+      await m.both((root) => ingestFiles(root, v2));
+      const renamed = { entries: [{ ...readme, path: 'docs2/readme.md' }, { ...notes, path: 'docs2/notes.txt' }], replaced: ['docs'], removed: [], unreadable: [] };
+      await m.both((root) => ingestTouchedPaths(root, renamed));
+
+      blockTagIndex(m.scanned);
+      // Written while one root maintains the tag index and the other cannot build it.
+      const late = entry({ path: 'late/new.txt', name: 'new.txt', tags: ['late'] });
+      await m.both((root) =>
+        ingestFiles(root, [...v2.filter((e) => !e.path.startsWith('docs/')), ...renamed.entries, late])
+      );
+
+      assert.deepEqual(
+        readTagIndex(m.indexed).rows,
+        tokenRows([
+          srcReadme,
+          photoA,
+          photoB,
+          projects,
+          plan,
+          retagged,
+          { path: unreadable.path, tags: ['kept'] },
+          ...renamed.entries,
+          ...tie,
+          late,
+        ]),
+        'the triggers followed every write'
+      );
+
+      const work = ['projects', 'photos/a.jpg', 'src/readme.md', 'docs2/readme.md'];
+      assert.deepEqual(paths(m.expectSame(q({ tags: ['work'] }), ['work'])), work);
+      assert.deepEqual(paths(m.expectSame(q({ tags: ['WORK'] }), ['WORK'])), work);
+      assert.deepEqual(paths(m.expectSame(q({ tags: ['work', 'photo'] }), ['photo'])), ['photos/a.jpg']);
+      // A tag with a space is two adjacent tokens to the LIKE: never driven.
+      assert.deepEqual(paths(m.expectSame(q({ tags: ['multi word'] }), null)), ['docs2/notes.txt']);
+      assert.deepEqual(paths(m.expectSame(q({ tags: ['multi word', 'x'] }), ['x'])), ['docs2/notes.txt']);
+      assert.deepEqual(paths(m.expectSame(q({ tags: ['multi word', 'x'], tagMatch: 'any' }), null)), ['docs2/notes.txt']);
+      assert.deepEqual(
+        paths(m.expectSame(q({ tags: ['urgent', 'photo'], tagMatch: 'any' }), ['urgent', 'photo'])),
+        ['photos/a.jpg', 'photos/b.jpg', 'projects/plan.pdf']
+      );
+      assert.deepEqual(
+        paths(m.expectSame(q({ tags: ['work'], excludeTags: ['photo'] }), ['work'])),
+        ['projects', 'src/readme.md', 'docs2/readme.md']
+      );
+      assert.deepEqual(paths(m.expectSame(q({ tags: ['work'] }), ['work'], 'docs2')), ['docs2/readme.md']);
+      assert.deepEqual(paths(m.expectSame(q({ tags: ['work'], type: 'files' }), ['work'])), work.slice(1));
+      assert.deepEqual(paths(m.expectSame(q({ tags: ['work'], extensions: ['jpg'] }), ['work'])), ['photos/a.jpg']);
+      assert.deepEqual(paths(m.expectSame(q({ tags: ['work'], sizeMinBytes: 15 }), ['work'])), ['photos/a.jpg', 'src/readme.md']);
+      assert.deepEqual(paths(m.expectSame(q({ tags: ['work'], modifiedAfter: 1500 }), ['work'])), ['photos/a.jpg', 'src/readme.md']);
+      assert.deepEqual(paths(m.expectSame(q({ tags: ['work'], text: 'read' }), ['work'])), ['src/readme.md', 'docs2/readme.md']);
+      assert.deepEqual(paths(m.expectSame(q({ tags: ['work'], text: 're' }), ['work'])), ['src/readme.md', 'docs2/readme.md']);
+      assert.deepEqual(paths(m.expectSame(q({ tags: ['late'] }), ['late'])), ['late/new.txt']);
+      assert.deepEqual(paths(m.expectSame(q({ tags: ['after'] }), ['after'])), ['edit/retag.txt']);
+      assert.deepEqual(paths(m.expectSame(q({ tags: ['kept'] }), ['kept'])), ['edit/keep.txt']);
+      for (const stale of ['before', 'gone']) assert.deepEqual(m.expectSame(q({ tags: [stale] }), [stale]), []);
+      assert.deepEqual(paths(m.expectSame(q({ tags: ['draft'] }), ['draft'], 'docs')), []);
+      assert.deepEqual(paths(m.expectSame(q({ tags: ['draft'] }), ['draft'], 'docs2')), ['docs2/readme.md']);
+      // Same-named entries come in insertion (rowid) order on both plans, so the
+      // 300-row cut keeps the same files.
+      assert.deepEqual(paths(m.expectSame(q({ tags: ['tie'] }), ['tie'])), tie.slice(0, 300).map((e) => e.path));
+      assert.deepEqual(m.expectSame(q({ tags: ['nosuch'] }), ['nosuch']), []);
+      assert.deepEqual(m.expectSame(q({ tags: ['work', 'nosuch'] }), ['nosuch']), []);
+      assert.equal(m.expectSame(q({}), null).length, 300);
+
+      // The root that cannot build the index: one warning per connection, the
+      // scan answers, and the leftover table is left alone.
+      assert.equal(m.warnings.length, 1);
+      assert.ok(String(m.warnings[0][0]).includes('tag index unavailable'));
+      assert.deepEqual(readTagIndex(m.scanned).rows, []);
+      assert.equal(readTagIndex(m.scanned).version, undefined);
+    } finally {
+      await m.close();
+    }
+  });
+
+  it('advancedQuery scans again when a tag has more candidates than the index can drive', async () => {
+    const m = await mirror();
+    try {
+      const big = Array.from({ length: 4001 }, (_, i) =>
+        entry({
+          path: `big/${i}.txt`,
+          name: `${i}.txt`,
+          tags: i < 4000 ? ['big', 'exact'] : ['big'],
+        })
+      );
+      await m.both((root) =>
+        ingestFiles(root, [...big, entry({ path: 'small.txt', name: 'small.txt', tags: ['small', 'big'] })])
+      );
+      blockTagIndex(m.scanned);
+
+      // 4000 is still driven, 4002 (`big`) is not; `all` only needs the rarest
+      // tag, `any` needs every tag's set to fit together.
+      assert.equal(m.expectSame(q({ tags: ['exact'] }), ['exact']).length, 300);
+      assert.equal(m.expectSame(q({ tags: ['big'] }), null).length, 300);
+      assert.deepEqual(paths(m.expectSame(q({ tags: ['small'] }), ['small'])), ['small.txt']);
+      assert.deepEqual(paths(m.expectSame(q({ tags: ['big', 'small'] }), ['small'])), ['small.txt']);
+      assert.equal(m.expectSame(q({ tags: ['big', 'small'], tagMatch: 'any' }), null).length, 300);
+    } finally {
+      await m.close();
+    }
+  });
+
+  it('the tag index is rebuilt when a database stores another layout version', async () => {
+    const root = await tmpRoot();
+    try {
+      await setup(root);
+      const entries = [
+        entry({ path: 'a.txt', name: 'a.txt', tags: ['x'] }),
+        entry({ path: 'b.txt', name: 'b.txt', tags: ['y', 'x'] }),
+      ];
+      await ingestFiles(root, entries);
+      assert.deepEqual(paths(advancedQuery(root, q({ tags: ['x'] }))), ['a.txt', 'b.txt']);
+
+      // Reopened with the current layout: reused, not rebuilt.
+      closeDb(root);
+      assert.deepEqual(paths(advancedQuery(root, q({ tags: ['x'] }))), ['a.txt', 'b.txt']);
+      assert.deepEqual(_lastTagDriveForTest(), ['x']);
+
+      // As if left by another layout version and reopened since (a connection
+      // decides once, on its first search by tag): emptied and flagged stale.
+      closeDb(root);
+      const raw = new Database(path.join(root, META_DIR, 'index.db'), { fileMustExist: true });
+      try {
+        raw.exec("DELETE FROM file_tags; UPDATE meta SET value = 0 WHERE key = 'tag_index_built'");
+      } finally {
+        raw.close();
+      }
+      assert.deepEqual(readTagIndex(root).rows, []);
+      assert.deepEqual(paths(advancedQuery(root, q({ tags: ['x'] }))), ['a.txt', 'b.txt']);
+      assert.deepEqual(_lastTagDriveForTest(), ['x']);
+      const rebuilt = readTagIndex(root);
+      assert.equal(rebuilt.version, 1);
+      assert.deepEqual(rebuilt.rows, tokenRows(entries));
+    } finally {
+      closeDb(root);
+      await fsp.rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('a tag holding LIKE wildcards means itself on both plans', async () => {
+    const m = await mirror();
+    try {
+      // `_`, `%` and `\` are literals to the scan's ESCAPE'd LIKE, so they have
+      // to be literals to the index lookup (`=`) as well and not match the
+      // lookalikes next to them.
+      await m.both((root) =>
+        ingestFiles(root, [
+          entry({ path: 'literal.txt', name: 'literal.txt', tags: ['to_do', '50%', 'c:\\path'] }),
+          entry({ path: 'lookalike.txt', name: 'lookalike.txt', tags: ['to-do', 'toXdo', '50x'] }),
+        ])
+      );
+      blockTagIndex(m.scanned);
+      for (const tag of ['to_do', '50%', 'c:\\path']) {
+        assert.deepEqual(paths(m.expectSame(q({ tags: [tag] }), [tag])), ['literal.txt'], tag);
+      }
+      assert.deepEqual(paths(m.expectSame(q({ tags: ['to-do'] }), ['to-do'])), ['lookalike.txt']);
+    } finally {
+      await m.close();
+    }
+  });
+
+  it('the rows of a file follow an in-place rename of its files row', async () => {
+    const root = await tmpRoot();
+    try {
+      await setup(root);
+      await ingestFiles(root, [
+        entry({ path: 'old/name.txt', name: 'name.txt', tags: ['x'] }),
+        entry({ path: 'old/other.txt', name: 'other.txt', tags: ['x'] }),
+      ]);
+      assert.deepEqual(paths(advancedQuery(root, q({ tags: ['x'] }))), ['old/name.txt', 'old/other.txt']);
+
+      // No statement of the module renames in place today (a renamed folder is
+      // deleted and inserted again). Should one ever, the rows are keyed by
+      // path: left behind, the file would stop being found by its tags.
+      closeDb(root);
+      const raw = new Database(path.join(root, META_DIR, 'index.db'), { fileMustExist: true });
+      try {
+        raw.exec("UPDATE files SET path = 'new/name.txt' WHERE path = 'old/name.txt'");
+      } finally {
+        raw.close();
+      }
+      assert.deepEqual(
+        readTagIndex(root).rows,
+        tokenRows([
+          { path: 'new/name.txt', tags: ['x'] },
+          { path: 'old/other.txt', tags: ['x'] },
+        ])
+      );
+      assert.deepEqual(paths(advancedQuery(root, q({ tags: ['x'] }))), ['new/name.txt', 'old/other.txt']);
+      assert.deepEqual(_lastTagDriveForTest(), ['x']);
+    } finally {
+      closeDb(root);
+      await fsp.rm(root, { recursive: true, force: true });
     }
   });
 });
