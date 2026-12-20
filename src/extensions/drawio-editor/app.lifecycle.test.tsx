@@ -1,7 +1,7 @@
 import globalJsdom from 'global-jsdom';
 import { after, afterEach, before, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { act, cleanup, render } from '@testing-library/react';
+import { act, cleanup, fireEvent, render } from '@testing-library/react';
 import type { HostMessage } from '../../shared/extension-types';
 import type {} from '../shared/whale-ext';
 import App from './app';
@@ -279,6 +279,8 @@ describe('drawio App in-flight lifecycle', () => {
 
   it('aborts the image embed instead of loading a replacement document', async () => {
     const originalImage = Object.getOwnPropertyDescriptor(globalThis, 'Image');
+    // The notice must be plain DOM inside the editor: a native `alert()`
+    // would block the iframe until answered.
     const originalAlert = Object.getOwnPropertyDescriptor(window, 'alert');
     const images: Array<{
       onload: (() => void) | null;
@@ -305,11 +307,13 @@ describe('drawio App in-flight lifecycle', () => {
     const alerts: string[] = [];
     Object.defineProperty(window, 'alert', {
       configurable: true,
-      value: (message: string) => alerts.push(message),
+      value: (message: string) => {
+        alerts.push(message);
+      },
     });
 
     try {
-      const { drawioActions, emitHost, emitDrawio, loadFile } = setup();
+      const { view, drawioActions, emitHost, emitDrawio, loadFile } = setup();
       const initialLoads = drawioActions.filter(
         (msg) => msg.action === 'load'
       ).length;
@@ -350,7 +354,19 @@ describe('drawio App in-flight lifecycle', () => {
         initialLoads,
         'an unreadable diagram must not be replaced'
       );
-      assert.equal(alerts.length, 1, 'the user is told the insert was cancelled');
+      assert.equal(alerts.length, 0, 'nothing blocks the editor');
+
+      // The user is still told why nothing appeared, in a notice that is
+      // part of the editor document and goes away on a click.
+      const notice = view.getByTestId('drawio-notice');
+      assert.equal(notice.tagName, 'BUTTON');
+      assert.equal(
+        notice.textContent,
+        'Could not read the current diagram, so the insert was cancelled to avoid overwriting it.'
+      );
+      assert.ok(document.querySelector('iframe'), 'the editor stays mounted');
+      fireEvent.click(notice);
+      assert.equal(view.queryByTestId('drawio-notice'), null, 'a click dismisses it');
     } finally {
       if (originalImage) Object.defineProperty(globalThis, 'Image', originalImage);
       if (originalAlert) {

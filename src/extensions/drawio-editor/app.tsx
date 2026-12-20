@@ -10,6 +10,7 @@ import {
 } from './drop-xml';
 import { getMessages } from './locales';
 import { isSaveAckCurrent } from '../../shared/extension-types';
+import { useTransientNotice } from './useTransientNotice';
 
 export default function App() {
   const {
@@ -40,6 +41,10 @@ export default function App() {
   // separate inner iframe and is invisible to outer-iframe listeners, so we
   // need this intercept layer to handle tree drops ourselves.
   const [isExternalDragging, setIsExternalDragging] = useState(false);
+  // Transient messages inside the editor (a cancelled insert). The
+  // extension iframe has no channel to the host's notice system, and a
+  // blocking `alert()` would freeze the editor — see useTransientNotice.
+  const { notice, show: showNotice, dismiss: dismissNotice } = useTransientNotice();
   // Drop index — incremented on each successful insert so consecutive drops
   // don't overlap. Lives in a ref so it survives re-renders / unmounts.
   const dropIndexRef = useRef(0);
@@ -475,7 +480,9 @@ useEffect(() => {
           // loading a replacement), so explain why nothing appeared.
           // `handleError` would swap the whole panel for the fatal-error
           // screen — a transient alert keeps the editor usable.
-          window.alert(messages.insertFailed);
+          // screen; a notice that goes away on its own keeps the editor
+          // usable AND unblocked.
+          showNotice(messages.insertFailed);
         });
     });
     return () => {
@@ -488,6 +495,7 @@ useEffect(() => {
     externalDragRef,
     messages.insertFailed,
     handleChange,
+    showNotice,
   ]);
 
   const handleDropOverlay = useCallback(
@@ -620,6 +628,20 @@ useEffect(() => {
           onDragOver={(event) => event.preventDefault()}
           onDrop={(event) => event.preventDefault()}
         />
+      )}
+      {/* A transient notice: never blocks input, gone after a click or on
+          its own (useTransientNotice). */}
+      {notice && (
+        <button
+          key={notice.id}
+          type="button"
+          role="alert"
+          data-testid="drawio-notice"
+          className="drawio-notice"
+          onClick={dismissNotice}
+        >
+          {notice.text}
+        </button>
       )}
     </div>
   );
