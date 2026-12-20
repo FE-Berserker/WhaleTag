@@ -63,7 +63,8 @@ describe('view render discipline', () => {
   });
 
   it('RowColumnLabels stays memoised so the label bag is worth stabilising', () => {
-    const source = read('FileListHeader.tsx');
+    // Header split: the strip lives in its own module next to the toolbar.
+    const source = read('file-list-header/RowColumnLabels.tsx');
     assert.match(source, /export const RowColumnLabels = memo\(/);
   });
 

@@ -17,6 +17,7 @@ let cleanup: TestingLibrary['cleanup'];
 let fireEvent: TestingLibrary['fireEvent'];
 let render: TestingLibrary['render'];
 let within: TestingLibrary['within'];
+let waitFor: TestingLibrary['waitFor'];
 let I18nextProvider: typeof import('react-i18next').I18nextProvider;
 let Header: typeof import('./FileListHeader').default;
 let cleanupDom: (() => void) | undefined;
@@ -68,7 +69,8 @@ before(async () => {
     },
     interpolation: { escapeValue: false },
   });
-  ({ cleanup, fireEvent, render, within } = await import('@testing-library/react'));
+  ({ cleanup, fireEvent, render, waitFor, within } =
+    await import('@testing-library/react'));
   ({ I18nextProvider } = await import('react-i18next'));
   ({ default: Header } = await import('./FileListHeader'));
 });
@@ -101,15 +103,6 @@ function renderHeader(overrides: Partial<FileListHeaderProps> = {}) {
     selectedCount: 0,
     hiddenSelectedCount: 0,
     onClearSelection: () => undefined,
-    listSelectAllState: 'unchecked',
-    onToggleSelectAll: () => undefined,
-    visibleCount: 3,
-    rowThumbSize: 40,
-    columnLabels: { name: 'Name', tags: 'Tags', size: 'Size', modified: 'Modified' },
-    columnWidths: { name: 300, size: 80, modified: 150 },
-    hiddenColumns: [],
-    setColumnWidth: () => undefined,
-    toggleColumn: () => undefined,
     listZebra: false,
     onToggleListZebra: () => undefined,
     listDateFormat: 'absolute',
@@ -156,7 +149,7 @@ describe('FileListHeader — workbench perspective', () => {
     assert.equal(group.getByRole('button', { name: 'List' }).getAttribute('aria-pressed'), 'false');
   });
 
-  it('keeps the workbench reachable from the overflow menu when the header is narrow', () => {
+  it('keeps the workbench reachable from the overflow menu when the header is narrow', async () => {
     headerWidth = 500;
     const { view, group, changed } = renderHeader({ workbench: true });
     assert.equal(group.getAllByRole('button').length, 3, 'only list / grid / gallery stay inline');
@@ -165,5 +158,8 @@ describe('FileListHeader — workbench perspective', () => {
     fireEvent.click(view.getByTestId('view-overflow'));
     fireEvent.click(view.getByRole('menuitem', { name: 'Workbench' }));
     assert.deepEqual(changed, ['workbench']);
+    // Let the menu finish closing while the jsdom window still exists; a
+    // focus event fired after the teardown is an uncaught error.
+    await waitFor(() => assert.ok(view.queryByRole('menu') === null, 'the menu closed'));
   });
 });

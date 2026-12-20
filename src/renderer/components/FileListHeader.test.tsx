@@ -1,273 +1,310 @@
+/**
+ * The toolbar above the file list (docs/05 §5, docs/10 §2): sort menu, clear
+ * selection, zoom, the per-view display toggles and the view switcher. The
+ * view switcher's folding rules and the workbench perspective have their own
+ * suite (FileListHeader.workbench.test.tsx). jsdom has no layout, so
+ * `ResizeObserver` is replaced by a stub that reports a chosen width.
+ */
 import globalJsdom from 'global-jsdom';
 
 import { after, afterEach, before, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { cleanup, fireEvent, render } from '@testing-library/react';
 import i18next from 'i18next';
-import { I18nextProvider, initReactI18next } from 'react-i18next';
 
-import { RowColumnLabels, SelectionSummary } from './FileListHeader';
+import type { ViewMode } from '../../shared/whale-meta';
+import type { SortState } from '../hooks/DirectoryContentContextProvider';
+import type { ListRowDensity } from '../reducers/settings';
+import type { FileListHeaderProps } from './FileListHeader';
 
+type TestingLibrary = typeof import('@testing-library/react');
+type ReactI18next = typeof import('react-i18next');
+type HeaderModule = typeof import('./FileListHeader');
+
+let cleanup: TestingLibrary['cleanup'];
+let fireEvent: TestingLibrary['fireEvent'];
+let render: TestingLibrary['render'];
+let I18nextProvider: ReactI18next['I18nextProvider'];
+let Header: HeaderModule['default'];
 let cleanupDom: (() => void) | undefined;
+let originalResizeObserver: typeof ResizeObserver | undefined;
+/** What the stubbed ResizeObserver reports for the header. */
+let headerWidth = 1200;
+
+const SPECIALIZED = [
+  'viewTask',
+  'viewCalendar',
+  'viewFolderViz',
+  'viewMapique',
+  'viewTagCloud',
+  'viewKnowledgeGraph',
+] as const;
 
 before(async () => {
   cleanupDom = globalJsdom();
+  originalResizeObserver = globalThis.ResizeObserver;
+  class ResizeObserverStub {
+    private readonly callback: (entries: { contentRect: { width: number } }[]) => void;
+
+    constructor(callback: (entries: { contentRect: { width: number } }[]) => void) {
+      this.callback = callback;
+    }
+
+    observe(): void {
+      this.callback([{ contentRect: { width: headerWidth } }]);
+    }
+
+    unobserve(): void {}
+    disconnect(): void {}
+  }
+  globalThis.ResizeObserver = ResizeObserverStub as unknown as typeof ResizeObserver;
+
+  const { initReactI18next } = await import('react-i18next');
   await i18next.use(initReactI18next).init({
     lng: 'en',
     fallbackLng: 'en',
     resources: {
       en: {
-        translation: {
-          nSelected: '{{count}} selected',
-          nSelectedHidden: '{{count}} hidden by the current filter',
-        },
+        translation: Object.fromEntries<string>([
+          ['clearSelection', 'Clear selection'],
+          ['name', 'NAME'],
+          ['size', 'SIZE'],
+          ['modified', 'MODIFIED'],
+          ['zoomOut', 'Zoom out'],
+          ['zoomIn', 'Zoom in'],
+          ['showGalleryTags', 'Show gallery tags'],
+          ['hideGalleryTags', 'Hide gallery tags'],
+          ['listRowDensity', 'Row density'],
+          ['densityCompact', 'Compact'],
+          ['densityNormal', 'Normal'],
+          ['densityComfortable', 'Comfortable'],
+          ['listZebra', 'Zebra stripes'],
+          ['listDateFormat', 'Date format'],
+          ['viewList', 'List'],
+          ['viewGrid', 'Grid'],
+          ['viewGallery', 'Gallery'],
+          ['viewWorkbench', 'Workbench'],
+          ['more', 'More'],
+          ['nSelected', '{{count}} selected'],
+          ['nSelectedHidden', '{{count}} hidden by the current filter'],
+          ...SPECIALIZED.map((key) => [key, key] as const),
+        ]),
       },
     },
     interpolation: { escapeValue: false },
   });
+  ({ cleanup, fireEvent, render } = await import('@testing-library/react'));
+  ({ I18nextProvider } = await import('react-i18next'));
+  ({ default: Header } = await import('./FileListHeader'));
 });
 
-afterEach(() => cleanup());
-after(() => cleanupDom?.());
+afterEach(() => {
+  cleanup();
+  headerWidth = 1200;
+});
+after(() => {
+  cleanupDom?.();
+  if (originalResizeObserver) globalThis.ResizeObserver = originalResizeObserver;
+  else delete (globalThis as { ResizeObserver?: unknown }).ResizeObserver;
+});
 
-function renderHeader(width = 300, captureFails = false) {
-  const commits: { column: string; width: number }[] = [];
+function renderHeader(overrides: Partial<FileListHeaderProps> = {}) {
+  const calls = {
+    setSort: [] as SortState[],
+    setEntrySize: [] as number[],
+    setViewMode: [] as ViewMode[],
+    density: [] as ListRowDensity[],
+    toggles: [] as string[],
+  };
+  const props: FileListHeaderProps = {
+    sort: { key: 'name', dir: 'asc' },
+    setSort: (next) => calls.setSort.push(next),
+    sortKeys: ['name', 'size', 'modified'],
+    viewMode: 'list',
+    setViewMode: (mode) => calls.setViewMode.push(mode),
+    entrySize: 120,
+    setEntrySize: (size) => calls.setEntrySize.push(size),
+    minEntrySize: 60,
+    maxEntrySize: 400,
+    entrySizeStep: 10,
+    listRowDensity: 'normal',
+    onChangeListRowDensity: (density) => calls.density.push(density),
+    selectedCount: 0,
+    hiddenSelectedCount: 0,
+    onClearSelection: () => calls.toggles.push('clearSelection'),
+    listZebra: false,
+    onToggleListZebra: () => calls.toggles.push('zebra'),
+    listDateFormat: 'absolute',
+    onToggleListDateFormat: () => calls.toggles.push('dateFormat'),
+    galleryShowTags: false,
+    onToggleGalleryShowTags: () => calls.toggles.push('galleryTags'),
+    ...overrides,
+  };
   const view = render(
     <I18nextProvider i18n={i18next}>
-      <RowColumnLabels
-        selectAllState="unchecked"
-        onToggleSelectAll={() => undefined}
-        disabled={false}
-        thumbSize={40}
-        labels={{ name: 'Name', tags: 'Tags', size: 'Size', modified: 'Modified' }}
-        sort={{ key: 'name', dir: 'asc' }}
-        setSort={() => undefined}
-        columnWidths={{ name: width, size: 80, modified: 150 }}
-        hiddenColumns={[]}
-        setColumnWidth={(column, nextWidth) =>
-          commits.push({ column, width: nextWidth })
-        }
-        toggleColumn={() => undefined}
-      />
+      <Header {...props} />
     </I18nextProvider>
   );
-  const handle = view.getByTestId('column-resize-name');
-  const nameHeader = view.getAllByRole('columnheader')[0];
-  const capture = { set: 0, release: 0 };
-  handle.setPointerCapture = () => {
-    capture.set += 1;
-    if (captureFails) throw new Error('pointer capture unavailable');
-  };
-  handle.releasePointerCapture = () => {
-    capture.release += 1;
-  };
-  return { view, handle, nameHeader, commits, capture };
+  return { view, calls, props };
 }
 
-/** No drag implementation should install temporary document listeners. */
-function watchDocumentDragListeners() {
-  const original = document.addEventListener;
-  const types = new Set([
-    'mousemove',
-    'mouseup',
-    'pointermove',
-    'pointerup',
-    'pointercancel',
-    'lostpointercapture',
-  ]);
-  let additions = 0;
-  document.addEventListener = function (
-    type: string,
-    listener: EventListenerOrEventListenerObject,
-    options?: boolean | AddEventListenerOptions
+describe('FileListHeader toolbar', () => {
+  /**
+   * Boolean form of "no such control": a failing `assert.equal(element, null)`
+   * would make node print the whole jsdom node, which never finishes.
+   */
+  function absent(
+    view: ReturnType<TestingLibrary['render']>,
+    role: string,
+    name: string | RegExp
   ) {
-    if (types.has(type)) additions += 1;
-    return original.call(document, type, listener, options);
-  } as typeof document.addEventListener;
-  return {
-    get additions() {
-      return additions;
-    },
-    restore() {
-      document.addEventListener = original;
-    },
-  };
-}
-
-function watchWindowFallbackListeners() {
-  const originalAdd = window.addEventListener;
-  const originalRemove = window.removeEventListener;
-  const types = new Set(['pointerup', 'pointercancel']);
-  let active = 0;
-  window.addEventListener = function (
-    type: string,
-    listener: EventListenerOrEventListenerObject,
-    options?: boolean | AddEventListenerOptions
-  ) {
-    if (types.has(type)) active += 1;
-    return originalAdd.call(window, type, listener, options);
-  } as typeof window.addEventListener;
-  window.removeEventListener = function (
-    type: string,
-    listener: EventListenerOrEventListenerObject,
-    options?: boolean | EventListenerOptions
-  ) {
-    if (types.has(type)) active -= 1;
-    return originalRemove.call(window, type, listener, options);
-  } as typeof window.removeEventListener;
-  return {
-    get active() {
-      return active;
-    },
-    restore() {
-      window.addEventListener = originalAdd;
-      window.removeEventListener = originalRemove;
-    },
-  };
-}
-
-describe('SelectionSummary', () => {
-  function renderSummary(selectedCount: number, hiddenSelectedCount: number) {
-    return render(
-      <I18nextProvider i18n={i18next}>
-        <SelectionSummary
-          selectedCount={selectedCount}
-          hiddenSelectedCount={hiddenSelectedCount}
-        />
-      </I18nextProvider>
-    );
+    return view.queryByRole(role, { name }) === null;
   }
 
-  it('counts only visible bulk-action targets and separately explains filtered selections', () => {
-    const view = renderSummary(4, 6);
-    assert.ok(view.getByText('4 selected'));
-    assert.ok(view.getByText('6 hidden by the current filter'));
+  it('offers clear selection only while something is selected', () => {
+    const none = renderHeader();
+    assert.ok(absent(none.view, 'button', 'Clear selection'));
+    none.view.unmount();
+
+    const some = renderHeader({ selectedCount: 2, hiddenSelectedCount: 3 });
+    some.view.getByText('2 selected');
+    some.view.getByText('3 hidden by the current filter');
+    fireEvent.click(some.view.getByRole('button', { name: 'Clear selection' }));
+    assert.deepEqual(some.calls.toggles, ['clearSelection']);
   });
 
-  it('keeps hidden selections discoverable when no selected row is visible', () => {
-    const view = renderSummary(0, 2);
-    assert.ok(view.getByText('0 selected'));
-    assert.ok(view.getByText('2 hidden by the current filter'));
+  it('sorts through the field menu: another key starts ascending, the active key flips', async () => {
+    const { view, calls } = renderHeader();
+    fireEvent.click(view.getByRole('button', { name: 'NAME' }));
+    fireEvent.click(await view.findByRole('menuitem', { name: 'SIZE' }));
+    assert.deepEqual(calls.setSort, [{ key: 'size', dir: 'asc' }]);
+
+    fireEvent.click(view.getByRole('button', { name: 'NAME' }));
+    fireEvent.click(await view.findByRole('menuitem', { name: 'NAME' }));
+    assert.deepEqual(calls.setSort, [
+      { key: 'size', dir: 'asc' },
+      { key: 'name', dir: 'desc' },
+    ]);
   });
 
-  it('renders nothing when both visible and hidden selections are empty', () => {
-    const view = renderSummary(0, 0);
-    assert.equal(view.queryByText(/selected/), null);
-    assert.equal(view.queryByText(/hidden by/), null);
-  });
-});
-
-describe('RowColumnLabels pointer resizing', () => {
-  it('previews moves locally and commits exactly the final width on pointerup', () => {
-    const listeners = watchDocumentDragListeners();
-    try {
-      const { handle, nameHeader, commits, capture } = renderHeader();
-      fireEvent.pointerDown(handle, { pointerId: 1, clientX: 100 });
-      fireEvent.pointerMove(handle, { pointerId: 1, clientX: 130 });
-      assert.equal(window.getComputedStyle(nameHeader).flexBasis, '330px');
-      fireEvent.pointerMove(handle, { pointerId: 1, clientX: 150 });
-      assert.equal(window.getComputedStyle(nameHeader).flexBasis, '350px');
-      assert.deepEqual(commits, [], 'pointermoves must not persist');
-
-      // No trailing move at the release coordinate: pointerup supplies the
-      // final value itself.
-      fireEvent.pointerUp(handle, { pointerId: 1, clientX: 165 });
-      assert.deepEqual(commits, [{ column: 'name', width: 365 }]);
-      assert.equal(window.getComputedStyle(nameHeader).flexBasis, '300px');
-      assert.equal(document.body.style.cursor, '');
-      assert.equal(capture.set, 1);
-      assert.equal(capture.release, 1);
-      assert.equal(listeners.additions, 0);
-    } finally {
-      listeners.restore();
-    }
-  });
-
-  it('clamps both the visual preview and the final commit to column bounds', () => {
-    const { handle, nameHeader, commits } = renderHeader();
-    fireEvent.pointerDown(handle, { pointerId: 1, clientX: 100 });
-    fireEvent.pointerMove(handle, { pointerId: 1, clientX: -500 });
-    assert.equal(window.getComputedStyle(nameHeader).flexBasis, '120px');
-    fireEvent.pointerMove(handle, { pointerId: 1, clientX: 1000 });
-    assert.equal(window.getComputedStyle(nameHeader).flexBasis, '600px');
-    fireEvent.pointerUp(handle, { pointerId: 1, clientX: 1000 });
-    assert.deepEqual(commits, [{ column: 'name', width: 600 }]);
-  });
-
-  it('handles window up/cancel and unmount when pointer capture fails', () => {
-    const { view, handle, nameHeader, commits } = renderHeader(300, true);
-    const listeners = watchWindowFallbackListeners();
-    try {
-      fireEvent.pointerDown(handle, { pointerId: 1, clientX: 100 });
-      assert.equal(listeners.active, 2);
-      fireEvent.pointerMove(handle, { pointerId: 1, clientX: 150 });
-      assert.equal(window.getComputedStyle(nameHeader).flexBasis, '350px');
-      assert.deepEqual(commits, []);
-
-      fireEvent.pointerUp(window, { pointerId: 1, clientX: 165 });
-      assert.deepEqual(commits, [{ column: 'name', width: 365 }]);
-      assert.equal(listeners.active, 0);
-      assert.equal(document.body.style.cursor, '');
-      fireEvent.pointerUp(window, { pointerId: 1, clientX: 165 });
-      assert.equal(commits.length, 1, 'a removed fallback cannot commit twice');
-
-      fireEvent.pointerDown(handle, { pointerId: 2, clientX: 100 });
-      assert.equal(listeners.active, 2);
-      fireEvent.pointerCancel(window, { pointerId: 2, clientX: 150 });
-      assert.equal(listeners.active, 0);
-      assert.equal(commits.length, 1, 'window cancellation must not commit');
-
-      fireEvent.pointerDown(handle, { pointerId: 3, clientX: 100 });
-      assert.equal(listeners.active, 2);
+  it('hides the sort control in views whose files have no row order', () => {
+    const unordered: ViewMode[] = ['tagcloud', 'knowledge-graph', 'workbench'];
+    for (const viewMode of unordered) {
+      const { view } = renderHeader({ viewMode });
+      assert.ok(absent(view, 'button', 'NAME'), viewMode);
       view.unmount();
-      assert.equal(listeners.active, 0);
-      fireEvent.pointerUp(window, { pointerId: 3, clientX: 150 });
-      assert.equal(commits.length, 1, 'unmount must remove the fallback');
-    } finally {
-      listeners.restore();
+    }
+    renderHeader().view.getByRole('button', { name: 'NAME' });
+  });
+
+  it('steps the cell size within its bounds, in the grid and gallery views only', () => {
+    const grid = renderHeader({ viewMode: 'grid' });
+    fireEvent.click(grid.view.getByRole('button', { name: 'Zoom out' }));
+    fireEvent.click(grid.view.getByRole('button', { name: 'Zoom in' }));
+    assert.deepEqual(grid.calls.setEntrySize, [110, 130]);
+    grid.view.unmount();
+
+    const atMax = renderHeader({ viewMode: 'gallery', entrySize: 400 });
+    const zoomIn = atMax.view.getByRole('button', { name: 'Zoom in' }) as HTMLButtonElement;
+    assert.equal(zoomIn.disabled, true);
+    atMax.view.unmount();
+    const atMin = renderHeader({ viewMode: 'gallery', entrySize: 60 });
+    const zoomOut = atMin.view.getByRole('button', { name: 'Zoom out' }) as HTMLButtonElement;
+    assert.equal(zoomOut.disabled, true);
+    atMin.view.unmount();
+
+    const list = renderHeader();
+    assert.ok(absent(list.view, 'button', 'Zoom in'));
+    assert.ok(absent(list.view, 'button', 'Zoom out'));
+  });
+
+  it('toggles the gallery tag overlay in the gallery view only', () => {
+    const off = renderHeader({ viewMode: 'gallery' });
+    const show = off.view.getByRole('button', { name: 'Show gallery tags' });
+    assert.equal(show.getAttribute('aria-pressed'), 'false');
+    fireEvent.click(show);
+    assert.deepEqual(off.calls.toggles, ['galleryTags']);
+    off.view.unmount();
+
+    const on = renderHeader({ viewMode: 'gallery', galleryShowTags: true });
+    assert.equal(
+      on.view.getByRole('button', { name: 'Hide gallery tags' }).getAttribute('aria-pressed'),
+      'true'
+    );
+    on.view.unmount();
+
+    const grid = renderHeader({ viewMode: 'grid' });
+    assert.ok(absent(grid.view, 'button', /gallery tags/));
+  });
+
+  it('switches the list-row density and ignores a click on the active option', () => {
+    const { view, calls } = renderHeader();
+    const group = view.getByRole('group', { name: 'Row density' });
+    assert.equal(group.getAttribute('aria-label'), 'Row density');
+    fireEvent.click(view.getByRole('button', { name: 'Comfortable' }));
+    assert.deepEqual(calls.density, ['comfortable']);
+    // MUI reports the active toggle as null; the header keeps the setting.
+    fireEvent.click(view.getByRole('button', { name: 'Normal' }));
+    assert.deepEqual(calls.density, ['comfortable']);
+    view.unmount();
+
+    const grid = renderHeader({ viewMode: 'grid' });
+    assert.ok(absent(grid.view, 'button', 'Compact'));
+  });
+
+  it('flips zebra striping and the date format in the list view only', () => {
+    const { view, calls } = renderHeader();
+    const zebra = view.getByRole('button', { name: 'Zebra stripes' });
+    assert.equal(zebra.getAttribute('aria-pressed'), 'false');
+    fireEvent.click(zebra);
+    const dates = view.getByRole('button', { name: 'Date format' });
+    assert.equal(dates.getAttribute('aria-pressed'), 'false');
+    fireEvent.click(dates);
+    assert.deepEqual(calls.toggles, ['zebra', 'dateFormat']);
+    view.unmount();
+
+    const relative = renderHeader({ listZebra: true, listDateFormat: 'relative' });
+    assert.equal(
+      relative.view.getByRole('button', { name: 'Zebra stripes' }).getAttribute('aria-pressed'),
+      'true'
+    );
+    assert.equal(
+      relative.view.getByRole('button', { name: 'Date format' }).getAttribute('aria-pressed'),
+      'true'
+    );
+    relative.view.unmount();
+
+    const grid = renderHeader({ viewMode: 'grid' });
+    assert.ok(absent(grid.view, 'button', 'Zebra stripes'));
+    assert.ok(absent(grid.view, 'button', 'Date format'));
+  });
+
+  it('switches the perspective inline; list, grid and gallery stay inline when folded', () => {
+    const wide = renderHeader();
+    fireEvent.click(wide.view.getByRole('button', { name: 'Grid' }));
+    assert.deepEqual(wide.calls.setViewMode, ['grid']);
+    assert.equal(wide.view.queryByTestId('view-overflow'), null, 'no overflow menu while wide');
+    wide.view.unmount();
+
+    headerWidth = 700;
+    const narrow = renderHeader();
+    assert.ok(narrow.view.getByTestId('view-overflow'), 'folds below 720 px');
+    assert.ok(
+      absent(narrow.view, 'button', 'viewTask'),
+      'the specialized perspectives move into the menu'
+    );
+    for (const inline of ['List', 'Grid', 'Gallery']) {
+      narrow.view.getByRole('button', { name: inline });
     }
   });
 
-  it('restores the controlled width on pointercancel and lost capture', () => {
-    const listeners = watchDocumentDragListeners();
-    try {
-      const { handle, nameHeader, commits } = renderHeader();
-      fireEvent.pointerDown(handle, { pointerId: 1, clientX: 100 });
-      fireEvent.pointerMove(handle, { pointerId: 1, clientX: 150 });
-      assert.equal(window.getComputedStyle(nameHeader).flexBasis, '350px');
-      fireEvent.pointerCancel(handle, { pointerId: 1, clientX: 150 });
-      assert.equal(window.getComputedStyle(nameHeader).flexBasis, '300px');
-      assert.deepEqual(commits, []);
-      assert.equal(document.body.style.cursor, '');
+  it('labels the overflow trigger with the active perspective when one is folded away', () => {
+    headerWidth = 700;
+    const folded = renderHeader({ viewMode: 'tagcloud' });
+    const trigger = folded.view.getByTestId('view-overflow');
+    assert.equal(trigger.getAttribute('aria-label'), 'viewTagCloud');
+    folded.view.unmount();
 
-      fireEvent.pointerDown(handle, { pointerId: 2, clientX: 200 });
-      fireEvent.pointerMove(handle, { pointerId: 2, clientX: 230 });
-      assert.equal(window.getComputedStyle(nameHeader).flexBasis, '330px');
-      fireEvent.lostPointerCapture(handle, { pointerId: 2, clientX: 230 });
-      assert.equal(window.getComputedStyle(nameHeader).flexBasis, '300px');
-      assert.deepEqual(commits, []);
-      assert.equal(document.body.style.cursor, '');
-      assert.equal(listeners.additions, 0);
-    } finally {
-      listeners.restore();
-    }
-  });
-
-  it('cancels an active drag on unmount without leaking listeners', () => {
-    const listeners = watchDocumentDragListeners();
-    try {
-      const { view, handle, commits, capture } = renderHeader();
-      fireEvent.pointerDown(handle, { pointerId: 1, clientX: 100 });
-      fireEvent.pointerMove(handle, { pointerId: 1, clientX: 150 });
-      view.unmount();
-      assert.deepEqual(commits, []);
-      assert.equal(capture.release, 1);
-      assert.equal(document.body.style.cursor, '');
-      fireEvent.pointerUp(document, { pointerId: 1, clientX: 150 });
-      assert.deepEqual(commits, []);
-      assert.equal(listeners.additions, 0);
-    } finally {
-      listeners.restore();
-    }
+    const plain = renderHeader({ viewMode: 'list' });
+    assert.equal(plain.view.getByTestId('view-overflow').getAttribute('aria-label'), 'More');
   });
 });

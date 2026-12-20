@@ -60,10 +60,9 @@ import type { FileListNotice } from './file-list/FileListNotice';
 // Re-exported for FileListSidecarIssues.test.tsx, which loads this module and
 // expects the named export to live here.
 export { SidecarIssuesAlert };
-import FileListHeader, {
-  LIST_COLUMN_BOUNDS,
-  RowColumnLabels,
-} from '-/components/FileListHeader';
+import FileListHeader from '-/components/FileListHeader';
+import { LIST_COLUMN_BOUNDS } from '-/components/file-list-header/column-width';
+import { RowColumnLabels } from '-/components/file-list-header/RowColumnLabels';
 import { TagChipContextMenu } from '-/components/entry-menu/TagChipContextMenu';
 import { isImageFile } from '../../shared/whale-meta';
 import {
@@ -1023,18 +1022,6 @@ function FileList() {
           selectedPathsRef.current.size - selectedEntries.length
         )}
         onClearSelection={clearSelection}
-        listSelectAllState={selectAllState}
-        onToggleSelectAll={toggleSelectAll}
-        visibleCount={visible.length}
-        rowThumbSize={ROW_THUMB_SIZE}
-        // H.23 P1-5 column plumbing: pass-through the persisted widths +
-        // hidden-column list, plus the dispatchers the resize handle and
-        // right-click menu call. Width bounds live at the call site so the
-        // clamp logic isn't hidden inside the header.
-        columnWidths={columnWidths}
-        hiddenColumns={hiddenColumns}
-        setColumnWidth={handleColumnWidth}
-        toggleColumn={handleToggleColumn}
         // H.23 P2-1 zebra toggle.
         listZebra={listZebra}
         onToggleListZebra={onToggleListZebra}
@@ -1044,7 +1031,6 @@ function FileList() {
         // Gallery tag overlay toggle.
         galleryShowTags={galleryShowTags}
         onToggleGalleryShowTags={onToggleGalleryShowTags}
-        columnLabels={columnLabels}
       />
 
       {workbench && currentLocation ? (
