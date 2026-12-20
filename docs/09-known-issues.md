@@ -195,7 +195,7 @@ IO 回调 `observed` 标志必须**双向同步**:`isIntersecting: true` 复位 
 - **office-viewer**:通用资产(pdfjs 会话工厂、`computeDisplayScale` 三档缩放、a11y 模式)后随 pdf-viewer 一并移除;多页内容容器的高度管理走"溢出 + 滚动"而非"flex 平均压缩"——用户报"每页被挤成 1/N"几乎一定是子项默认 `flex-shrink: 1` 被压扁。
 - **pdf-viewer**:pdfjs 的 API 同型异名(`PDFDocumentProxy.cleanup(): Promise` vs `PDFPageProxy.cleanup(): boolean`)照 `.d.ts` 抄,别凭记忆。**PDF 支持没丢**:缩略图(`thumb-render.ts`)与全文索引(`fulltext.ts`)仍走 pdfjs-dist,见 [docs/06](./06-thumbnails.md) / [docs/04](./04-search-index.md)。
 - **md-editor**:postMessage 沙箱须校验 `e.source === contentWindow` 且 shape 匹配(规则见 [docs/07-extensions.md §9](./07-extensions.md));DOMPurify 放行属性要配 `FORBID_ATTR`;扩展 `applyTheme` 必须接受并解析 `'system'`(AGENTS.md 坑 #4)。
-- **dev 模式不 watch 扩展**:改完 `src/extensions/` 必须 `npm run build:extensions`,否则 `release/app/dist/extensions/<id>/bundle.js` 一直 stale;`watch:extensions` script 存在但没接进 `npm run dev` 的 concurrently。
+- **dev 模式的扩展产物是 development 构建**:`npm run dev` 用 `build:extensions:dev` 出一次产物,`watch:extensions:dev` 盯着 `src/extensions/`(400 ms 去抖,整棵树原子替换,见 [docs/07 §1](./07-extensions.md));改完等 `Built N extension(s)` 再 `Ctrl+R` 刷新 iframe,已打开的 iframe 不会热替换。dev 产物未压缩、带 `.map`,第三方包仍解析到 production 入口(Excalidraw 不会切到 `dist/dev`);要验证压缩 / 分 chunk 或跑针对现有 `dist` 的冒烟之前先 `npm run build:extensions`。
 
 ## 19. webpack `module: 'esnext'` 把主进程 `createRequire` stub 成 undefined (2026-07-09)
 
@@ -349,7 +349,7 @@ const nodeRequire = /* createRequire() */ undefined;
 
 **根因**:webpack 多 entry 构建在 chunk 加载运行时的 `data.runtime` 不是字符串,`TemplatedPathPlugin` 会把 `[runtime]` 替换成字面 `_`;资源落盘与 URL 生成走了不同的 runtime 取值。直接删掉 `[runtime]` 又会把多扩展 chunk 写到共同根目录,按 `whale-extension://<extId>/` 解析仍找不到,跨扩展 splitChunks 还会破坏自包含边界。
 
-**守住它的代码**:[webpack.config.extensions.ts](../.erb/configs/webpack.config.extensions.ts) 让每个扩展使用独立 compiler 与 `output.path=dist/extensions/<extId>/`,统一 `chunkFilename='chunks/[id].[contenthash].js'`、`publicPath=''`;`splitChunks:{chunks:'async'}` 只在当前扩展内去重。验收必须执行真实 Excalidraw/Mermaid 冒烟,并把 `requestfailed` / `pageerror` / console error / 404 纳入断言,不能只看构建产物存在。
+**守住它的代码**:[webpack.config.extensions.ts](../.erb/configs/webpack.config.extensions.ts) 让每个扩展使用独立 compiler 与 `output.path=<outRoot>/<extId>/`(`outRoot` 默认 `dist/extensions`,构建脚本可经 `WHALE_EXTENSIONS_OUT` 指到暂存目录),统一 `chunkFilename='chunks/[id].[contenthash].js'`、`publicPath=''`;`splitChunks:{chunks:'async'}` 只在当前扩展内去重。验收必须执行真实 Excalidraw/Mermaid 冒烟,并把 `requestfailed` / `pageerror` / console error / 404 纳入断言,不能只看构建产物存在。
 
 ## 32. Excalidraw 0.18.1 的 API 早于 initializeScene,首份 fileContent 会被空场景覆盖(2026-11-22)
 

@@ -114,7 +114,7 @@ CurrentLocation → DirectoryContent → DirectoryTreeRefresh
 ```bash
 npm ci
 npx electron-rebuild -f -o better-sqlite3  # 安装及 Electron 升级后执行（docs/09 §4）
-npm run dev          # main watch + 渲染层 dev server(:4002) + electronmon
+npm run dev          # main watch + 渲染层 dev server(:4002) + 扩展 dev 构建及其 watch + electronmon
 npm run build        # 生产构建 → release/app/dist/{main,renderer,extensions}
 npm start            # 跑生产构建
 npm run package      # electron-builder 当前平台
@@ -139,13 +139,11 @@ npm run dev
 
 **症状速查**:见到 `Cannot read properties of undefined (reading 'registerSchemesAsPrivileged')`、或 `process.type === undefined`、或 `require('electron')` 拿到字符串 —— 90% 是 `ELECTRON_RUN_AS_NODE=1` 残留,**先 unset 再查版本兼容**。
 
-**扩展 dist 同步警告**:Electron 在运行时加载的是 `release/app/dist/extensions/<id>/`(见 [`src/main/ipc/extensions.ts`](../src/main/ipc/extensions.ts) `loadExtensionRegistry` 路径),**不是 `src/extensions/<id>/`**。改任何 `src/extensions/*/` 下的 **HTML / CSS / TS / 静态资源**后必须重跑:
+**扩展 dist 同步**:Electron 在运行时加载的是 `release/app/dist/extensions/<id>/`(见 [`src/main/ipc/extensions.ts`](../src/main/ipc/extensions.ts) `loadExtensionRegistry` 路径),**不是 `src/extensions/<id>/`**。`npm run dev` 启动时先做一次扩展的 **dev 构建**(`build:extensions:dev`),随后 `watch:extensions:dev` 盯着 `src/extensions/`:改完其下的 **HTML / CSS / TS / 静态资源**后等终端打出 `Built N extension(s)`,再按 `Ctrl+R` 刷新 iframe 或重开该标签——扩展不会热替换,已经打开的 iframe 仍在跑旧 bundle。重建是整棵树原子替换,替换期间 `registry.json` 不会缺失(机制与 dev 模式的取舍见 [docs/07 §1](./07-extensions.md))。dev 产物是未压缩、带 `.map` 的 development 构建;要验证压缩 / 分 chunk 或跑针对现有 `dist` 的冒烟之前,手动出一次 production 产物:
 
 ```bash
 npm run build:extensions       # 重新生成 release/app/dist/extensions/<id>/
 ```
-
-再按 `Ctrl+R` 刷新 iframe 或重启窗口（扩展不会热替换）；不重跑则 iframe 加载的是过期资源，出现 DOM 引用异常或白屏。`npm run dev` 启动时会构建一次扩展，但**不 watch `src/extensions/`**。
 
 ## 9. 扩展初始化错误上报
 

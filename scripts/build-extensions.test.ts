@@ -525,3 +525,250 @@ describe('extension CSP meta injection', () => {
     );
   });
 });
+
+// The build compiles into a staging folder and swaps it in with two renames,
+// so a running `npm run dev` never reads a half-built tree. These run the
+// publish step on scratch folders with real `rename` calls; webpack is not
+// involved.
+const os = require('node:os') as typeof import('node:os');
+const {
+  publishTree,
+  discardFailedBuild,
+  sweepStaleBuildDirs,
+  parseBuildFlags,
+  BUILD_TMP_PREFIX,
+} = require('./build-extensions.js') as {
+  publishTree: (
+    dirs: { staging: string; live: string; old: string },
+    io?: {
+      rename?: (src: string, dest: string) => void;
+      exists?: (target: string) => boolean;
+    }
+  ) => void;
+  discardFailedBuild: (build: { root: string; old: string }) => boolean;
+  sweepStaleBuildDirs: (
+    parent: string,
+    options?: { prefix?: string; isAlive?: (pid: number) => boolean }
+  ) => string[];
+  parseBuildFlags: (
+    argv: readonly string[]
+  ) => { watch: boolean; dev: boolean; skipInitial: boolean };
+  BUILD_TMP_PREFIX: string;
+};
+
+function writeTree(root: string, files: Record<string, string>): void {
+  for (const [relative, content] of Object.entries(files)) {
+    const target = path.join(root, relative);
+    fs.mkdirSync(path.dirname(target), { recursive: true });
+    fs.writeFileSync(target, content);
+  }
+}
+
+function readText(file: string): string {
+  return fs.readFileSync(file, 'utf8');
+}
+
+describe('extension build publish', () => {
+  function scratch(): { live: string; staging: string; old: string } {
+    const parent = fs.mkdtempSync(path.join(os.tmpdir(), 'whale-ext-publish-'));
+    return {
+      live: path.join(parent, 'extensions'),
+      staging: path.join(parent, 'staging'),
+      old: path.join(parent, 'old'),
+    };
+  }
+
+  it('replaces the live tree with the staged one in one piece', () => {
+    const dirs = scratch();
+    writeTree(dirs.live, { 'registry.json': 'old registry', 'text-editor/bundle.js': 'old' });
+    writeTree(dirs.staging, {
+      'registry.json': 'new registry',
+      'text-editor/bundle.js': 'new',
+      'text-editor/index.html': '<html></html>',
+    });
+
+    publishTree(dirs);
+
+    assert.equal(readText(path.join(dirs.live, 'registry.json')), 'new registry');
+    assert.equal(readText(path.join(dirs.live, 'text-editor/bundle.js')), 'new');
+    assert.equal(readText(path.join(dirs.live, 'text-editor/index.html')), '<html></html>');
+    // The staged folder became the live one; the previous tree waits at `old`
+    // until the build script removes it.
+    assert.equal(fs.existsSync(dirs.staging), false);
+    assert.equal(readText(path.join(dirs.old, 'registry.json')), 'old registry');
+  });
+
+  it('publishes straight into an output folder that does not exist yet', () => {
+    const dirs = scratch();
+    writeTree(dirs.staging, { 'registry.json': 'first build' });
+
+    publishTree(dirs);
+
+    assert.equal(readText(path.join(dirs.live, 'registry.json')), 'first build');
+    assert.equal(fs.existsSync(dirs.old), false);
+  });
+
+  it('puts the previous tree back when the staged one cannot be moved in', () => {
+    const dirs = scratch();
+    writeTree(dirs.live, { 'registry.json': 'previous' });
+    writeTree(dirs.staging, { 'registry.json': 'next' });
+    const refused = new Error('folder in use');
+    let hops = 0;
+
+    assert.throws(
+      () =>
+        publishTree(dirs, {
+          rename: (src, dest) => {
+            hops += 1;
+            // The live folder moves aside; the staged one is refused once.
+            if (dest === dirs.live && hops === 2) throw refused;
+            fs.renameSync(src, dest);
+          },
+        }),
+      (thrown: unknown) => thrown === refused
+    );
+
+    // live → old, staging → live (refused), old → live.
+    assert.equal(hops, 3);
+    assert.equal(readText(path.join(dirs.live, 'registry.json')), 'previous');
+    assert.equal(readText(path.join(dirs.staging, 'registry.json')), 'next');
+    assert.equal(fs.existsSync(dirs.old), false);
+  });
+
+  it('leaves the live tree untouched when it cannot be moved aside', () => {
+    const dirs = scratch();
+    writeTree(dirs.live, { 'registry.json': 'previous' });
+    writeTree(dirs.staging, { 'registry.json': 'next' });
+    const busy = new Error('folder in use');
+
+    assert.throws(
+      () =>
+        publishTree(dirs, {
+          rename: () => {
+            throw busy;
+          },
+        }),
+      (thrown: unknown) => thrown === busy
+    );
+
+    assert.equal(readText(path.join(dirs.live, 'registry.json')), 'previous');
+    assert.equal(readText(path.join(dirs.staging, 'registry.json')), 'next');
+  });
+
+  it('keeps the only copy of the previous tree when even the rollback is refused', () => {
+    const dirs = scratch();
+    writeTree(dirs.live, { 'registry.json': 'previous' });
+    writeTree(dirs.staging, { 'registry.json': 'next' });
+    const refused = new Error('folder in use');
+    const errors: string[] = [];
+    const error = console.error;
+    console.error = (...args: unknown[]) => {
+      errors.push(args.join(' '));
+    };
+
+    try {
+      assert.throws(
+        () =>
+          publishTree(dirs, {
+            rename: (src, dest) => {
+              // The live folder moves aside; moving in and back are both refused.
+              if (dest === dirs.live) throw refused;
+              fs.renameSync(src, dest);
+            },
+          }),
+        (thrown: unknown) => thrown === refused
+      );
+    } finally {
+      console.error = error;
+    }
+
+    assert.equal(fs.existsSync(dirs.live), false);
+    assert.equal(readText(path.join(dirs.old, 'registry.json')), 'previous');
+    assert.equal(readText(path.join(dirs.staging, 'registry.json')), 'next');
+    // One report, and it names both folders: nothing tells the user otherwise.
+    assert.equal(errors.length, 1);
+    assert.ok(errors[0].includes(dirs.old));
+    assert.ok(errors[0].includes(dirs.live));
+  });
+
+  it('drops a failed build, unless the previous tree is still parked in its folder', () => {
+    const rolledBack = fs.mkdtempSync(path.join(os.tmpdir(), 'whale-ext-discard-a-'));
+    const parked = fs.mkdtempSync(path.join(os.tmpdir(), 'whale-ext-discard-b-'));
+    writeTree(rolledBack, { 'staging/registry.json': 'next' });
+    writeTree(parked, { 'staging/registry.json': 'next', 'old/registry.json': 'previous' });
+
+    try {
+      // The rollback worked (or the live folder was never moved): nothing to keep.
+      assert.equal(discardFailedBuild({ root: rolledBack, old: path.join(rolledBack, 'old') }), true);
+      assert.equal(fs.existsSync(rolledBack), false);
+      // The rollback failed: `old` is the only copy of the previous build.
+      assert.equal(discardFailedBuild({ root: parked, old: path.join(parked, 'old') }), false);
+      assert.equal(readText(path.join(parked, 'old', 'registry.json')), 'previous');
+      assert.equal(readText(path.join(parked, 'staging', 'registry.json')), 'next');
+    } finally {
+      fs.rmSync(rolledBack, { recursive: true, force: true });
+      fs.rmSync(parked, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('stale build folder sweep', () => {
+  it('removes the folders of finished builds and keeps those still building', () => {
+    const parent = fs.mkdtempSync(path.join(os.tmpdir(), 'whale-ext-sweep-'));
+    const dead = path.join(parent, `${BUILD_TMP_PREFIX}4194304-abc123`);
+    const own = path.join(parent, `${BUILD_TMP_PREFIX}${process.pid}-own999`);
+    const running = path.join(parent, `${BUILD_TMP_PREFIX}4194305-busy01`);
+    const unrelated = path.join(parent, 'extensions');
+    for (const dir of [dead, own, running, unrelated]) {
+      writeTree(dir, { 'staging/registry.json': 'x' });
+    }
+
+    // Only 4194305 is "alive"; the real process table is never asked.
+    const removed = sweepStaleBuildDirs(parent, { isAlive: (pid) => pid === 4194305 });
+
+    assert.deepEqual(removed.sort(), [path.basename(dead), path.basename(own)].sort());
+    assert.equal(fs.existsSync(dead), false);
+    assert.equal(fs.existsSync(own), false);
+    assert.equal(
+      readText(path.join(running, 'staging/registry.json')),
+      'x',
+      'a build still running in another process keeps its folder'
+    );
+    assert.equal(readText(path.join(unrelated, 'staging/registry.json')), 'x');
+  });
+
+  it('is a no-op for a folder that does not exist', () => {
+    const missing = path.join(os.tmpdir(), `whale-ext-missing-${process.pid}`);
+    assert.deepEqual(sweepStaleBuildDirs(missing), []);
+  });
+
+  it('keeps a build folder out of the package', () => {
+    // `files` is ordered: a later exclusion wins over the earlier include, so
+    // the exclusion has to follow `dist/**/*`, not merely exist.
+    const builder = JSON.parse(
+      fs.readFileSync(path.join(REPO_ROOT, 'resources', 'builder.json'), 'utf8')
+    ) as { files: string[] };
+    const include = builder.files.indexOf('dist/**/*');
+    const exclude = builder.files.indexOf(`!dist/${BUILD_TMP_PREFIX}*/**`);
+    assert.ok(include >= 0, 'dist/**/* is what gets packaged');
+    assert.ok(exclude > include, `!dist/${BUILD_TMP_PREFIX}*/** must follow the dist include`);
+  });
+});
+
+describe('extension build flags', () => {
+  it('reads --watch, --dev and --skip-initial', () => {
+    assert.deepEqual(parseBuildFlags([]), { watch: false, dev: false, skipInitial: false });
+    assert.deepEqual(parseBuildFlags(['--watch', '--dev', '--skip-initial']), {
+      watch: true,
+      dev: true,
+      skipInitial: true,
+    });
+  });
+
+  it('refuses --skip-initial without --watch', () => {
+    assert.throws(
+      () => parseBuildFlags(['--skip-initial']),
+      /--skip-initial only makes sense together with --watch/
+    );
+  });
+});

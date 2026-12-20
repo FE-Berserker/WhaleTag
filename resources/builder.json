@@ -10,6 +10,7 @@
   "icon": "resources/icon.ico",
   "files": [
     "dist/**/*",
+    "!dist/.extensions-build-*/**",
     "!**/*.map",
     "package.json",
     "!**/node_modules/**/*",

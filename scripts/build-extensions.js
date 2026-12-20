@@ -14,17 +14,16 @@ const DIST_EXTENSIONS = path.join(
   'extensions'
 );
 const SHARED_API_SOURCE = path.join(SRC_EXTENSIONS, 'shared', 'extension-api.js');
-const SHARED_API_DEST_DIR = path.join(DIST_EXTENSIONS, 'shared');
+const SHARED_API_DIRNAME = 'shared';
+/** Each build compiles into a folder with this prefix next to the live one
+ *  and is swapped in by `publishTree` once it is complete. It sits on the
+ *  same volume as the target (every hop is a `rename`), is gitignored with
+ *  the rest of `dist/`, and `resources/builder.json` keeps it out of the
+ *  package in case a build is still running while one is made. */
+const BUILD_TMP_PREFIX = '.extensions-build-';
 
 function ensureDir(dir) {
   if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
-}
-
-function cleanDir(dir) {
-  if (fs.existsSync(dir)) {
-    fs.rmSync(dir, { recursive: true, force: true });
-  }
-  fs.mkdirSync(dir, { recursive: true });
 }
 
 function validateManifest(manifest, id) {
@@ -65,9 +64,9 @@ function discoverExtensions() {
     .filter(Boolean);
 }
 
-function copyExtensionStaticFiles(id) {
+function copyExtensionStaticFiles(id, dist) {
   const srcDir = path.join(SRC_EXTENSIONS, id);
-  const destDir = path.join(DIST_EXTENSIONS, id);
+  const destDir = path.join(dist, id);
   ensureDir(destDir);
 
   const entries = fs.readdirSync(srcDir, { withFileTypes: true });
@@ -270,12 +269,12 @@ function buildCspManifest(policy) {
 }
 
 /** Write the generated header manifest next to the built extension folders.
- *  `cleanDir` runs before the build, so a failed build never leaves a stale
- *  manifest behind for the main process to trust. */
-function writeCspManifest(policy) {
+ *  The whole tree is staged and published in one piece, so a failed build
+ *  never leaves a stale manifest behind for the main process to trust. */
+function writeCspManifest(policy, dist = DIST_EXTENSIONS) {
   const manifest = buildCspManifest(policy);
   fs.writeFileSync(
-    path.join(DIST_EXTENSIONS, CSP_MANIFEST_FILENAME),
+    path.join(dist, CSP_MANIFEST_FILENAME),
     `${JSON.stringify(manifest, null, 2)}\n`,
     'utf8'
   );
@@ -332,8 +331,8 @@ function injectMetaCsp(html, placeholder, metaCsp) {
   return result;
 }
 
-function injectCspIntoHtml(id, policy) {
-  const htmlPath = path.join(DIST_EXTENSIONS, id, 'index.html');
+function injectCspIntoHtml(id, policy, dist) {
+  const htmlPath = path.join(dist, id, 'index.html');
   if (!fs.existsSync(htmlPath)) {
     throw new Error(`CSP: ${id}/index.html was not produced by webpack`);
   }
@@ -362,8 +361,8 @@ function replaceManifestPlaceholder(content, id, manifest) {
   return content.replace(MANIFEST_PLACEHOLDER, () => JSON.stringify(manifest));
 }
 
-function injectManifestIntoApi(id, manifest) {
-  const apiPath = path.join(DIST_EXTENSIONS, id, 'extension-api.js');
+function injectManifestIntoApi(id, manifest, dist) {
+  const apiPath = path.join(dist, id, 'extension-api.js');
   if (!fs.existsSync(apiPath)) return;
 
   const content = fs.readFileSync(apiPath, 'utf8');
@@ -374,8 +373,8 @@ function injectManifestIntoApi(id, manifest) {
   );
 }
 
-function fixHtmlAssetPaths(id) {
-  const htmlPath = path.join(DIST_EXTENSIONS, id, 'index.html');
+function fixHtmlAssetPaths(id, dist) {
+  const htmlPath = path.join(dist, id, 'index.html');
   if (!fs.existsSync(htmlPath)) return;
 
   let content = fs.readFileSync(htmlPath, 'utf8');
@@ -453,9 +452,9 @@ function configureDrawioPreConfig(source) {
  * (verified in the packaged build, 2026-11-25). Only fetch() is unavailable on
  * the extension scheme, which affects the font inlining of SVG export alone.
  */
-function copyExtensionRuntimeAssets(id) {
+function copyExtensionRuntimeAssets(id, dist) {
   if (id === 'excalidraw-editor') {
-    const destDir = path.join(DIST_EXTENSIONS, id);
+    const destDir = path.join(dist, id);
     if (!fs.existsSync(destDir)) return;
     const fontsSrc = path.join(
       ROOT,
@@ -475,7 +474,7 @@ function copyExtensionRuntimeAssets(id) {
   }
 
   if (id === 'drawio-editor') {
-    const destDir = path.join(DIST_EXTENSIONS, id);
+    const destDir = path.join(dist, id);
     if (!fs.existsSync(destDir)) return;
     const drawioSrc = path.join(ROOT, 'node_modules', 'drawio-offline');
     if (!fs.existsSync(drawioSrc)) {
@@ -520,7 +519,7 @@ function copyExtensionRuntimeAssets(id) {
     // bytes via the host IPC bridge and feeds them to emscripten as
     // `wasmBinary` (see src/extensions/heic-viewer/index.ts getLibheif).
     // Copy the wasm next to the bundle; it must NOT be bundled.
-    const destDir = path.join(DIST_EXTENSIONS, id);
+    const destDir = path.join(dist, id);
     if (!fs.existsSync(destDir)) return;
     const wasmSrc = path.join(
       ROOT,
@@ -538,24 +537,27 @@ function copyExtensionRuntimeAssets(id) {
   }
 }
 
-function main() {
-  console.log('Building Whale extensions...');
-
-  cleanDir(DIST_EXTENSIONS);
-  ensureDir(SHARED_API_DEST_DIR);
-  fs.copyFileSync(
-    SHARED_API_SOURCE,
-    path.join(SHARED_API_DEST_DIR, 'extension-api.js')
-  );
+/**
+ * Builds the complete extension tree into `dist` — a staging folder, never
+ * the live one (see `main`). Returns the number of extensions.
+ *
+ * `dev` compiles for development: unminified bundles with source maps, the
+ * same sources and post-processing, so what runs in `npm run dev` is still
+ * what `npm run build` ships.
+ */
+function buildInto(dist, { dev = false } = {}) {
+  const sharedApi = path.join(dist, SHARED_API_DIRNAME, 'extension-api.js');
+  ensureDir(path.dirname(sharedApi));
+  fs.copyFileSync(SHARED_API_SOURCE, sharedApi);
 
   const extensions = discoverExtensions();
   if (extensions.length === 0) {
     console.log('No extensions found in', SRC_EXTENSIONS);
     fs.writeFileSync(
-      path.join(DIST_EXTENSIONS, 'registry.json'),
+      path.join(dist, 'registry.json'),
       JSON.stringify({ extensions: [], generatedAt: new Date().toISOString() }, null, 2)
     );
-    return;
+    return 0;
   }
 
   // Fail before webpack if a viewer lacks a policy entry: the alternative is a
@@ -572,22 +574,30 @@ function main() {
   }
 
   for (const { id } of extensions) {
-    copyExtensionStaticFiles(id);
+    copyExtensionStaticFiles(id, dist);
     // Symlink/copy shared api into each extension folder so relative ./extension-api.js works.
-    fs.copyFileSync(
-      path.join(SHARED_API_DEST_DIR, 'extension-api.js'),
-      path.join(DIST_EXTENSIONS, id, 'extension-api.js')
-    );
+    fs.copyFileSync(sharedApi, path.join(dist, id, 'extension-api.js'));
   }
 
   // Run webpack for bundled TypeScript entries.
   const webpackConfig = path.join(ROOT, '.erb', 'configs', 'webpack.config.extensions.ts');
+  const mode = dev ? 'development' : 'production';
   try {
     execSync(
       // The config path is quoted: a checkout under a directory with spaces
       // ("C:\My Projects\WhaleTag") would otherwise split into two arguments.
-      `npx cross-env NODE_ENV=production TS_NODE_TRANSPILE_ONLY=true webpack --config "${webpackConfig}"`,
-      { cwd: ROOT, stdio: 'inherit' }
+      // The staging folder travels in the environment for the same reason.
+      `npx cross-env TS_NODE_TRANSPILE_ONLY=true webpack --config "${webpackConfig}"`,
+      {
+        cwd: ROOT,
+        stdio: 'inherit',
+        env: {
+          ...process.env,
+          NODE_ENV: mode,
+          WHALE_EXTENSIONS_MODE: mode,
+          WHALE_EXTENSIONS_OUT: dist,
+        },
+      }
     );
   } catch {
     // Throw (instead of process.exit) so the --watch loop can report the
@@ -602,13 +612,13 @@ function main() {
   // Emit the per-extension header policies next to the built folders: the
   // whale-extension:// protocol handler serves them as a real CSP header
   // (frame-ancestors only has an effect when it is not meta-delivered).
-  writeCspManifest(cspPolicy);
+  writeCspManifest(cspPolicy, dist);
 
   for (const { id, manifest } of extensions) {
-    injectManifestIntoApi(id, manifest);
-    injectCspIntoHtml(id, cspPolicy);
-    fixHtmlAssetPaths(id);
-    copyExtensionRuntimeAssets(id);
+    injectManifestIntoApi(id, manifest, dist);
+    injectCspIntoHtml(id, cspPolicy, dist);
+    fixHtmlAssetPaths(id, dist);
+    copyExtensionRuntimeAssets(id, dist);
   }
 
   const registry = {
@@ -616,26 +626,189 @@ function main() {
     generatedAt: new Date().toISOString(),
   };
   fs.writeFileSync(
-    path.join(DIST_EXTENSIONS, 'registry.json'),
+    path.join(dist, 'registry.json'),
     JSON.stringify(registry, null, 2)
   );
+  return extensions.length;
+}
 
-  console.log(`Built ${extensions.length} extension(s) to ${DIST_EXTENSIONS}`);
+// --- Stage, then publish ---------------------------------------------------
+
+/** Synchronous pause between rename retries: the build has no event-loop work
+ *  to do while it waits. */
+function sleepSync(ms) {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+}
+
+/** Windows refuses to move a folder while anything holds a handle inside it
+ *  (the running app reading a chunk, a virus scanner, the search indexer).
+ *  Those handles are short-lived, so the move is retried instead of failing. */
+function isTransientRenameError(error) {
+  return ['EPERM', 'EBUSY', 'EACCES', 'ENOTEMPTY'].includes(error?.code);
+}
+
+function renameWithRetry(src, dest, { attempts = 20, delayMs = 50 } = {}) {
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      fs.renameSync(src, dest);
+      return;
+    } catch (error) {
+      if (attempt >= attempts || !isTransientRenameError(error)) throw error;
+      sleepSync(delayMs);
+    }
+  }
+}
+
+/** Whether the process `pid` exists. Signal 0 only probes. */
+function isProcessAlive(pid) {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    // EPERM: the process is there, it just belongs to another user.
+    return error.code === 'EPERM';
+  }
+}
+
+function removeBuildDir(dir) {
+  try {
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
+  } catch (error) {
+    console.warn(
+      `[extensions] could not remove ${dir} (${error.message}); the next build sweeps it`
+    );
+  }
+}
+
+/** Removes the build folders of builds that died between staging and cleanup
+ *  (Ctrl+C mid-build, a crash in webpack): those of processes that are gone,
+ *  and this process's own from earlier builds. A folder that belongs to a
+ *  build still running in another process is left alone. Returns what went. */
+function sweepStaleBuildDirs(
+  parent,
+  { prefix = BUILD_TMP_PREFIX, isAlive = isProcessAlive } = {}
+) {
+  const removed = [];
+  if (!fs.existsSync(parent)) return removed;
+  for (const entry of fs.readdirSync(parent, { withFileTypes: true })) {
+    if (!entry.isDirectory() || !entry.name.startsWith(prefix)) continue;
+    const owner = /^(\d+)-/.exec(entry.name.slice(prefix.length));
+    if (!owner) continue;
+    const pid = Number(owner[1]);
+    if (pid !== process.pid && isAlive(pid)) continue;
+    removeBuildDir(path.join(parent, entry.name));
+    removed.push(entry.name);
+  }
+  return removed;
+}
+
+/** A fresh folder for one build: `staging` receives the complete output and
+ *  `old` takes the previous output for the instant of the swap. */
+function createBuildDir() {
+  const parent = path.dirname(DIST_EXTENSIONS);
+  fs.mkdirSync(parent, { recursive: true });
+  const root = fs.mkdtempSync(path.join(parent, `${BUILD_TMP_PREFIX}${process.pid}-`));
+  return { root, staging: path.join(root, 'staging'), old: path.join(root, 'old') };
 }
 
 /**
- * Rebuild on source changes (`npm run watch:extensions`). The script used to
- * accept the flag and silently ignore it, so devs watched a stale dist.
- * Debounced because one save produces several events.
+ * Makes `staging` the tree at `live` without ever exposing a half-built one.
+ * The live folder moves aside, the staged one takes its place: a running app
+ * reads either the previous complete build or the new one, and the only
+ * instant the path does not exist is between those two renames. If the
+ * second hop fails, the previous tree is put straight back. Should that fail
+ * as well, `old` is the only copy of the previous build: it is left there and
+ * reported, and `discardFailedBuild` keeps the folder.
  */
-function watchSources() {
+function publishTree(
+  { staging, live, old },
+  { rename = renameWithRetry, exists = fs.existsSync } = {}
+) {
+  const hadLive = exists(live);
+  if (hadLive) rename(live, old);
+  try {
+    rename(staging, live);
+  } catch (error) {
+    if (hadLive) {
+      try {
+        rename(old, live);
+      } catch (rollbackError) {
+        const state = exists(live)
+          ? `${live} was taken by another tree`
+          : `nothing is at ${live}`;
+        console.error(
+          `[extensions] could not put the previous build back from ${old} (${state}); ` +
+            'it is still there, and so is the build folder: ' +
+            (rollbackError instanceof Error ? rollbackError.message : rollbackError)
+        );
+      }
+    }
+    throw error;
+  }
+}
+
+/**
+ * Cleans up after a build that failed. Nothing is left behind, with one
+ * exception: when the swap could not be rolled back, the previous build
+ * exists only as `old` of that build, so the folder stays where it is.
+ * Returns whether the folder was removed.
+ */
+function discardFailedBuild({ root, old }) {
+  if (fs.existsSync(old)) return false;
+  removeBuildDir(root);
+  return true;
+}
+
+function main({ dev = false } = {}) {
+  const startedAt = Date.now();
+  console.log(`Building Whale extensions${dev ? ' (development)' : ''}...`);
+
+  sweepStaleBuildDirs(path.dirname(DIST_EXTENSIONS));
+  const build = createBuildDir();
+  let built;
+  try {
+    built = buildInto(build.staging, { dev });
+    publishTree({ staging: build.staging, live: DIST_EXTENSIONS, old: build.old });
+  } catch (error) {
+    // The live tree is as it was, or back in place: drop the staged output,
+    // so a failed build leaves exactly the previous build behind.
+    discardFailedBuild(build);
+    throw error;
+  }
+  // From here on `old` is the tree that was live until a moment ago.
+  removeBuildDir(build.root);
+  console.log(
+    `Built ${built} extension(s) to ${DIST_EXTENSIONS} in ${((Date.now() - startedAt) / 1000).toFixed(1)}s`
+  );
+}
+
+function parseBuildFlags(argv) {
+  const flags = {
+    watch: argv.includes('--watch'),
+    dev: argv.includes('--dev'),
+    skipInitial: argv.includes('--skip-initial'),
+  };
+  if (flags.skipInitial && !flags.watch) {
+    throw new Error('--skip-initial only makes sense together with --watch');
+  }
+  return flags;
+}
+
+/**
+ * Rebuild on source changes (`npm run watch:extensions`, and inside
+ * `npm run dev`). The script used to accept the flag and silently ignore it,
+ * so devs watched a stale dist. Debounced because one save produces several
+ * events. A rebuild that fails leaves the live tree as it is — the previous
+ * build — and the loop keeps watching.
+ */
+function watchSources({ dev = false } = {}) {
   let timer = null;
   const rebuild = () => {
     if (timer) clearTimeout(timer);
     timer = setTimeout(() => {
       timer = null;
       try {
-        main();
+        main({ dev });
       } catch (error) {
         // Keep the watcher alive: a transient syntax error is exactly what the
         // loop is for.
@@ -665,7 +838,9 @@ function watchSources() {
     );
     return;
   }
-  console.log(`[extensions] watching ${SRC_EXTENSIONS} for changes...`);
+  console.log(
+    `[extensions] watching ${SRC_EXTENSIONS} for changes${dev ? ' (development build)' : ''}...`
+  );
 }
 
 module.exports = {
@@ -685,15 +860,33 @@ module.exports = {
   CSP_MANIFEST_FILENAME,
   REQUIRED_CSP_DIRECTIVES,
   META_OMITTED_DIRECTIVES,
+  // The publish step, exercised on scratch folders by build-extensions.test.ts.
+  publishTree,
+  discardFailedBuild,
+  sweepStaleBuildDirs,
+  parseBuildFlags,
+  BUILD_TMP_PREFIX,
+  DIST_EXTENSIONS,
 };
 
 if (require.main === module) {
+  let flags;
   try {
-    main();
+    flags = parseBuildFlags(process.argv.slice(2));
   } catch (error) {
     console.error(error instanceof Error ? error.message : error);
     process.exit(1);
   }
 
-  if (process.argv.includes('--watch')) watchSources();
+  // `dev` builds the extensions right before starting this watcher and passes
+  // `--skip-initial`, so the same build does not run twice at start-up.
+  if (!flags.skipInitial) {
+    try {
+      main({ dev: flags.dev });
+    } catch (error) {
+      console.error(error instanceof Error ? error.message : error);
+      process.exit(1);
+    }
+  }
+  if (flags.watch) watchSources({ dev: flags.dev });
 }

@@ -52,26 +52,50 @@ const manifests = Object.fromEntries(
 
 export { manifests };
 
+// scripts/build-extensions.js compiles every extension into a staging folder
+// and swaps it into place once complete, and compiles for development under
+// `npm run dev`. Both are inputs of this config; with neither set, it writes
+// straight into the live folder in production mode.
+const outRoot = process.env.WHALE_EXTENSIONS_OUT
+  ? path.resolve(process.env.WHALE_EXTENSIONS_OUT)
+  : EXTENSIONS_DIST;
+const development = process.env.WHALE_EXTENSIONS_MODE === 'development';
+
 // A separate compiler per extension is intentional: with a multi-entry compiler
 // [runtime] collapses to "_" in the chunk-loading runtime, while removing it
 // would emit every extension's chunks at the output root. Per-extension output
 // plus a relative chunkFilename keeps both the emitted files and their runtime
 // URLs under <extId>/chunks. splitChunks therefore cannot share across extensions.
+// Development and production keep separate caches: alternating `npm run dev`
+// with `npm run build` must not throw the other one's work away.
 export default extensions.map(({ id, entryHtml, entryTs }) =>
-  merge(createBase({ cacheName: `ext-${id}` }), {
+  merge(createBase({ cacheName: `${development ? 'ext-dev' : 'ext'}-${id}` }), {
     name: id,
-    mode: 'production',
-    devtool: false,
+    mode: development ? 'development' : 'production',
+    // Never an `eval` devtool: an extension iframe's CSP carries no
+    // 'unsafe-eval' (only drawio and heic do), and eval'd modules would be
+    // blocked outright. Development gets sibling `.map` files instead, which
+    // `whale-extension://` already serves (mimeForPath).
+    devtool: development ? 'source-map' : false,
     target: 'web',
     entry: entryTs ? { [id]: entryTs } : {},
     output: {
-      path: path.join(EXTENSIONS_DIST, id),
+      path: path.join(outRoot, id),
       filename: 'bundle.js',
       chunkFilename: 'chunks/[id].[contenthash].js',
       publicPath: '',
       clean: false, // Build script manages the output folder.
     },
     resolve: {
+      // A development build is for debugging our own extension code, so
+      // third-party packages keep resolving to the entry points a release
+      // uses. webpack's defaults would add the `development` condition, and
+      // Excalidraw's exports map that to its `dist/dev` bundle — a different
+      // build from the one that ships. `module` / `import` / `default` stay as
+      // webpack's own defaults have them.
+      ...(development
+        ? { conditionNames: ['webpack', 'production', 'browser', 'module', 'import', 'default'] }
+        : {}),
       fallback: {
         fs: false,
         path: false,
@@ -119,7 +143,7 @@ export default extensions.map(({ id, entryHtml, entryTs }) =>
       }),
     ],
     optimization: {
-      minimize: true,
+      minimize: !development,
       // Deduplicate modules shared by this extension's async chunks only.
       splitChunks: { chunks: 'async' },
     },
