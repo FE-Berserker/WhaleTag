@@ -31,18 +31,20 @@
 | [src/main/win-share/board.ts](../src/main/win-share/board.ts) | 共享说明文件 `<文件夹>/.whale/wss.json` 的读 / 写 / 删,`classifyShareLocation`(位置与共享的关系:本机共享优先于文件夹自带的说明)、`shareRoleOf`(读说明 + 判定,`share:describeLocation` / `share:getBoard` / 留言通道共用的唯一入口)、`relatedShares`(与一个位置相关的共享,看板按它出卡片),`probeFolderWritable`(只读共享的判定,结果经 `rememberedWritable` 复用一分钟) |
 | [src/main/win-share/network.ts](../src/main/win-share/network.ts) | 局域网里开着 SMB 端口的计算机的发现(纯 TCP 探测 445 端口 + 反向解析名字)、`listRemoteShares`、`connectShare` |
 | [src/main/ipc/win-share.ts](../src/main/ipc/win-share.ts) | `share:*` 的 13 个 handler:`share:getStatus` / `share:apply` / `share:setKeepAwake` / `share:describeLocation` / `share:getBoard` / `share:discoverHosts` / `share:listRemoteShares` / `share:connectShare`,以及留言的 `share:getMessages` / `share:postMessage` / `share:readMessages` / `share:deleteMessage` / `share:setMessageIdentity`(§8) |
-| [src/renderer/components/WinShareSection.tsx](../src/renderer/components/WinShareSection.tsx) | 设置 › 文件夹共享面板:共享文件夹与共享用户两块,草稿编辑 + Apply;底下的「保持电脑不休眠」开关(§3.7)即时生效,不走 Apply |
+| [src/renderer/components/WinShareSection.tsx](../src/renderer/components/WinShareSection.tsx) | 设置 › 文件夹共享面板的外壳与编排(内部模块见下一行):共享文件夹与共享用户两块,草稿编辑 + Apply;底下的「保持电脑不休眠」开关(§3.7)即时生效,不走 Apply |
+| [src/renderer/components/win-share-settings/](../src/renderer/components/win-share-settings/) | 文件夹共享面板的内部,按职责分开:`draft.ts`(草稿模型:带稳定 key 的行、文件夹的规范化键、与线上配置的逐项比较、名称查重与校验、`buildApplyRequest`)、`text.ts`(问题文案、Apply 旁的状态行、按位置命名的文件夹标签、共享地址)、`useCopyFeedback.ts`(每个按钮各计时的「已复制」反馈)、`useWinShareDraft.ts`(读取快照、草稿增删改、Apply、不休眠开关、错误行)、`ShareFoldersGroup.tsx`(共享文件夹列表与添加表单)、`ShareUsersGroup.tsx`(共享用户列表、添加与改密码表单)、`RemoveUserDialog.tsx`(移除还能打开文件夹的用户前的确认) |
 | [src/renderer/hooks/useShareRole.ts](../src/renderer/hooks/useShareRole.ts) | 当前位置与共享有没有关系(本机共享的、或别人的共享);监听 `SHARE_CHANGED_EVENT` 重新询问 |
 | [src/renderer/hooks/useShareParticipants.ts](../src/renderer/hooks/useShareParticipants.ts) | 侧边栏「共享用户」芯片用的名单:位置参与共享时取一次 `getShareMessages().participants`,共享变化时重问 |
 | [src/renderer/components/ShareUserChips.tsx](../src/renderer/components/ShareUserChips.tsx) | 侧边栏智能标签下的共享用户芯片(`@用户名`,可拖) |
-| [src/renderer/components/ShareBoard.tsx](../src/renderer/components/ShareBoard.tsx) | 主区域「工作台」视图里的共享看板页:共享者一侧一个共享文件夹一张卡(访问表、「+」挑人、Apply),使用者一侧是信息卡;入口是 [FileListHeader](../src/renderer/components/FileListHeader.tsx) 视图切换器里多出的一项 |
+| [src/renderer/components/ShareBoard.tsx](../src/renderer/components/ShareBoard.tsx) | 主区域「工作台」视图里的共享看板页:共享者一侧一个共享文件夹一张卡(访问表、「+」挑人、Apply),使用者一侧是信息卡;入口是文件列表头部的视图切换器([ViewSwitcher](../src/renderer/components/file-list-header/ViewSwitcher.tsx))里多出的一项 |
 | [src/renderer/components/AddNetworkLocationDialog.tsx](../src/renderer/components/AddNetworkLocationDialog.tsx) | 「添加网络位置」:发现计算机 → 列出共享 → 用账号密码连接 → 加为位置 |
 | [src/renderer/domain/share-network.ts](../src/renderer/domain/share-network.ts) | 纯渲染层域逻辑:`\\计算机\共享` 地址拼装与解析、主机排序、Windows 错误码到提示的分类;窗口事件 `SHARE_CHANGED_EVENT` 的名字也在这里 |
 | [src/main/win-share/messages.ts](../src/main/win-share/messages.ts) | 留言:位置重新定位并确认它参与共享、`.whale\messages\` 下逐文件的读写与校验、删除权限、本机的留言状态文件 `<userData>/share-messages.json` |
 | [src/shared/share-messages.ts](../src/shared/share-messages.ts) | 留言的形状与校验(schema `whaletag-share-message/1`、正文 / `@` / 名单的规则、`canDeleteShareMessage`),渲染层与主进程共用同一份 |
-| [src/renderer/components/ShareMessages.tsx](../src/renderer/components/ShareMessages.tsx) | 留言面板(工作台与属性托盘共用):输入与 `@` 补全、未读 / 已读 / 已发送三个标签页、发送 / 标已读 / 删除、拖放接收、30 秒轮询 |
+| [src/renderer/components/ShareMessages.tsx](../src/renderer/components/ShareMessages.tsx) | 留言面板的组装本体(工作台与属性托盘共用):hook 编排、错误行、标题与两种外壳的拼装;输入、候选列表、账号选择、标签页、看板等各个部分在 `share-messages/` 里 |
+| [src/renderer/components/share-messages/](../src/renderer/components/share-messages/) | 留言面板的各个部分,一个文件一个:`Composer`(输入框、`@` 按钮与发送)、`MentionList`(输入到一半的 `@` 下面的候选列表)、`IdentityChip` / `IdentityChooser`(「以 xx 留言」标签与选账号)、`MessageTabs`(未读 / 已读 / 已发送)、`MessageBoard`(一个标签页的卡片分批布局)、`TrayNotes`(属性托盘里的紧凑形态)、`ChipDropHint`(拖芯片进来时的虚线提示);四个 hook:`useShareMessagesView`(读取、30 秒轮询、变更与读的先后)、`useShareMessageActions`(发送 / 标已读 / 删除 / 选账号)、`useMentionComposer`(`@` 查询与补全)、`useChipDrop`(拖放接收) |
 | [src/renderer/components/ShareMessageNotes.tsx](../src/renderer/components/ShareMessageNotes.tsx) | 便签看板:一个文件一张卡片、便签折叠与「显示更多」、文件还在不在的查询(经 [share-listing-cache.ts](../src/renderer/services/share-listing-cache.ts),一个文件夹 30 秒内只读一次目录) |
-| [src/renderer/domain/share-mentions.ts](../src/renderer/domain/share-mentions.ts) | 纯渲染层域逻辑:`@` 的识别与边界、输入到一半的 `@` 查询(`mentionQueryAt` / `mentionCandidates`)、补全 |
+| [src/renderer/domain/share-mentions.ts](../src/renderer/domain/share-mentions.ts) | 纯渲染层域逻辑:`@` 的识别与边界、输入到一半的 `@` 查询(`mentionQueryAt` / `mentionCandidates`)、补全(`insertMention` 只在名字后面需要分隔时才补空格) |
 | [src/renderer/domain/share-credentials.ts](../src/renderer/domain/share-credentials.ts) | 纯渲染层域逻辑:用户名 / 密码的自动生成;本次运行里记住的密码(模块级 Map,不落盘) |
 | [src/renderer/domain/shared-folder.ts](../src/renderer/domain/shared-folder.ts) | 纯渲染层域逻辑:`sharedFolderSegments`(共享文件夹在位置里的「位置名 › 子 › 孙」显示) |
 
@@ -150,7 +152,7 @@ IPC 契约在 [ipc-types.ts](../src/shared/ipc-types.ts) 的 `IpcChannels` / `Wh
 
 - **`STATUS_SCRIPT`**:见 §3.1。
 - **`APPLY_SCRIPT`**(提权),按请求给的 `shares` / `removeShares` / `users` / `removeUsers` / `share` 分四步,哪一步没有事做就跳过:
-  1. **先全部校验**(这段脚本以管理员运行,不信任交给它的东西):按 §4 的同一套规则再校验一次账户名与共享名;带密码的用户若已存在且不是 WhaleTag 建的 → 记错(密码不动);不带密码的用户必须已存在;列表里每个共享的文件夹必须存在,**且从它向上到盘符根都不经过重解析点**(`Get-LinkAbove`:junction / symlink / 挂载点都算)——主进程交进来的是 native realpath,脚本运行时链上出现链接只可能是 UAC 提示框期间被调包,记错 `Folder changed since it was checked: … is reached through a link now (…)`,整次运行不落任何改动;访问表里的账户若不是这次新建的,必须已存在(否则 `Account … does not exist; add it under share users first`)。只做移除的方向(`removeShares` 的旧文件夹、`keptShares[].path` 的授权回收、`$leaving` 清理)不查链接:最坏是替受管账户在别处撤权,见 §9。
+  1. **先全部校验**(这段脚本以管理员运行,不信任交给它的东西):按 §4 的同一套规则再校验一次账户名与共享名;带密码的用户若已存在且不是 WhaleTag 建的 → 记错(密码不动);不带密码的用户必须已存在;列表里每个共享的文件夹必须存在,**且从它向上到盘符根都不经过重解析点**(`Get-LinkAbove`:junction / symlink / 挂载点都算)——主进程交进来的是 native realpath,脚本运行时链上出现链接只可能是 UAC 提示框期间被调包,记错 `Folder changed since it was checked: … is reached through a link now (…)`,整次运行不落任何改动;访问表里的账户若不是这次新建的,必须已存在(否则 `Account … does not exist; add it under share users first`)。只做移除的方向(`removeShares` 的旧文件夹、`keptShares[].path` 的授权回收、`$leaving` 清理)不整次拒绝:到第 2 / 3 步真要去动它时再查一次(`Test-RemovalFolder`,同一套 `Get-LinkAbove`),从它向上经过链接的**跳过不动**,把 `<文件夹> is reached through a link now (<链接>); its grants were left as they are` 记进结果的 `skipped`(同一条只记一次),主进程把它并进 `WinShareApplyResult.warning`,面板顶部出一条 warning(§6.1);共享的增删照常生效。
   2. **账户**:带密码的用户——账户不存在 → `New-LocalUser`(`-PasswordNeverExpires -AccountNeverExpires -UserMayNotChangePassword -Description <marker>`,并在 `HKLM\…\Winlogon\SpecialAccounts\UserList` 下写 `DWORD 0` 让它不出现在登录界面);账户存在且 Description 以 marker 开头 → `Set-LocalUser` 改密码。`removeUsers`:先在留下来的每个共享上 `Revoke-SmbShareAccess` 并收回其文件夹上的 NTFS 授权,再**仅当** Description 以 marker 开头才 `Remove-LocalUser`(连同登录界面隐藏项);不是 WhaleTag 建的账户只收权不删。
   3. **共享**(仅当 `shares` 或 `removeShares` 非空):`removeShares` 里的共享存在才 `Remove-SmbShare -Force`;「不再共享的文件夹」= 被移除共享的文件夹 + 被改指向的旧文件夹(仍是留下来的共享的文件夹除外),对它们收回**整个名单**的 NTFS 授权——移出列表之前,名单里可能有人在其上留着授权;然后列表里每个共享:不存在 → `New-SmbShare -Description <marker>`,路径不同 → `Set-SmbShare`,再跑一遍 `Sync-ShareAccess`(下文)。
   4. **访问表**(仅当 `share` 非空,工作台的请求):对这一个共享跑 `Sync-ShareAccess`。
@@ -251,7 +253,7 @@ IPC 契约在 [ipc-types.ts](../src/shared/ipc-types.ts) 的 `IpcChannels` / `Wh
 
 ## 8. 留言看板
 
-共享里的人用 `@用户名` 给别人留言。面板是 [`ShareMessages`](../src/renderer/components/ShareMessages.tsx),主进程在 [`messages.ts`](../src/main/win-share/messages.ts),@ 的识别在渲染层 [`share-mentions.ts`](../src/renderer/domain/share-mentions.ts),留言的形状与校验在 [`share-messages.ts`](../src/shared/share-messages.ts)(校验规则见 §7)。
+共享里的人用 `@用户名` 给别人留言。面板是 [`ShareMessages`](../src/renderer/components/ShareMessages.tsx)(各个部分在 [`share-messages/`](../src/renderer/components/share-messages/) 下),主进程在 [`messages.ts`](../src/main/win-share/messages.ts),@ 的识别在渲染层 [`share-mentions.ts`](../src/renderer/domain/share-mentions.ts),留言的形状与校验在 [`share-messages.ts`](../src/shared/share-messages.ts)(校验规则见 §7)。
 
 - **存在哪**:每条留言是共享文件夹里 `.whale\messages\<id>.json` 的一个文件(schema `whaletag-share-message/1`:作者、@ 了谁、正文、关于哪个文件、时间),写一次不再改。一条一文件,两个人同时留言不会互相覆盖,大家都读到同一份。
 - **谁能被 @**:共享者一侧是共享者(本机的 Windows 账户)加留言归属的那个共享文件夹的访问用户(`messages.ts` 的 `participantsOf`:按 `role.folderPath` 在配置里找这个共享,不是整份共享用户名单);使用者一侧是 `.whale/wss.json` 里的共享者与访问用户名单。名单随共享写进说明文件(不含密码),旧版说明文件没有名单时使用者只能 @ 共享者。
@@ -271,7 +273,7 @@ IPC 契约在 [ipc-types.ts](../src/shared/ipc-types.ts) 的 `IpcChannels` / `Wh
 - **共享用户芯片(侧边栏「智能标签」下)**:
   - 位置参与共享时,侧边栏 [TagGroups](../src/renderer/components/TagGroups.tsx) 的智能标签下面多出一行「共享用户」,共享里的每个账号一枚芯片 [`ShareUserChips`](../src/renderer/components/ShareUserChips.tsx),写着 `@用户名`;名单来自 [`useShareParticipants`](../src/renderer/hooks/useShareParticipants.ts)(只对参与共享的位置问一次,`SHARE_CHANGED_EVENT` 时重问;读不到名单时整行不出现)。
   - 芯片只能拖,没有点击动作,拖的载荷是普通标签 `@用户名` 外加 `mention: 用户名`:拖到文件上就是给文件打上 `@用户名` 标签(与智能标签同一条拖放通道,`DND_TYPE_TAG`)。
-  - 拖到留言面板上(工作台的或属性托盘里的)面板盖一层虚线提示「松开,给 xx 留言」,松手在光标处插入 `@用户名 ` 并聚焦输入框(`ShareMessages` 的 `useDrop`:只认名单内的 `mention`,普通标签、名单外的人、只读或还没选定账号的面板都不接)。
+  - 拖到留言面板上(工作台的或属性托盘里的)面板盖一层虚线提示「松开,给 xx 留言」,松手在光标处插入 `@用户名 ` 并聚焦输入框([`useChipDrop`](../src/renderer/components/share-messages/useChipDrop.ts) 的 `useDrop`:只认名单内的 `mention`,普通标签、名单外的人、只读或还没选定账号的面板都不接)。
 - **便签看板,一个文件一张卡**:
   - 布局:面板铺满工作台宽度,标签页下面按文件分成一张张卡片——卡片头是这个文件(缩略图、文件名、大小与修改时间、所在文件夹、关于这个文件的留言数,只数关于这个文件的),下面贴着这个文件的每一条留言便签,几条留言就是几张便签,并排放不下就换行,一个文件有几条留言一眼就看得出。
   - 折叠:每张卡片先露最新的 4 张便签,其余收起,卡片底下一行「还有 N 条留言」点开全部(再点「收起」折回去);一条留言的正文超过 6 行也先折着,便签里点「展开」。
@@ -312,5 +314,5 @@ IPC 契约在 [ipc-types.ts](../src/shared/ipc-types.ts) 的 `IpcChannels` / `Wh
 - 点名的边界是定死的:`@` 前面是字母、数字或另一个 `@` 时不算点名(邮箱与词中的 `@` 不会被人名顶替);名字到第一个宽标点为止,所以账户名里可以有 ASCII 的 `)` `.`,带全角 / 中文标点的名字却点不到。
 - 使用者一侧「这台电脑用哪个账号留言」是手选的:WhaleTag 不去问 Windows 当前连接用的是哪个账号(`Get-SmbConnection` 需要管理员权限);选错只影响自己发出去的留言署名。
 - 留言的作者一栏取自留言文件本身,没有签名校验:能写这个共享文件夹的人可以用任何署名留言。
-- 提权脚本里的链接检查只守「要共享的文件夹」这一个方向:UAC 期间被换成链接的文件夹整次拒绝(§5),但只做移除的方向(`removeShares` 的旧文件夹、`keptShares[].path` 的授权回收、`$leaving` 清理)不查链接——被调包时最坏是替一个受管账户在别处撤掉授权,不会多共享出任何东西;按 NTFS file-id 对账能连这一半也守住,但要 `fsutil` / `Add-Type`,没有做。
+- 提权脚本里的链接检查只守「要共享的文件夹」这一个方向:UAC 期间被换成链接的文件夹整次拒绝(§5),但只做移除的方向(`removeShares` 的旧文件夹、`keptShares[].path` 的授权回收、`$leaving` 清理)不整次拒绝,而是到真要动它时再查一次,经链接抵达的跳过并作为警告报告(§5 第 1 步)——被调包时什么都不会动,也不会多共享出任何东西。不整次拒绝是因为纯移除的请求会为同一个拒绝再弹一次 UAC;按 NTFS file-id 对账能连「同一个文件夹换了路径」和「完全另一个文件夹」都分清,但要 `fsutil` / `Add-Type`,没有做——现在的口径是只要链上有链接就一律不动。
 - **2026-12-19 架构审阅登记的待修项**(逐条证据与建议见 [docs/19](./19-code-audit.md)「2026-12-19 全仓架构审阅」):已实施 11 项——`share:apply` 互斥与提权脚本里的链接复查、位置路径闸门、系统目录单一来源、名称规则的两份实现同一组向量、裸 `ipcMain.handle` 棘轮(见 [docs/19 P3-20](./19-code-audit.md)),以及常驻 PowerShell 会话(§3.6)、同一提问共用一次状态读取(§3.1)、`force` 断开先经系统对话框确认(§3.5)、只读探测记忆换成有上限的 Map(§3.3 的 `probeFolderWritable`,最多 16 条)、「位置 → 归属共享」收敛为 `board.ts` 的 `shareRoleOf`(§3 的 `describeShareLocation`,三处判定共用一个函数)。有意不做:网络发现的取消(一次发现是有界的——扫描 450 ms 一轮、128 并发,名称解析 16 个一批,几十台主机总在十秒内返回,为它加一条取消通道不值);主进程定时推送共享状态(有了会话,一次状态读取约 100 ms,共用一次已够);参与者名单读失败的 Retry(读失败只在 IPC 被 reject 时发生,离线位置走的是 `null` 的空视图路径,见 §8)。

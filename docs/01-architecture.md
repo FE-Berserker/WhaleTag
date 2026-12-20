@@ -188,12 +188,12 @@ npm run build:extensions       # 重新生成 release/app/dist/extensions/<id>/
 
 - **Context 拆分**:`DirectoryContentContext` 分为 meta(entries / sidecar 投影，包括重扫与写盘后的本地 patch)和 UI(loading / sort / 视角)两个 context，避免单片变化连带重渲染；单纯排序不会重建标签、描述和地理 Map。详见 [docs/08 §1](./08-data-depth.md)。
 - **表头 memo**:[FileListHeader](../src/renderer/components/FileListHeader.tsx) 使用 `React.memo`、稳定的 `useCallback` 和直传的 `setSort`，选行或滚动时不随 FileList 重渲染。
-- **共享时钟**:[useNow](../src/renderer/hooks/useNow.ts) 用 `useSyncExternalStore` + 模块级 store 共享一个 `setInterval`。FileList 经 `FROZEN_NOW` 门控，TagMeta 仅在有日期族标签时订阅，PropertiesTray 只在 addTag 时读取当前时间。
+- **共享时钟**:[useNow](../src/renderer/hooks/useNow.ts) 用 `useSyncExternalStore` + 模块级 store 共享一个 `setInterval`。FileList 的 `visible` 过滤（[file-list/useVisibleEntries.ts](../src/renderer/components/file-list/useVisibleEntries.ts)）经 `FROZEN_NOW` 门控，TagMeta 仅在有日期族标签时订阅，PropertiesTray 只在 addTag 时读取当前时间。
 - **批量上色**:TagMeta 将新标签颜色合并为一次 `setTagColors` dispatch 和一次 persist 写盘。详见 [docs/03 §5](./03-tagging.md)。
 
 **响应式布局(窄窗口)**:
 
-- **视角切换器折叠**:[FileListHeader](../src/renderer/components/FileListHeader.tsx) `ResizeObserver` 测宽——workspace ≥ 720(带 workbench 视角的位置 ≥ 760)时 9 个视角全 inline;低于阈值时 list/grid/gallery inline + 其余 6 个进 `⋯` 溢出菜单(当前专门视角的图标显示在触发按钮上,活动视角不丢)。
+- **视角切换器折叠**:[ViewSwitcher](../src/renderer/components/file-list-header/ViewSwitcher.tsx)（[FileListHeader](../src/renderer/components/FileListHeader.tsx) 的一部分，工具栏的其余部件同在 [file-list-header/](../src/renderer/components/file-list-header/)）`ResizeObserver` 测宽——workspace ≥ 720(带 workbench 视角的位置 ≥ 760)时 9 个视角全 inline;低于阈值时 list/grid/gallery inline + 其余 6 个进 `⋯` 溢出菜单(当前专门视角的图标显示在触发按钮上,活动视角不丢)。
 - **左栏标签页**:[MainLayout](../src/renderer/containers/MainLayout.tsx) viewport ≤ 1400px(`useMediaQuery('(max-width: 1400px)')`)时,Sidebar(位置)+ DirectoryTree(目录树)合成**单个标签页面板**(位置 / 目录树 切换 + `+` 加位置),省 ~260px 给工作区;> 1400px 恢复并排。两组件各加 `embedded` 模式(去标题栏、宽度 100%)。
 
 ## 13. 结构约束与实现注意事项
@@ -223,7 +223,7 @@ npm run build:extensions       # 重新生成 release/app/dist/extensions/<id>/
 **重渲染(§12)**
 
 - `ExtensionContextProvider.tsx` 的 context `value` 使用 `useMemo`；选择集由 `useFileListSelection` 管理，不要再引入无读者的镜像 context。
-- `FileList.tsx` 仅在 `date:` / `smart:*` 鲜度过滤下通过 `useNowWhen(freshnessFilter)` 订阅分钟时钟；其他过滤使用 `FROZEN_NOW`，`smartFunctionalityOfTag` 显式接收 `now`。`useFileListTagActions.handleAddTag` 在调用时读取 `getNowSnapshot()`，避免把 `now` 放进回调依赖。
+- `file-list/useVisibleEntries.ts` 仅在 `date:` / `smart:*` 鲜度过滤下通过 `useNowWhen(freshnessFilter)` 订阅分钟时钟；其他过滤使用 `FROZEN_NOW`，`smartFunctionalityOfTag` 显式接收 `now`。`useFileListTagActions.handleAddTag` 在调用时读取 `getNowSnapshot()`，避免把 `now` 放进回调依赖。
 - `FileToolbar.tsx` 用 `useDirectoryUI()` 单片订阅(combined hook 会连数据片一起订,每次 rescan 白重渲工具栏)。
 
 **Shared 层(§1)**

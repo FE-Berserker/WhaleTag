@@ -85,7 +85,7 @@
 
 **鲜度谓词**内联在 `smartFunctionalityOfTag` 内，通过 `resolveSmartTag(fn, now)` 直接比较。
 
-`useNow()` hook([src/renderer/hooks/useNow.ts](../src/renderer/hooks/useNow.ts))每分钟 tick 提供 `now`(共享单定时器 + `useSyncExternalStore`)。唯一直挂调用点是 `FileList.tsx`(经 `FROZEN_NOW` 门控,仅 `date:`/`smart:*` 过滤消费 tick);`TagMetaContextProvider` 仅在存在日期族标签时用 `subscribeNow` / `getNowSnapshot` 条件订阅,`PropertiesTray` 只在 addTag 动作时取 `new Date()`。
+`useNow()` hook([src/renderer/hooks/useNow.ts](../src/renderer/hooks/useNow.ts))每分钟 tick 提供 `now`(共享单定时器 + `useSyncExternalStore`)。唯一直挂调用点是 `file-list/useVisibleEntries.ts`(经 `FROZEN_NOW` 门控,仅 `date:`/`smart:*` 过滤消费 tick);`TagMetaContextProvider` 仅在存在日期族标签时用 `subscribeNow` / `getNowSnapshot` 条件订阅,`PropertiesTray` 只在 addTag 动作时取 `new Date()`。
 
 **chip 标签鲜度**：[useTagDisplayLabels](../src/renderer/hooks/useTagDisplayLabels.ts) 批量包装 `tagDisplayLabel`，仅当展示标签包含日期形 tag（`isAnyDateShapeTag`）时订阅每分钟 tick；label 数组按 index 对齐。已接入 InlineTagInput、EntryTagChips（含 overflow popover）、PropertiesTray、GanttRow tooltip、GalleryCell 角标 + tooltip。TaskReminder 的 workflow 分组与 `now` 无关，不订阅；菜单和对话框打开时即取最新值。
 

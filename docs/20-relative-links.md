@@ -20,7 +20,7 @@ drawio / excalidraw 扩展支持把目录树里的文件/文件夹**拖进画布
 
 | 扩展 | 点击转发 |
 |---|---|
-| drawio | drawio `openLink` 事件 → [app.tsx:115 `handleOpenLink`](../src/extensions/drawio-editor/app.tsx#L115) |
+| drawio | drawio `openLink` 事件 → [app.tsx:120 `handleOpenLink`](../src/extensions/drawio-editor/app.tsx#L120) |
 | excalidraw | excalidraw `onLinkOpen` → [app.tsx:389-400](../src/extensions/excalidraw-editor/app.tsx#L389-L400)(非 `http(s):` 才转发) |
 
 host 侧 `openLinkExternally` 的处理见 §11。
@@ -46,8 +46,8 @@ host 侧 `openLinkExternally` 的处理见 §11。
 
 ✅ 已实现。**关键事实**([drawio-bridge.ts:136-168, 192-201](../src/extensions/drawio-editor/drawio-bridge.ts#L136-L168)):`getXml()` 返回 **compressed wire format**(`<mxfile><diagram>base64(deflateRaw(uri-enc))</diagram></mxfile>`),`loadXml()` 只接受 **raw uncompressed**(`<mxGraphModel>`);已有 `decodeDrawioDiagram`([drop-xml.ts:393](../src/extensions/drawio-editor/drop-xml.ts#L393)),**没有** `encodeDrawioDiagram`([drop-xml.ts:438-442 注释](../src/extensions/drawio-editor/drop-xml.ts#L438-L442))。
 
-- **加载**([app.tsx:172-174](../src/extensions/drawio-editor/app.tsx#L172-L174)):`decodeDrawioDiagram`(compressed→raw,raw 则 no-op,见 [:400](../src/extensions/drawio-editor/drop-xml.ts#L400))→ `rewriteDrawioLinksToAbsolute(xml, file.path)`(`file:` 已绝对与外部 URL 原样,否则 `toFileUrl(resolveRelative(link, base))`)→ `loadXml`。
-- **保存**([app.tsx:204-212](../src/extensions/drawio-editor/app.tsx#L204-L212)):`getXml()` → `decodeDrawioDiagram` → `rewriteDrawioLinksToRelative(xml, path)`(指向 `dirname(file.path)` 内的 `file://` 经 `toRelative(fileUrlToPath(link), base) ?? link` 还原成相对,目录外保留绝对)→ 以 **raw** 存盘。
+- **加载**([app.tsx:177-179](../src/extensions/drawio-editor/app.tsx#L177-L179)):`decodeDrawioDiagram`(compressed→raw,raw 则 no-op,见 [:400](../src/extensions/drawio-editor/drop-xml.ts#L400))→ `rewriteDrawioLinksToAbsolute(xml, file.path)`(`file:` 已绝对与外部 URL 原样,否则 `toFileUrl(resolveRelative(link, base))`)→ `loadXml`。
+- **保存**([app.tsx:209-217](../src/extensions/drawio-editor/app.tsx#L209-L217)):`getXml()` → `decodeDrawioDiagram` → `rewriteDrawioLinksToRelative(xml, path)`(指向 `dirname(file.path)` 内的 `file://` 经 `toRelative(fileUrlToPath(link), base) ?? link` 还原成相对,目录外保留绝对)→ 以 **raw** 存盘。
 - **存 raw、不补 `encodeDrawioDiagram`** 的原因:磁盘格式只被自己的 `decodeDrawioDiagram` 消费(drawio 从不直接读盘,只收 `loadXml`;`decompressSync` 格式无关,自往返无虞);raw 更兼容外部 drawio(原生读未压缩 `.drawio`),且与 [useNewDrawio](../src/renderer/hooks/useNewDrawio.ts#L13-L24) 的 `EMPTY_DRAWIO`(本就是 raw)格式一致。**硬约束**:drawio 的 loader 仅在 `<diagram>` **有文本内容**时才 decompress,raw 形式要求 `<diagram>` 紧跟 `<mxGraphModel>` 且**中间无空白**;`decodeDrawioDiagram` 先 `removeChild` 清空再 `appendChild` mxGraphModel、`XMLSerializer` 不插空白,不变量保持(与线上 `insertLinkedThumbnail` 的 decode→loadXml 同路径,已验证)。
 - 两个改写函数在 [drop-xml.ts:491-524](../src/extensions/drawio-editor/drop-xml.ts#L491-L524),按属性 `[link]` 扫描,`<UserObject>` 与 `<mxCell>` 两种位置都覆盖(drawio 的序列化变量,见 [drop-xml.ts:26-32](../src/extensions/drawio-editor/drop-xml.ts#L26-L32));DOMParser 改 `link` 后 drawio 正常 load,与 image 的 round-trip 同路径(`appendSnippetToDiagram`),`drop-xml.test.ts` 的 `rewriteDrawioLinks*` + 稳定 round-trip 用例覆盖(含直接 `<mxCell link=>` 用例)。
 
@@ -91,7 +91,7 @@ export function resolveRelative(relOrAbs: string, baseDir: string): string;
 
 - **目录外文件策略**(默认:保留绝对 `file://`)。是否允许 `../` 相对?风险:多级 `../` 不可读、迁出后断。→ 默认保留绝对,除非明确要 `../`。
 - **图片相对路径**:本方案不做(§3 约束)。若未来要,需加载时把相对路径图片读成 data URL 嵌入 + 保存还原未变者(双向,比 link 复杂得多)。
-- ✅ **excalidraw `element.link` 的 host 处理**(无需改 host):[ExtensionHost.tsx:814-827](../src/renderer/components/ExtensionHost.tsx#L814-L827) 的 `openLinkExternally` 对非 `http(s):` 一律走 `ipcApi.openNative` → `shell.openPath`,**裸路径与 `file://` 都已支持**。
+- ✅ **excalidraw `element.link` 的 host 处理**(无需改 host):[useInboundMessages.ts:174-189](../src/renderer/components/extension-host/useInboundMessages.ts#L174-L189) 的 `openLinkExternally` 对非 `http(s):` 一律走 `ipcApi.openNative` → `shell.openPath`,**裸路径与 `file://` 都已支持**。
 
 ## 12. 状态追踪
 

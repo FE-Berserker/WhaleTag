@@ -17,8 +17,8 @@
 | `task` | active | TaskView | 第三档子视图:Kanban / Matrix / Gantt |
 | `calendar` | active | CalendarView | 5 档子视图:month / week / year / agenda / week-timeline(year 另有 tiles / heatmap 两种变体) |
 | `mapique` | active | MapiqueView | Leaflet 地图 + 右侧详情托盘 |
-| `folderviz` | active | FolderVizView | 4 图:tree / radial / treemap / sunburst(复用 Provider 递归结果,前端重建嵌套树) |
-| `tagcloud` | active | TagCloudView | echarts-wordcloud,字号按文件数 sqrt;字号自适应跟随**当前**图表容器(回调 ref + `ResizeObserver`,加载 / 空态 / matrix 互换时重新挂到新元素),prefs 每次变化只写一次(200ms 防抖),切位置 / 卸载时立即 flush |
+| `folderviz` | active | FolderVizView | 4 图:tree / radial / treemap / sunburst(复用 Provider 递归结果,前端重建嵌套树);图表数据、图表选项、工具栏、节点右键菜单与各个 hook 在 [folder-viz/](../src/renderer/components/folder-viz/) 下,`FolderVizView.tsx` 只做数据投影、编排与组装(293 行) |
+| `tagcloud` | active | TagCloudView | echarts-wordcloud,字号按文件数 sqrt;字号自适应跟随**当前**图表容器(回调 ref + `ResizeObserver`,加载 / 空态 / matrix 互换时重新挂到新元素),prefs 每次变化只写一次(200ms 防抖),切位置 / 卸载时立即 flush;数据、两套 option、偏好、字号、图片动作、事件、工具栏与右键菜单在 [tag-cloud/](../src/renderer/components/tag-cloud/) 下,`TagCloudView.tsx` 只做编排与组装(270 行) |
 | `knowledge-graph` | active | KnowledgeGraphView | xyflow（react-flow v12）标签↔文件二部图；导出 save / save-as / copy；被拖动节点的位置按 location 持久化到 `whale.kg.<id>`，其余节点继续跟随自动布局；拖拽只重算节点位置，不重跑力导向布局 |
 | `workbench` | active(条件) | [ShareBoard](../src/renderer/components/ShareBoard.tsx) | 位置级工作台:位置参与 Windows 文件夹共享时才提供([docs/22 §6](./22-win-share.md)),不是文件视角 |
 | `mindmap` | **legacy** | (无对应视图) | 旧 `ViewMode = 'mindmap'` 迁移为 `knowledge-graph` |
@@ -73,11 +73,13 @@ Eisenhower 2×2 四象限 + 底部未分类托盘。托盘常显，空时显示 
 - **筛选器**:工具栏两个多选 `Select`(workflow / quadrant),默认全选(=不过滤);未选中的行 `opacity: 0.3` + `pointer-events: none`(比 `display: none` 保留空间感)。共用 [useGanttTagFilter.ts](../src/renderer/components/gantt/useGanttTagFilter.ts)(generic over `T extends string`,quadrant 侧为 `useGanttTagFilter<string>('quadrant', QUADRANT_VALUES)`,两筛选器独立、交集生效);状态存 localStorage `whale-task-gantt-filter`,shape `{ workflow: string[]; quadrant: string[] }`,per-字段独立:写盘只改被改动的那个字段——`writePrefs` 是整键覆盖,所以 `persistSelection` 先读出同一键下另一字段已有的值合并再写,动 workflow 不会抹掉 quadrant 的持久化。**`passes` 语义**：有已知 tag 的行须该 tag ∈ `selected` 才通过;无相关 tag 的行仅当中性状态(`isSelectionNeutral(selected, knownValues)`:`knownValues` 里每个值都在 `selected` 里)时通过——用户一旦 un-select 任何值,tag-less 行立即隐藏(否则"只看 in-progress"会把没在任何阶段的行也露出来);stale / 已删除的值(`knownValues` 不含)忽略,残留在 `selected` 里的旧值也不参与中性判断(按集合大小比较会把这种残留永远算成「已收窄」:无 tag 行隐藏、Reset 提示常驻)。`seenValuesRef` 区分"新出现的值"(auto-include)与"用户主动 un-select"(保持),避免 `useEffect([knownValues])` 重渲染把 un-selected 塞回。菜单项文本经 `tagDisplayLabel(value, t)` 本地化(直接 `{value}` 会显示 `not-started` 等原始英文 token)。多选含被过滤项时 `hasFilteredSource` prop 传入 menu,所有写动作(Move to stage / Set priority / Set period / Clear period / Delete / Edit tags)统一 `writesDisabled = readOnly || hasFilteredSource`,**Open 与 More actions 保持可用**;多选 toggle 用 `setAll` 一次写(避免逐值触发 localStorage 写入)。所有 scheduled 行都被过滤时,toolbar 下方显示橙色 Alert `ganttFilteredEmpty` + "Reset" 按钮(`gantt-filtered-empty`)
 - **PNG 导出**:工具栏 save / save-as / copy-to-clipboard 三按钮,复用 [useImageExport](../src/renderer/hooks/useImageExport.ts) + `modern-screenshot`(Calendar / TagCloud / KG 同款;`dynamic import('modern-screenshot')` 只在点击导出时加载,与 test bundle 解耦):capture → base64 PNG → `ipcApi.writeBinaryFile`(save / save-as,经 `saveImageDialog`)/ `navigator.clipboard.write`(copy),捕获目标 = inner chart-content Box(`gantt-chart-content`,scroller 内 `<Box ref={exportRef}>`),不抓 scroller 本身(避免把 scrollbar 烤进图)。copy 走 `navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })])`,失败回退 `writeText(data:image/png;base64,...)`,Snackbar 区分 `ganttExportCopied` / `ganttExportCopiedAsBase64`;保存失败 tooltip 切 `ganttExportFail`;空 Gantt(`scheduled.length === 0`)不渲染 chart-content → capture 返回 null → `useImageExport` 抛已本地化的 `imageExportCaptureFailed` → Gantt 仍统一显示 `ganttExportFail`
 - **视觉状态**:`GanttBar` 根据 `periodStatus(period, todayKey)`(renderer/domain/gantt.ts)分 `overdue | inProgress | normal`;`overdue`(`endKey < today`)柱加红色描边 `outline: 2px solid #ef4444; outlineOffset: 1px`(用 `outline` 不用 `border`,不撑开内容盒、避免 drag 数学依赖的 `width` 被吃掉);`inProgress`(`startKey ≤ today ≤ endKey`)柱左侧加绿色 `PlayArrowIcon` 角标(14×14,`pointer-events: none`)+ `ganttInProgress` tooltip；today 竖线单独绘制
-- **空态引导**:无 scheduled 且 Triage 非空时,空态文案显示 `ganttNoTasksHint`(“把 Triage 卡片拖到时间轴任意一天开始排期”);Triage 托盘首次出现时有 3 秒呼吸描边(`@keyframes whale-gantt-breath` 1.2s × 3 次),标志位 `sessionStorage['whale-gantt-triage-hint-shown']` 每会话一次;清空排期后切走再切回、重新满足条件时会再次提示
+- **空态引导**:无 scheduled 且 Triage 非空时,空态文案显示 `ganttNoTasksHint`(“把 Triage 卡片拖到时间轴任意一天开始排期”);时间轴为空而 Triage 有卡片时,Triage 托盘有至多 3 秒的呼吸描边(`@keyframes whale-gantt-breath` 1.2s × 3 次),**每次应用运行只提示一次**——标志位 `sessionStorage['whale-gantt-triage-hint-shown']`,在应用内切换视角不会重置,重启才会;排期一旦不再为空、或托盘被清空,描边立即停止,不会把剩下的次数播完([useGanttTriage.ts](../src/renderer/components/gantt/useGanttTriage.ts) 的 `useTriageBreathingHint`)
 - **柱颜色**：固定 fallback 蓝 `#3b82f6`，不读取 tag；`colorFor: (entry: DirEntry) => string` 签名保留，但不使用 entry。这样柱色不受标签顺序影响，也不会与 workflow lane 底色重复；overdue / inProgress 状态由描边和角标表达。
 - **数据源** = period 标签(`YYYYMMDD-YYYYMMDD`),**不发明新元数据**
 - **Triage drop** = `onRemoveEntryDateTags(entries)`(一次批量清 period;host 内部走**一次** `saveMany`,legacy host 才回退逐条 `onRemoveEntryDateTag`)
 - **底部 Triage** 沿用 Matrix `UntaggedTray` 模式并常显；空时显示 `ganttTriageEmpty`，保留“拖回取消排期”的放置目标。
+- **模块划分**([docs/19 P3-28](./19-code-audit.md)):[GanttView.tsx](../src/renderer/components/GanttView.tsx)(334 行)只做派生数据与组装;时间轴本体 [gantt/GanttTimeline.tsx](../src/renderer/components/gantt/GanttTimeline.tsx),工具栏与「所有行都被过滤」提示 [gantt/GanttToolbar.tsx](../src/renderer/components/gantt/GanttToolbar.tsx),底部托盘 [gantt/GanttTriage.tsx](../src/renderer/components/gantt/GanttTriage.tsx);状态与动作在 `gantt/` 的 hook 里——缩放档位 / 快捷区间 / 可见跨度 / Today 滚动 [useGanttScale.ts](../src/renderer/components/gantt/useGanttScale.ts),两个筛选维度与行判定 [useGanttRowFilter.ts](../src/renderer/components/gantt/useGanttRowFilter.ts),PNG 导出与提示 [useGanttExport.ts](../src/renderer/components/gantt/useGanttExport.ts),右键菜单状态 [useGanttEntryMenu.ts](../src/renderer/components/gantt/useGanttEntryMenu.ts),落到某天 / 拖拽提交 / 单击改期 [useGanttTimelineActions.ts](../src/renderer/components/gantt/useGanttTimelineActions.ts),Triage 放置目标与呼吸提示 [useGanttTriage.ts](../src/renderer/components/gantt/useGanttTriage.ts)
+- **时间轴本体的内部划分**([docs/19 P3-36](./19-code-audit.md)):[gantt/GanttTimeline.tsx](../src/renderer/components/gantt/GanttTimeline.tsx)(373 行)只做组装(滚轮转横向滚动、刻度与今天线的位置、四个 hook 的接线、空态分支、滚动容器与窗口内的行);刻度行与今天线 [GanttTimelineTicks.tsx](../src/renderer/components/gantt/GanttTimelineTicks.tsx),每条泳道顶部的标签条 [GanttTimelineLaneHeaders.tsx](../src/renderer/components/gantt/GanttTimelineLaneHeaders.tsx),被过滤泳道的占位行 [GanttTimelineHiddenLanePlaceholder.tsx](../src/renderer/components/gantt/GanttTimelineHiddenLanePlaceholder.tsx),空态 [GanttTimelineEmptyState.tsx](../src/renderer/components/gantt/GanttTimelineEmptyState.tsx);泳道分组与压平后的行列表 [useTimelineLanes.ts](../src/renderer/components/gantt/useTimelineLanes.ts),渲染窗口 [useTimelineWindow.ts](../src/renderer/components/gantt/useTimelineWindow.ts),键盘操作 [useTimelineKeyboard.ts](../src/renderer/components/gantt/useTimelineKeyboard.ts),放置目标 [useTimelineDropTarget.ts](../src/renderer/components/gantt/useTimelineDropTarget.ts);纯函数 [timelineTicks.ts](../src/renderer/components/gantt/timelineTicks.ts) / [timelineLayout.ts](../src/renderer/components/gantt/timelineLayout.ts)
 
 ## 3. 共享渲染三件套
 
@@ -105,8 +107,18 @@ Mapique 的数据、marker、工具条与详情模块位于 [src/renderer/compon
 | `MapInterop.tsx` | 命令式 Leaflet 互操作组件:`MapContextMenuHandler` / `MapMoveTracker` / `MapClickHandler` / `AutoResize` / `InvalidateOnChange` / `FitBounds` |
 | `BatchPanel.tsx` | 多选时的批量打标面板 |
 | `MapiqueToolbar.tsx` / `MapiqueFilterBar.tsx` / `MapiqueDetailPanel.tsx` | 顶部工具条 / 侧栏筛选条 / 详情内容(空态、批量、单条预览 + 坐标 + inline tags) |
+| `MapiqueMap.tsx` / `MapiqueSidePanel.tsx` | 地图那一半（Leaflet 容器、聚合 marker、进度角标、重新展开侧栏的按钮、空态提示）/ 右侧面板（筛选条、托盘、详情）；JSX 原样自 `MapiqueView.tsx` 搬出（[docs/19 P3-30](./19-code-audit.md)） |
+| `useMapDatum.ts` | 当前 `mapProvider` 的瓦片 URL / 子域 / attribution，以及 `toDisplay` / `fromDisplay` 坐标换算（只有高德做 WGS-84 ↔ GCJ-02 偏移） |
+| `useMapiquePrefs.ts` | 按位置读取侧栏开关 / 托盘筛选 / 排序偏好，变化后 200 ms 防抖写回 localStorage |
+| `useTraySelection.ts` | 托盘与 marker 共用的选区：shift 区间 / ctrl 切换、三态全选；筛选、搜索或目录列表变化后清掉已看不见的选中项 |
+| `useMarkerHandlers.ts` | 地图平面交互：空白点击给选中项（或当前条目）落点、marker 点击选中、marker 拖拽结束写入新坐标 |
+| `useGeoUndo.ts` | 每次坐标修改前把旧坐标压入撤销栈；撤销、给选区批量设置 / 清除位置 |
+| `useLazyExif.ts` | 当前目录照片的 EXIF 懒提取（每批 8 张）与按位置的「已探测」缓存；提取等缓存读回再开始（[docs/19 P2-5](./19-code-audit.md)） |
+| `useMapExport.ts` | 地图保存 / 另存 / 复制到剪贴板、复制当前坐标，以及对应的提示 |
+| `useMapiqueContextMenu.ts` | 右键菜单的单一状态与四个入口（地图空白处、托盘行、marker、视角根节点） |
+| `useHoveredPinBounce.ts` | 托盘行悬停时让对应 marker 弹跳 |
 
-`MapiqueView.tsx` 仍持有地图画布 JSX（含 Markers 列表）、选区与键盘、EXIF 探测/回收、导出与撤销、右键菜单与 Snackbar。相关测试：`mapique/tray-data.test.ts`、`mapique/MapiqueToolbar.test.tsx`、`MapiqueView.test.tsx`。
+`MapiqueView.tsx`（457 行，[docs/19 P3-30](./19-code-audit.md)）只做 hook 编排与组装：按固定顺序调用上表的 hook，把结果拼成 `MapiqueMap` 与 `MapiqueSidePanel` 的 props，并挂 Snackbar。相关测试：`mapique/` 下 11 个（`tray-data`、`MapiqueToolbar` 与九个 hook 的共置测试）和 `MapiqueView.test.tsx`。
 
 ### 3b. CalendarView 模块
 
@@ -147,6 +159,10 @@ Calendar 的共享类型、工具条与五档周期视图位于 [src/renderer/co
 
 工具栏 Sort 控件在 List / Grid / Gallery / Kanban / Matrix / Calendar / Mapique 有效；TagCloud / KnowledgeGraph 不显示 Sort 控件，避免无效入口。排序的 depth-blind 语义与 `compareEntries` 实现见 [docs/08 §5](./08-data-depth.md)。
 
+### 6a. 列表列头（`file-list-header/RowColumnLabels`）
+
+列表列头（名称 / 标签 / 大小 / 修改时间）每一列的右缘是一个 6 px 宽的列宽拖拽热区（`data-testid="column-resize-<列>"`，[RowColumnLabels.tsx](../src/renderer/components/file-list-header/RowColumnLabels.tsx)，拖拽逻辑在同目录的 [useColumnResizeGesture.ts](../src/renderer/components/file-list-header/useColumnResizeGesture.ts)）；热区本身透明，用户看到的是它正中 1 px 的分隔线（`data-testid="column-divider-<列>"`，主题 `divider` 色，上下各留 20% 不画）——列边界平时就看得见。指针悬停在这一列上、或这一列正在被拖动时，分隔线换成主题 `primary` 色（120 ms 过渡）；高亮跟的是鼠标事件而不是 pointer 事件，触摸屏点一下不会让它一直亮着。最右一列（按当前显示的列算：修改时间 → 大小 → 名称）的分隔线正好压在表头自己的边缘上，所以只在悬停 / 拖动时出现。列宽的本地预览与一次提交见 [docs/15 P2-10](./15-perf-audit.md)。
+
 ## 7. 内置上下文菜单(领域菜单)
 
 每个视角有自己的 entry 右键菜单:
@@ -162,7 +178,6 @@ Calendar 的共享类型、工具条与五档周期视图位于 [src/renderer/co
 
 ## 8. 已知取舍
 
-- 列宽可拖发现性差(默认透明 6px 热区);后续可加常驻分隔线
 - Mapique / TagCloud / KG 的 `preferences` 仍走 `whale.<view>.<id>` localStorage(非 redux-persist)
 - FolderViz 自带的 hidden / filter 等局部状态不受全局 viewDepth 影响
 - 9 个常规文件视角共用 `sort.key + sort.order`,但 TagCloud / KG 无 sort UI

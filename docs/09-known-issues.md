@@ -335,11 +335,11 @@ const nodeRequire = /* createRequire() */ undefined;
 
 ## 30. 测试在 jsdom 之前静态加载 MUI → Emotion 选到 SSR 包装,出现 ref / Grow 告警(2026-11-22)
 
-✅ **症状**:`CalendarView.test.tsx` / `EntryContextMenu.test.tsx` 在 `globalJsdom()` 之前就静态 `import` 被测组件,组件链带入 MUI;测试输出 `Function components cannot be given refs` / `Expected an element that can hold a ref` 以及 Grow / 过渡相关告警。生产构建与真实窗口没有这些告警。
+✅ **症状**:`CalendarView.test.tsx` / `EntryContextMenu.test.tsx` 在 `globalJsdom()` 之前就静态 `import` 被测组件,组件链带入 MUI;测试输出 `Function components cannot be given refs` / `Expected an element that can hold a ref` 以及 Grow / 过渡相关告警。生产构建与真实窗口没有这些告警。还有**不指向原因**的一种(2026-12-21,[TagCloudToolbar.test.tsx](../src/renderer/components/tag-cloud/TagCloudToolbar.test.tsx) 与 [TagCloudContextMenu.test.tsx](../src/renderer/components/tag-cloud/TagCloudContextMenu.test.tsx) 的头一版):`fireEvent.mouseDown` 按在 MUI `Select` 的组合框上,候选列表始终不打开——`SelectInput` 里那个带 ref 的 styled 元素没拿到 ref(`displayRef.current` 为 null),`handleMouseDown` 调过 `preventDefault()` 之后就地返回,什么都不报。
 
 **根因**:Emotion 在模块求值时根据 `typeof document` 选择实现;测试文件顶部的静态 import 先于 `before()` 里的 `globalJsdom()` 执行,于是选中 SSR 版 `withEmotionCache`(非 `forwardRef` 包装),之后 Tooltip / Menu / Select 再传 ref 就告警。这是测试装载顺序问题,不是组件实现问题。
 
-**守住它的代码**:测试把被测组件声明成 `let` 类型(`CalendarView` 另含被间接带入的 `IOActionsContextProvider`),在 `before()` 里 `globalJsdom()` 之后 `await import(...)`;并断言 `console.error` 捕获的上述两类 ref 告警在渲染后为空。生产组件不改 —— 浏览器 / Electron 中 DOM 始终先于 MUI 模块求值。
+**守住它的代码**:测试把被测组件声明成 `let` 类型(`CalendarView` 另含被间接带入的 `IOActionsContextProvider`),在 `before()` 里 `globalJsdom()` 之后 `await import(...)`;并断言 `console.error` 捕获的上述两类 ref 告警在渲染后为空。生产组件不改 —— 浏览器 / Electron 中 DOM 始终先于 MUI 模块求值。[TagCloudToolbar.test.tsx](../src/renderer/components/tag-cloud/TagCloudToolbar.test.tsx) 与 [TagCloudContextMenu.test.tsx](../src/renderer/components/tag-cloud/TagCloudContextMenu.test.tsx) 同样到 `before()` 里才加载组件(`createRequire(__filename)` 加 `require_('./…')`,与动态 `import` 等价)。
 
 **教训**:jsdom 测试的契约是"先建 DOM,再加载 MUI";文件顶部的静态 `import` 会绕过 `before()` 的时序。新增涉及 MUI 过渡组件的测试时,沿用动态 import,别为了 import 好看把顺序改回去。
 
@@ -367,7 +367,7 @@ const nodeRequire = /* createRequire() */ undefined;
 
 **根因**:主进程 `fs.watch` 把本次写盘也当外部变化回读,ExtensionHost 收到与刚写入内容完全相同的 `fileContent` 后重新下发,编辑器按“外部刷新”重建场景。
 
-**守住它的代码**:[ExtensionHost.tsx](../src/renderer/components/ExtensionHost.tsx) 用 `lastWrittenContentRef` 记录最近一次成功 `writeFileWithRevision` 的内容;仅当 `ready` 且新 `fileContent` 与记录不相等时才下发,保存成功后更新记录。出现不同内容时先作废旧自写快照再刷新,避免 B(自写)→C(外部)→B(外部) 把最后的 B 错当重复回读;切换文件或 `retryExtensionLoad` 时也会清空记录与旧 revision,重试后即使内容逐字相同也会重新下发。
+**守住它的代码**:宿主用 `lastWrittenContentRef` 记录最近一次成功 `writeFileWithRevision` 的内容([useHostEnvelopes.ts](../src/renderer/components/extension-host/useHostEnvelopes.ts) 下发前比较,[useExtensionSave.ts](../src/renderer/components/extension-host/useExtensionSave.ts) 写盘成功后更新,[useExtensionBoot.ts](../src/renderer/components/extension-host/useExtensionBoot.ts) 在 `retryExtensionLoad` 时清空);仅当 `ready` 且新 `fileContent` 与记录不相等时才下发。出现不同内容时先作废旧自写快照再刷新,避免 B(自写)→C(外部)→B(外部) 把最后的 B 错当重复回读;切换文件或 `retryExtensionLoad` 时也会清空记录与旧 revision,重试后即使内容逐字相同也会重新下发。
 
 **教训**:自写回读抑制要按“内容相等”而不是按路径或时间窗口:路径比较会漏掉同一文件的外部真实修改,时间窗口则依赖 fs 事件延迟;同时自写快照不能永久粘性,第一份不同内容必须将其作废,否则后续外部改回旧字节会被误吞。
 
@@ -416,7 +416,7 @@ const nodeRequire = /* createRequire() */ undefined;
 
 **根因**:`ext:writeFile` → `writeFileWithRevision` 若只做 allowedRoots 校验 + 修订备份 + 原子写、不校验目标文件是否仍存在,而 `atomicWriteText` 的 tmp + rename 只要求父目录存在,旧路径就会被重新创建。
 
-**守住它的代码**:`writeFileWithRevision` 在备份前用 `existsSync` 校验父目录与目标,缺失抛带路径的 `ENOENT`;渲染层 `ExtensionHost.handleSave` 的 catch 以 `extensionSaveError` 提示并保持 dirty。渲染层重命名成功后先关闭旧标签页(P1),主进程守卫兜住其他旧标签页 / 竞态路径。
+**守住它的代码**:`writeFileWithRevision` 在备份前用 `existsSync` 校验父目录与目标,缺失抛带路径的 `ENOENT`;渲染层 [useExtensionSave.ts](../src/renderer/components/extension-host/useExtensionSave.ts) 的 `handleSave` 捕获后以 `extensionSaveError` 提示并保持 dirty。渲染层重命名成功后先关闭旧标签页(P1),主进程守卫兜住其他旧标签页 / 竞态路径。
 
 **教训**:凡是"用户给定路径"的写入口,都要先确认该路径仍指向用户以为的对象——"写成功 = 文件存在"不成立于被删 / 被改名的路径。检查与写入之间的 TOCTOU 窗口无法完全消除,但把静默复活变成可见失败已经消灭了数据语义错误。
 
@@ -472,3 +472,59 @@ const nodeRequire = /* createRequire() */ undefined;
 - 回归测试:`scripts.test.ts` 的守卫用例多一段——把 `Get-FileHash` 换成一调用就抛错的函数(两侧都换),守卫仍要核对得上并放行。
 
 **教训**:"内置命令"分两种:编译进 DLL 的由引擎预加载,哪里都在;写在 psm1 里的脚本函数要靠模块自动加载,环境一坏就没了。交给用户机器上的 Windows PowerShell 去跑的脚本,只用编译 cmdlet 与 .NET,或者像 `Get-Sha256` 这样先试后补。测试这边:把实际结果写进断言消息,一条本地永远复现不了的失败才在 CI 日志里自己说出了原因;§39 的路径拼写教训要按"所有把临时目录登记为位置根的测试"整类排查,而不是只修当时红的那几条。
+
+## 41. jsdom 测试里的"假卡死"与测试进程末尾的游离报错(2026-12-20)
+
+✅ **症状**:三种,用例本身都没有问题。①一条渲染层测试"卡"了约 35 秒后以 `RangeError: Array buffer allocation failed` 失败,没有任何断言消息,看起来像组件陷入了渲染循环;②`npm test` 的输出里,`FileListHeader — workbench perspective` 与 `WinShareFolderPicker` 两个套件通过之后各挂着一条 `ReferenceError: window is not defined`(栈在 react-dom 的 `extractEvents$1`);③text-editor 的测试之间夹着 `TypeError: textRange(...).getClientRects is not a function`。
+
+**根因**:
+
+1. **是断言失败了,不是卡死**:`assert.equal(view.queryByRole('button', { name: 'Grid' }), null)` 在元素其实存在时,`node:assert` 会把"实际值"格式化进错误消息——对 jsdom 节点做 `util.inspect`,经 `ownerDocument.defaultView` 把整个 window 对象图都走一遍,字符串涨到内存耗尽。当时真实的原因只是写错了预期(折叠时 list / grid / gallery 本来就留在行内)。
+2. **定时器比 jsdom 活得久**:用例在点掉 MUI `Menu` / 关着 `Dialog` 的最后一步之后立刻结束,`after()` 拆掉 jsdom 的 `window`;菜单的退场过渡与还原焦点跑在定时器上,之后才触发一次 focus 事件,而 React 挂在(已卸载的)容器上的根监听还在,`extractEvents` 读全局 `window` 就抛了。报错落在套件之外,所以用例照样通过。
+3. **jsdom 没有布局**:`Range.prototype.getClientRects` 不存在。CodeMirror 在每次编辑后的测量请求里调它,异常被它自己的 `logException` 记下来(所以只在输出里多一行)。
+
+**守住它的代码**:
+
+- 断言"不存在"一律用布尔形式:`assert.ok(view.queryByRole(…) === null, '说明')`([FileListHeader.test.tsx](../src/renderer/components/FileListHeader.test.tsx) 的 `absent()` 帮手),失败时打印的是那句说明。
+- 打开过 MUI `Menu` / `Dialog` 的用例,结束前(或 `afterEach` 里)等它离开 DOM 再拆 jsdom:[FileListHeader.workbench.test.tsx](../src/renderer/components/FileListHeader.workbench.test.tsx)、[WinShareFolderPicker.test.tsx](../src/renderer/components/WinShareFolderPicker.test.tsx) 用 `await waitFor(() => assert.ok(!document.querySelector('[role="dialog"]')))`。
+- [text-editor/index.test.ts](../src/extensions/text-editor/index.test.ts) 在 `before` 里给 `Range.prototype.getClientRects` 补一个返回空列表的实现。
+- 记录调用的测试替身只断言次数。`assert.deepEqual(calls.focus, [[]])` 里那个"空数组"其实装着 React 的 focus 事件:断言失败时事件对象连同 DOM 被格式化进错误消息,又是症状①那 35 秒的 `RangeError`([DescriptionField.test.tsx](../src/renderer/components/properties-tray/DescriptionField.test.tsx) 改成 `assert.equal(calls.focus?.length, 1)`)。
+- 带 `autoFocus` 输入框的组件,`after()` 拆 jsdom 之前先让定时器落地(`await new Promise((resolve) => setTimeout(resolve, 20))`):jsdom 的 `focus()` 会挂一个 0 ms 的选区更新定时器([EntryHeader.test.tsx](../src/renderer/components/properties-tray/EntryHeader.test.tsx) 的重命名框),用例结束后它才触发,就是根因 2 那条游离报错——哪怕用例里没开过菜单。只靠 `renderHook` 的 hook 测试也一样,[useMentionComposer.test.tsx](../src/renderer/components/share-messages/useMentionComposer.test.tsx) 与 [Composer.test.tsx](../src/renderer/components/share-messages/Composer.test.tsx) 的 `after()` 原先直接拆 jsdom,三条用例里 `focus()` 挂上的 `select` / `selectionchange` 定时器要等整个文件跑完才触发,套件通过之后挂着同样的报错,拆之前同样先 `await new Promise((resolve) => setTimeout(resolve, 0))`。
+
+**教训**:jsdom 测试"超时 + 分配失败",先把它当成一条消息格式化失败的断言——换成布尔断言重跑,真正的原因立刻出现,不要先去怀疑渲染循环。测试进程末尾的游离报错不是噪音的"无害背景":它们和真正的未捕获异常在日志里长得一样,出现一条就该就地清掉。
+
+## 42. 以 memo 对象为依赖的 effect 会在每次 push 之后清空撤销栈(2026-12-21)
+
+✅ **症状**:地图视角里拖动 marker 或点地图改位置之后,提示条上的「撤销」一直是灰的,按下没有反应。拆分 `MapiqueView.tsx`(docs/19 P3-30)给 [useGeoUndo.ts](../src/renderer/components/mapique/useGeoUndo.ts) 写测试时暴露;不是拆分引入的——原文件里就是这个写法,只是此前没有任何测试按过撤销。
+
+**根因**:[useUndoStack.ts](../src/renderer/hooks/useUndoStack.ts) 返回的对象带着 `canUndo` 这个快照,所以**栈长度一变它就换一个新对象**(否则按钮不会随压栈变亮)。「换目录时清空撤销栈」的 effect 写成了依赖 `undoStack` 这个对象:每次 `push` → 新对象 → effect 重跑 → `clear()`。栈在压入的同一轮提交里就被清掉,撤销永远弹不出东西。
+
+**守住它的代码**:effect 只依赖引用稳定的 `clear` 与 `currentDirectoryPath`([useGeoUndo.ts](../src/renderer/components/mapique/useGeoUndo.ts) `:66-68`);`useUndoStack.ts` 的头注释写明 effect 可以依赖单个函数、不能依赖对象本身。[useGeoUndo.test.tsx](../src/renderer/components/mapique/useGeoUndo.test.tsx) 按「改 → 撤销」整条链验证恢复旧坐标(原先没有坐标的则清除),[useUndoStack.hook.test.tsx](../src/renderer/hooks/useUndoStack.hook.test.tsx) 守住对象身份的规则。
+
+**教训**:把状态连同操作打包成一个 memo 对象返回时,对象身份会随状态变化——**effect 的依赖数组里只放其中引用稳定的函数**。一个「只在 X 变化时清空」的 effect,依赖里一旦混进会随每次写入变化的东西,清空就跟着每次写入走,而现象(按钮灰着)看起来完全像是压栈没生效。给搬出来的模块补的第一批测试,应该把「写入 → 撤销」这类跨两次渲染的链走一遍:单看每一步都对的代码,连起来可能是空的。
+
+## 43. 测试文件顶部的静态 import 抢先初始化了应用自己的 i18n(2026-12-21)
+
+✅ **症状**:给留言面板拆出来的 `TrayNotes` / `MessageBoard`(docs/19 P3-31)写共置测试,两条用例报 `Unable to find an element with the text: 2 more messages`——「显示更多」那一行渲染出来了,文案却不是测试给的那一句。测试自己在 `before()` 里的 `i18next.init({ resources: … })` 跑了,没有任何报错。
+
+**根因**:两个测试文件顶部为了读常量写了 `import { CARD_NOTES_SHOWN } from '../ShareMessageNotes'`。`ShareMessageNotes.tsx` 引 `-/services/format`,后者引应用自己的 [i18n.ts](../src/renderer/i18n.ts)——它在模块求值时就对 i18next 的默认实例调 `init()`(`lng: 'en'`、`defaultNS: 'common'`)。测试文件的静态 import 先于 `before()` 执行;对一个已初始化的实例再 `init`,传进去的 `resources` 不会被采用,于是组件里的 `t()` 用的是应用那一次装进去的英文 `common`(找不到的键回落成键名),而不是测试准备的那一份文案。
+
+**守住它的代码**:渲染层测试里,凡会(经任何一层)带入 `-/i18n` 的模块都不在顶部静态 import——声明成 `let`,在 `before()` 里测试自己的 i18n 初始化之后再 `await import(...)`;或者在模块边界把 `-/i18n` 换成测试用的实例(`inject('-/i18n', { __esModule: true, default: i18next })`,见 [useGanttExport.test.tsx](../src/renderer/components/gantt/useGanttExport.test.tsx))。[TrayNotes.test.tsx](../src/renderer/components/share-messages/TrayNotes.test.tsx) 与 [MessageBoard.test.tsx](../src/renderer/components/share-messages/MessageBoard.test.tsx) 现在这样取 `CARD_NOTES_SHOWN` / `BOARD_CARDS_SHOWN`。
+
+**教训**:这是 §30(Emotion 在 `globalJsdom()` 之前被求值)同一类问题的另一面——**模块求值时的副作用跟着 import 顺序走**,而 `init()` 这类"第二次调用悄悄不生效"的 API 不会报错。jsdom 测试里"文案不对 / 是键名"先查 import 顺序,不要去改组件。
+
+## 44. 给拆出来的模块写共置测试:模块命名空间、类型写法与 global-jsdom 的全局(2026-12-21)
+
+✅ **症状**:给目录树拆出来的模块([docs/19](./19-code-audit.md) P3-35)写共置测试时接连踩到五类问题:(1) `<TreeDialogs />` 报 `Error: Element type is invalid: expected a string (for built-in components) or a class/function (for composite components) but got: object`;(2) `typeof import('./useDirectoryTreeActions').DirectoryTreeActionsOptions` 报 `TS2694 … has no exported member`,而单文件运行器里这些测试全绿;(3) 行上的原生拖拽用例什么都没发生,也没有报错;(4) MUI `Dialog` / `Snackbar` 关掉之后,断言"已经不在 DOM 里"失败;(5) 断言 `MuiAlert-standardSuccess`、`MuiFolderOpenIcon-root` 找不到元素。
+
+**根因**:(1) `require_('./TreeDialogs')` 拿到的是模块命名空间对象,不是组件;(2) `typeof import('x')` 是模块命名空间**对象**的类型,上面只有导出的值——interface / type alias 不在它上面;而 `scripts/run-tests.cjs` 和照它写的单文件运行器都是 `TS_NODE_TRANSPILE_ONLY=true`,类型错不会让测试变红;(3) `globalJsdom()` 之后裸写的 `CustomEvent` 仍是 Node 自己的那个(`globalThis.CustomEvent === window.CustomEvent` 为 false),行组件的处理函数里 `window.dispatchEvent(new CustomEvent(…))` 抛出的错被 React 与 jsdom 吞掉;(4) 关闭有退出过渡,`rerender` 之后那一帧元素还在;(5) `Alert` 在 `variant="filled"` 下 class 是 `MuiAlert-colorSuccess` / `MuiAlert-colorError`(没有 `standard*`),MUI 图标没有按图标名分的 class,只有 `data-testid="FolderOpenIcon"` 这样的 test id。
+
+**守住它的代码**:
+
+- 模块用 `require_('./X')` 或 `await import('./X')` 取到之后,JSX 里写 `<X.Component />`。要模块里的**类型**写 `import('./X').TypeName`,要**值**的类型写 `typeof import('./X').valueName`;`typeof import('./X').TypeName` 与 `type A = typeof import('./X'); A['TypeName']` 都会报错。
+- 要在测试里触发 `new CustomEvent(…)` 的组件,`globalJsdom()` 之后写 `globalThis.CustomEvent = window.CustomEvent`,`after` 里还原([TreeRows.test.tsx](../src/renderer/components/directory-tree/TreeRows.test.tsx))。
+- 断言"已经离开 DOM"一律写成 `await rtl.waitFor(() => { assert.ok(screen.queryByRole('dialog') === null, '说明'); })`(§41 的可照抄写法,[TreeDialogs.test.tsx](../src/renderer/components/directory-tree/TreeDialogs.test.tsx)、[TreeNotice.test.tsx](../src/renderer/components/directory-tree/TreeNotice.test.tsx))。
+- `rtl` 上没有 `getComputedStyle` 与 `createEvent.doubleClick`:用 `window.getComputedStyle` 与 `rtl.fireEvent.doubleClick`。
+- 共置测试写完先跑 `npx tsc -p tsconfig.web.json --noEmit`,再算绿。
+
+**教训**:`transpile-only` 下测试通过只说明运行时对,类型是另一条门。模块命名空间既不是组件、也不是类型空间——两种取法固定成上面的写法,不要靠试。

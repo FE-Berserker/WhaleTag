@@ -107,7 +107,7 @@ context 暴露:
 
 - 工具栏 Refresh 按钮旁 spinner(loading 状态)
 - FileList 容器半透明 Backdrop(loading 期间)
-- **FileList 内容区顶部 `<Alert severity="warning">`**([FileList.tsx](../src/renderer/components/FileList.tsx) 的 `recursiveTruncated` 分支):**在 header 之上、各视角 body 之上，对所有视角统一显示**；各视角根组件无需重复渲染 Alert。
+- **FileList 内容区顶部 `<Alert severity="warning">`**([FileListBanners.tsx](../src/renderer/components/file-list/FileListBanners.tsx) 的 `recursiveTruncated` 分支):**在 header 之上、各视角 body 之上，对所有视角统一显示**；各视角根组件无需重复渲染 Alert。
 - Mapique 的 in-flight loading 经 FileList 的 `loading` prop 透传
 
 ## 8. 工具栏 Slider
