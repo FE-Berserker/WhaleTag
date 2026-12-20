@@ -180,9 +180,10 @@ unset ELECTRON_RUN_AS_NODE  # required; a leftover value turns Electron into pla
 npm run dev
 ```
 
-This builds the main process and extensions, watches main, serves the renderer
-on `http://localhost:4002`, and launches Electron through `electronmon`. Renderer changes
-hot-reload; main-process changes restart Electron.
+This builds the main process and the extensions (as development builds), watches main and
+extensions, serves the renderer on `http://localhost:4002`, and launches Electron through
+`electronmon`. Renderer changes hot-reload; main-process changes restart Electron; extension
+changes rebuild automatically, and an open extension tab picks them up on `Ctrl+R`.
 
 ### Build and package
 
@@ -351,9 +352,9 @@ unset ELECTRON_RUN_AS_NODE  # 必须清理，否则 Electron 会退化成纯 Nod
 npm run dev
 ```
 
-该命令先构建主进程与扩展，再 watch 主进程，在 `http://localhost:4002` 启动渲染层
-dev server，并通过 `electronmon` 启动 Electron。渲染层保存后热重载，主进程改动会重启
-Electron。
+该命令先构建主进程与扩展（扩展为 development 构建），再 watch 主进程与扩展，在
+`http://localhost:4002` 启动渲染层 dev server，并通过 `electronmon` 启动 Electron。渲染层保存后热重载，
+主进程改动会重启 Electron，扩展改动会自动重建——已打开的扩展标签需按 `Ctrl+R` 才会加载新产物。
 
 ### 构建与打包
 

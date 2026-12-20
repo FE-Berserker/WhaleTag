@@ -28,7 +28,7 @@ Whale：本地优先、离线、隐私安全的 Electron 文件管理与打标�
 - 框架：Node 内建 `node:test`（`import { describe, it } from 'node:test'`），断言用 `node:assert/strict`，经 Electron `--test` 执行。
 - **共置**：测试文件 `foo.test.ts` 放在被测文件旁边，不集中建 tests/ 目录。
 - **自动发现 + 并行**：`scripts/run-tests.cjs` 扫描 `src/` 与 `scripts/` 下所有 `*.test.ts(x)`，新增测试文件**无需登记清单**（旧的手工清单曾漏 8 个文件，勿走回头路）。runner 默认 `--test-concurrency = min(8, ceil(cpu/2))`，4 分钟无输出即树杀并自动改串行重跑（30 分钟硬上限）；测试之间不要共享进程级状态（端口用 `listen(0)`，临时目录用 `mkdtemp`）。
-- 现状 255 个测试文件（2026-12），覆盖 main/renderer/shared/extensions/scripts 五层；具体 suites / tests 数以 `npm test` 输出为准。
+- 现状 264 个测试文件（2026-12），覆盖 main/renderer/shared/extensions/scripts 五层；具体 suites / tests 数以 `npm test` 输出为准。
 - **renderer 测试**：jsdom 在 `before` 里用 `globalJsdom()` 创建的测试文件，必须在其后**动态** `await import('@testing-library/react')`（静态 import 会让 react-dom 在 DOM 出现前加载，按键事件走 IE8 兼容分支并报 `attachEvent is not a function`）。
 
 ## 目录职责
