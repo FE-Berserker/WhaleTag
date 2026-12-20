@@ -1,54 +1,41 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useMemo, useState } from 'react';
 import {
   Box,
-  Chip,
   Divider,
   IconButton,
   Stack,
-  TextField,
   Toolbar,
   Tooltip,
   Typography,
 } from '@mui/material';
 import CloseIcon from '@mui/icons-material/Close';
-import LaunchIcon from '@mui/icons-material/Launch';
-import DeleteIcon from '@mui/icons-material/Delete';
-import EditIcon from '@mui/icons-material/Edit';
-import EditNoteIcon from '@mui/icons-material/EditNote';
 import { useTranslation } from 'react-i18next';
-import { useDispatch, useSelector } from 'react-redux';
+import { useSelector } from 'react-redux';
 
 import type { DirEntry } from '../../shared/ipc-types';
-import type { SidecarMeta } from '../../shared/whale-meta';
 import { RootState } from '-/reducers';
 import { COLUMN_HEADER_HEIGHT } from '-/theme';
-import { setTagColor } from '-/reducers/settings';
-import { pickTagColor } from '../domain/tag-colors';
-import { useTagMetaContext } from '-/hooks/TagMetaContextProvider';
-import { useIOActionsContext } from '-/hooks/IOActionsContextProvider';
-import ThumbIcon from '-/components/ThumbIcon';
-import InlineTagInput from '-/components/InlineTagInput';
 import TagMetaDialog from '-/components/TagMetaDialog';
 import { usePeriodTagDialog } from '-/components/PeriodTagDialog';
 import { QuickAddRows } from './properties-tray/QuickAddRows';
-import ShareMessages from './ShareMessages';
 import { formatSize, formatDate } from '-/services/format';
 import { useDirectoryContent } from '-/hooks/DirectoryContentContextProvider';
 import { useCurrentLocationContext } from '-/hooks/CurrentLocationContextProvider';
 import { useShareRole } from '-/hooks/useShareRole';
+import { useTagMetaContext } from '-/hooks/TagMetaContextProvider';
+import { useIOActionsContext } from '-/hooks/IOActionsContextProvider';
 import { fileInSharedFolder } from '-/domain/share-network';
-import { stripTagsFromName } from '-/services/tags';
-import { outlinedTagChipSx } from '-/services/tag-display';
 import { useTagDisplayLabels } from '-/hooks/useTagDisplayLabels';
-import { isImeComposing } from './ime-guard';
-import {
-  withSingleRating,
-  withSingleQuadrant,
-  withSingleFromValues,
-  normalizeSmartTags,
-  isAnyDateShapeTag,
-  resolveInputTag,
-} from '../../shared/smart-tags';
+import { useTagActions } from './properties-tray/useTagActions';
+import { useTrayResize, MAX_WIDTH, MIN_WIDTH } from './properties-tray/useTrayResize';
+import { useTrayEditBuffers } from './properties-tray/useTrayEditBuffers';
+import { commonTagsOf } from './properties-tray/visible-tags';
+import { EntryHeader } from './properties-tray/EntryHeader';
+import { TagSection, EditTagChips } from './properties-tray/TagSection';
+import { DescriptionField } from './properties-tray/DescriptionField';
+import { FileMessages } from './properties-tray/FileMessages';
+import { EntryActions } from './properties-tray/EntryActions';
+import { MultiSelectBody } from './properties-tray/MultiSelectBody';
 
 interface PropertiesTrayProps {
   entries: DirEntry[];
@@ -61,147 +48,6 @@ interface PropertiesTrayProps {
   onDelete: (entry: DirEntry) => void;
   /** Failure sink for silent-on-success saves (description blur-save). */
   onError?: (msg: string) => void;
-}
-
-const MIN_WIDTH = 260;
-const MAX_WIDTH = 600;
-const RESIZE_KEYBOARD_STEP = 10;
-
-/** Apply the per-file save guards (readOnly, dup detection) once, share between
- *  the per-tag add/remove and the smart-tag / rating / workflow / quadrant
- *  quick-add rows so they all stay consistent. Also auto-assigns a color to
- *  freshly added tags (round-robin via pickTagColor) so the chip renders with
- *  its color on the same render instead of flashing the default outlined
- *  look until the TagMetaContextProvider's useEffect catches up. */
-function useTagActions({
-  entries,
-  readOnly,
-  tagsByName,
-  descByName,
-  save,
-  saveMany,
-  onError,
-}: {
-  entries: DirEntry[];
-  readOnly: boolean;
-  tagsByName: Map<string, string[]>;
-  descByName: Map<string, string>;
-  save: (entry: DirEntry, meta: SidecarMeta) => Promise<void>;
-  saveMany: (updates: { entry: DirEntry; meta: SidecarMeta }[]) => Promise<void>;
-  /** Failure sink — the quick-add rows call these actions fire-and-forget. */
-  onError?: (msg: string) => void;
-}) {
-  const dispatch = useDispatch();
-  const tagColors = useSelector(
-    (s: RootState) => s.settings?.tagColors ?? {}
-  );
-  const ensureColored = useCallback(
-    (tag: string) => {
-      if (!tagColors[tag]) {
-        dispatch(setTagColor(tag, pickTagColor(tag, tagColors)));
-      }
-    },
-    [dispatch, tagColors]
-  );
-
-  /** Replace the tags of every targeted entry with `nextTags(current)`. */
-  const applyToTargets = useCallback(
-    async (nextTags: (current: string[]) => string[]) => {
-      if (entries.length === 0 || readOnly) return;
-      const updates = entries
-        .map((entry) => {
-          const current = tagsByName.get(entry.path) ?? [];
-          const next = nextTags(current);
-          if (next === current) return null;
-          const description = descByName.get(entry.path);
-          return {
-            entry,
-            meta: {
-              tags: next,
-              ...(description ? { description } : {}),
-            },
-          };
-        })
-        .filter(Boolean) as { entry: DirEntry; meta: SidecarMeta }[];
-      if (updates.length === 0) return;
-      try {
-        if (entries.length === 1) {
-          // Single: avoid the merge path — saveMany exists but is one IPC round
-          // trip less if we go straight to `save` for the common single-file case.
-          await save(updates[0].entry, updates[0].meta);
-        } else {
-          await saveMany(updates);
-        }
-      } catch (e) {
-        // Every quick-add row calls these actions as `void tagActions.x(...)`,
-        // so an unhandled rejection here used to be completely invisible: the
-        // chip simply did not change. Report through the tray's notice sink.
-        onError?.(e instanceof Error ? e.message : String(e));
-      }
-    },
-    [entries, readOnly, tagsByName, descByName, save, saveMany, onError]
-  );
-
-  return {
-    addTag: (tag: string) => {
-      // Resolve relative date input at action time; no minute subscription is
-      // needed while the tray is idle.
-      const now = new Date();
-      ensureColored(tag);
-      return applyToTargets((current) => {
-        // Resolve user input through `resolveInputTag`:
-        //   - `today` / `tomorrow` / `nextWeek` / etc. → compact `20260704` / ...
-        //   - `month-202606` / `today-20260704` → compact `202606` / `20260704`
-        //   - `in-progress` / `urgent-important` → unchanged (resolved tokens)
-        //   - `vacation` / `idea` → unchanged (plain tags)
-        // Then apply exclusion if the resolved tag is in the date family — the
-        // date family is exclusive (last-wins) so two date tags in the same file
-        // would always collapse to one. The period family excludes separately.
-        const resolved = resolveInputTag(tag, now);
-        if (current.includes(resolved)) return current;
-        if (isAnyDateShapeTag(resolved)) {
-          return normalizeSmartTags([...current, resolved]);
-        }
-        return [...current, resolved];
-      });
-    },
-    addSmartTag: (tag: string) => {
-      ensureColored(tag);
-      return applyToTargets((current) =>
-        current.includes(tag)
-          ? current
-          : normalizeSmartTags([...current, tag])
-      );
-    },
-    setRating: (tag: string) => {
-      ensureColored(tag);
-      return applyToTargets((current) => withSingleRating([...current, tag]));
-    },
-    setWorkflow: (tag: string, stageValues: string[]) => {
-      ensureColored(tag);
-      return applyToTargets((current) =>
-        withSingleFromValues([...current, tag], stageValues)
-      );
-    },
-    setQuadrant: (tag: string) => {
-      ensureColored(tag);
-      return applyToTargets((current) => withSingleQuadrant([...current, tag]));
-    },
-    setPeriod: (period: string) => {
-      // Period tag is its own exclusive family — `normalizeSmartTags` collapses
-      // any prior period tag on the file to the newly-confirmed one. The
-      // dialog (PeriodTagDialog) is opened by the caller; this action only
-      // owns the write side, mirroring how `addSmartTag` / `setRating` etc.
-      // skip any picker UI.
-      ensureColored(period);
-      return applyToTargets((current) => {
-        if (current.includes(period)) return current;
-        return normalizeSmartTags([...current, period]);
-      });
-    },
-    removeTag: (tag: string) =>
-      applyToTargets((current) => current.filter((t) => t !== tag)),
-  };
 }
 
 export default function PropertiesTray({
@@ -239,35 +85,20 @@ export default function PropertiesTray({
     (s: RootState) => s.settings?.tagShape ?? 'rounded'
   );
 
-  const [desc, setDesc] = useState('');
-  const [renaming, setRenaming] = useState(false);
-  const [newName, setNewName] = useState('');
   // Which tag is having its metadata (color + description) edited via the
   // shared TagMetaDialog. Mirrors the right-click flow from TagLibrary so
   // there's one dialog surface for both entry points.
   const [editingTag, setEditingTag] = useState<string | null>(null);
-  type ResizeDrag = {
-    element: HTMLElement;
-    pointerId: number;
-    startX: number;
-    startWidth: number;
-    fallbackListeners?: {
-      pointerUp: (event: PointerEvent) => void;
-      pointerCancel: (event: PointerEvent) => void;
-    };
-  };
-  const resizingRef = useRef<ResizeDrag | null>(null);
-  const [previewWidth, setPreviewWidth] = useState<number | null>(null);
-
-  // Guard against persisted widths from before MIN_WIDTH/MAX_WIDTH existed or
-  // any out-of-band state. During a drag only the local preview changes; the
-  // caller's persisted setting is committed once on pointerup.
-  const effectiveWidth = Math.max(MIN_WIDTH, Math.min(MAX_WIDTH, width));
-  const displayedWidth = previewWidth ?? effectiveWidth;
+  const {
+    displayedWidth,
+    handleResizeKeyDown,
+    startResize,
+    previewResize,
+    finishResize,
+  } = useTrayResize({ width, onWidthChange });
 
   const single = entries.length === 1 ? entries[0] : null;
-  const selectionKey = single?.path ?? null;
-  const singleName = single?.name;
+
   // The message panel goes with a file inside the shared folder: a share's
   // messages are about those, and the main process answers any other with an
   // error.
@@ -276,44 +107,35 @@ export default function PropertiesTray({
     currentLocation != null &&
     shareRole != null &&
     fileInSharedFolder(shareRole, currentLocation.path, single.path);
-
-  // The edit buffers belong to the selected entry, not to the latest refresh.
-  // `entries` and `descByName` take new identities on every directory refresh
-  // (any tag save, an external file change), so resetting on them threw away a
-  // typed description and closed a half-typed rename the moment the list
-  // refreshed. Reset only when the selection moves to another entry, or away
-  // from the single selection.
-  const selectionKeyRef = useRef<string | null>(null);
-  useEffect(() => {
-    if (selectionKeyRef.current === selectionKey) return;
-    selectionKeyRef.current = selectionKey;
-    setRenaming(false);
-    if (selectionKey === null) return;
-    setDesc(descByName.get(selectionKey) ?? '');
-    setNewName(stripTagsFromName(singleName ?? ''));
-  }, [selectionKey, descByName, singleName]);
-
-  // Same entry, refreshed metadata (a save elsewhere, undo, an external
-  // change): follow the stored description — unless the user is inside the
-  // field, where their unsaved text must win.
-  const descFocusedRef = useRef(false);
-  useEffect(() => {
-    if (selectionKey === null || descFocusedRef.current) return;
-    setDesc(descByName.get(selectionKey) ?? '');
-  }, [selectionKey, descByName]);
+  const {
+    desc,
+    setDesc,
+    renaming,
+    setRenaming,
+    newName,
+    setNewName,
+    handleRenameStart,
+    handleRenameCommit,
+    handleSaveDescription,
+    handleDescFocus,
+    handleDescBlur,
+  } = useTrayEditBuffers({
+    single,
+    readOnly,
+    descByName,
+    save,
+    renameEntry,
+    onError,
+  });
 
   // Tags shown in the chip row:
   //  - single selection: every tag of that file
   //  - multi-select: only tags shared by every selected file (the bulk edit
   //    surface; per-file-only tags aren't a meaningful common denominator)
-  const commonTags = useMemo(() => {
-    if (entries.length === 0) return [];
-    const tagSets = entries.map((e) => new Set(tagsByName.get(e.path) ?? []));
-    return Array.from(tagSets[0]).filter((tag) =>
-      tagSets.every((set) => set.has(tag))
-    );
-  }, [entries, tagsByName]);
-
+  const commonTags = useMemo(
+    () => commonTagsOf(entries, tagsByName),
+    [entries, tagsByName]
+  );
   const visibleTags = single
     ? tagsByName.get(single.path) ?? []
     : commonTags;
@@ -338,29 +160,6 @@ export default function PropertiesTray({
   // with the other quick-add rows.
   const { openDialog: openPeriodDialog } = usePeriodTagDialog();
 
-  const handleSaveDescription = useCallback(async () => {
-    if (!single) return;
-    const current = descByName.get(single.path) ?? '';
-    if (desc.trim() === current.trim()) return;
-    try {
-      await save(single, { description: desc.trim() });
-    } catch (e) {
-      // Blur-save is otherwise silent — a failure must surface somewhere
-      // (and must not become an unhandled rejection from onBlur).
-      onError?.(e instanceof Error ? e.message : String(e));
-    }
-  }, [single, desc, descByName, save, onError]);
-
-  // Focus lives in a ref because the store-following effect reads it when a
-  // refresh lands, which is not tied to a re-render of this component.
-  const handleDescFocus = useCallback(() => {
-    descFocusedRef.current = true;
-  }, []);
-  const handleDescBlur = useCallback(() => {
-    descFocusedRef.current = false;
-    void handleSaveDescription();
-  }, [handleSaveDescription]);
-
   const handleAddTag = useCallback(
     (tag: string) => {
       void tagActions.addTag(tag);
@@ -373,150 +172,6 @@ export default function PropertiesTray({
       void tagActions.removeTag(tag);
     },
     [tagActions]
-  );
-
-  const handleRenameStart = useCallback(() => {
-    if (!single) return;
-    setNewName(stripTagsFromName(single.name));
-    setRenaming(true);
-  }, [single]);
-
-  const handleRenameCommit = useCallback(async () => {
-    if (!single || readOnly) return;
-    const trimmed = newName.trim();
-    if (!trimmed || trimmed === stripTagsFromName(single.name)) {
-      setRenaming(false);
-      return;
-    }
-    try {
-      await renameEntry(single.path, trimmed);
-      setRenaming(false);
-    } catch (e) {
-      onError?.(e instanceof Error ? e.message : String(e));
-      // Keep the context notification and reset input on failure.
-      setNewName(stripTagsFromName(single.name));
-      setRenaming(false);
-    }
-  }, [single, readOnly, newName, renameEntry, onError]);
-
-  const previewResize = useCallback((e: React.PointerEvent<HTMLElement>) => {
-    const drag = resizingRef.current;
-    if (!drag || drag.pointerId !== e.pointerId) return;
-    const delta = drag.startX - e.clientX;
-    setPreviewWidth(
-      Math.max(MIN_WIDTH, Math.min(MAX_WIDTH, drag.startWidth + delta))
-    );
-  }, []);
-
-  const finishResize = useCallback(
-    (
-      e: Pick<PointerEvent, 'pointerId' | 'clientX'>,
-      commit: boolean,
-      releaseCapture = true
-    ) => {
-      const drag = resizingRef.current;
-      if (!drag || drag.pointerId !== e.pointerId) return;
-      const delta = drag.startX - e.clientX;
-      const finalWidth = Math.max(
-        MIN_WIDTH,
-        Math.min(MAX_WIDTH, drag.startWidth + delta)
-      );
-      if (drag.fallbackListeners) {
-        window.removeEventListener(
-          'pointerup',
-          drag.fallbackListeners.pointerUp
-        );
-        window.removeEventListener(
-          'pointercancel',
-          drag.fallbackListeners.pointerCancel
-        );
-        drag.fallbackListeners = undefined;
-      }
-      resizingRef.current = null;
-      setPreviewWidth(null);
-      if (releaseCapture) {
-        try {
-          drag.element.releasePointerCapture(drag.pointerId);
-        } catch {
-          // Capture may already have been released by the browser.
-        }
-      }
-      if (commit && finalWidth !== drag.startWidth) {
-        onWidthChange(finalWidth);
-      }
-    },
-    [onWidthChange]
-  );
-
-  const startResize = useCallback(
-    (e: React.PointerEvent<HTMLElement>) => {
-      if (resizingRef.current) return;
-      e.preventDefault();
-      const element = e.currentTarget;
-      const drag: ResizeDrag = {
-        element,
-        pointerId: e.pointerId,
-        startX: e.clientX,
-        startWidth: effectiveWidth,
-      };
-      resizingRef.current = drag;
-      try {
-        element.setPointerCapture(e.pointerId);
-      } catch {
-        // Without capture, only this gesture's up/cancel needs a window
-        // fallback. Moves still preview locally through the handle.
-        const pointerUp = (event: PointerEvent) => finishResize(event, true);
-        const pointerCancel = (event: PointerEvent) =>
-          finishResize(event, false);
-        drag.fallbackListeners = { pointerUp, pointerCancel };
-        window.addEventListener('pointerup', pointerUp);
-        window.addEventListener('pointercancel', pointerCancel);
-      }
-    },
-    [effectiveWidth, finishResize]
-  );
-
-  const handleResizeKeyDown = useCallback(
-    (e: React.KeyboardEvent<HTMLElement>) => {
-      // The tray lives inside FileList's keyboard container. Keep list-level
-      // open/delete/rename/view shortcuts away from the focused separator;
-      // Tab still keeps its native focus traversal below.
-      if (!e.ctrlKey && !e.metaKey && !e.altKey) e.stopPropagation();
-      if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
-      e.preventDefault();
-      const delta =
-        e.key === 'ArrowLeft' ? RESIZE_KEYBOARD_STEP : -RESIZE_KEYBOARD_STEP;
-      onWidthChange(
-        Math.max(MIN_WIDTH, Math.min(MAX_WIDTH, effectiveWidth + delta))
-      );
-    },
-    [effectiveWidth, onWidthChange]
-  );
-
-  useEffect(
-    () => () => {
-      const drag = resizingRef.current;
-      resizingRef.current = null;
-      if (drag) {
-        if (drag.fallbackListeners) {
-          window.removeEventListener(
-            'pointerup',
-            drag.fallbackListeners.pointerUp
-          );
-          window.removeEventListener(
-            'pointercancel',
-            drag.fallbackListeners.pointerCancel
-          );
-          drag.fallbackListeners = undefined;
-        }
-        try {
-          drag.element.releasePointerCapture(drag.pointerId);
-        } catch {
-          // The element may already have lost capture during unmount.
-        }
-      }
-    },
-    []
   );
 
   if (entries.length === 0) return null;
@@ -590,52 +245,18 @@ export default function PropertiesTray({
       <Box sx={{ flex: 1, minHeight: 0, overflow: 'auto', p: 2 }}>
         {single ? (
           <Stack spacing={2}>
-            <Stack direction="row" spacing={1.5} sx={{ alignItems: 'center' }}>
-              <Box sx={{ flexShrink: 0, lineHeight: 0 }}>
-                <ThumbIcon entry={single} thumbCache={thumbCache} size={48} />
-              </Box>
-              <Box sx={{ minWidth: 0, flex: 1, overflow: 'hidden' }}>
-                {renaming ? (
-                  <TextField
-                    size="small"
-                    fullWidth
-                    autoFocus
-                    value={newName}
-                    onChange={(e) => setNewName(e.target.value)}
-                    onKeyDown={(e) => {
-                      if (isImeComposing(e)) return;
-                      if (e.key === 'Enter') void handleRenameCommit();
-                      if (e.key === 'Escape') {
-                        setRenaming(false);
-                        setNewName(stripTagsFromName(single.name));
-                      }
-                    }}
-                    onBlur={handleRenameCommit}
-                    disabled={readOnly}
-                  />
-                ) : (
-                  <Typography variant="subtitle2" noWrap>
-                    {stripTagsFromName(single.name)}
-                  </Typography>
-                )}
-                <Typography variant="caption" color="text.secondary" noWrap>
-                  {single.isDirectory ? t('folder') : t('file')}
-                </Typography>
-              </Box>
-              {!renaming && (
-                <Tooltip title={t('rename')}>
-                  <span>
-                    <IconButton
-                      size="small"
-                      onClick={handleRenameStart}
-                      disabled={readOnly}
-                    >
-                      <EditIcon fontSize="small" />
-                    </IconButton>
-                  </span>
-                </Tooltip>
-              )}
-            </Stack>
+            <EntryHeader
+              single={single}
+              thumbCache={thumbCache}
+              renaming={renaming}
+              newName={newName}
+              readOnly={readOnly}
+              t={t}
+              setRenaming={setRenaming}
+              setNewName={setNewName}
+              handleRenameStart={handleRenameStart}
+              handleRenameCommit={handleRenameCommit}
+            />
 
             <Stack spacing={0.5}>
               <MetaRow label={t('size')} value={single.isFile ? formatSize(single.size) : '-'} />
@@ -648,22 +269,15 @@ export default function PropertiesTray({
 
             <Divider />
 
-            <Box>
-              <Typography variant="caption" color="text.secondary">
-                {t('tags')}
-              </Typography>
-              <Box sx={{ mt: 0.5 }}>
-                <InlineTagInput
-                  tags={visibleTags}
-                  tagColors={tagColors}
-                  groups={tagGroups}
-                  t={t}
-                  onAdd={handleAddTag}
-                  onRemove={handleRemoveTag}
-                  readOnly={readOnly}
-                />
-              </Box>
-            </Box>
+            <TagSection
+              tags={visibleTags}
+              tagColors={tagColors}
+              groups={tagGroups}
+              t={t}
+              onAdd={handleAddTag}
+              onRemove={handleRemoveTag}
+              readOnly={readOnly}
+            />
 
             <QuickAddRows
               readOnly={readOnly}
@@ -679,135 +293,52 @@ export default function PropertiesTray({
                 right-click flow). The chip's color reflects the current
                 per-tag color so the user can see at a glance which tags
                 need editing. */}
-            {visibleTags.length > 0 && (
-              <Box>
-                <Stack
-                  direction="row"
-                  spacing={0.5}
-                  sx={{ alignItems: 'center', mb: 0.5 }}
-                >
-                  <EditNoteIcon fontSize="small" color="action" />
-                  <Typography variant="caption" color="text.secondary">
-                    {t('editTag')}
-                  </Typography>
-                </Stack>
-                <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 0.75 }}>
-                  {visibleTags.map((tag, i) => {
-                    const c = tagColors[tag] || undefined;
-                    return (
-                      <Chip
-                        key={tag}
-                        label={visibleTagLabels[i]}
-                        size="small"
-                        variant="outlined"
-                        sx={outlinedTagChipSx(c, tagShape)}
-                        onClick={() => setEditingTag(tag)}
-                      />
-                    );
-                  })}
-                </Box>
-              </Box>
-            )}
-
-            <Box>
-              <Typography variant="caption" color="text.secondary">
-                {t('description')}
-              </Typography>
-              <TextField
-                multiline
-                fullWidth
-                minRows={3}
-                maxRows={8}
-                value={desc}
-                onChange={(e) => setDesc(e.target.value)}
-                onFocus={handleDescFocus}
-                onBlur={handleDescBlur}
-                onKeyDown={(e) => {
-                  if (isImeComposing(e)) return;
-                  if (e.key === 'Enter' && e.ctrlKey) {
-                    void handleSaveDescription();
-                  }
-                }}
-                placeholder={t('noDescription')}
-                disabled={readOnly}
-                sx={{ mt: 0.5 }}
-              />
-            </Box>
-
-            {messageable ? (
-                <Box>
-                  <Typography variant="caption" color="text.secondary">
-                    {t('msgFileTitle')}
-                </Typography>
-                <Box sx={{ mt: 0.5 }}>
-                  <ShareMessages
-                    key={`${currentLocation.path}:${single.path}`}
-                    location={currentLocation}
-                    file={single.path}
-                  />
-                </Box>
-              </Box>
-            ) : null}
-
-            <Stack direction="row" spacing={1} sx={{ justifyContent: 'flex-end' }}>
-              <Tooltip title={t('open')}>
-                <IconButton size="small" onClick={() => onOpen(single)}>
-                  <LaunchIcon fontSize="small" />
-                </IconButton>
-              </Tooltip>
-              <Tooltip title={t('delete')}>
-                <span>
-                  <IconButton
-                    size="small"
-                    onClick={() => onDelete(single)}
-                    disabled={readOnly}
-                  >
-                    <DeleteIcon fontSize="small" />
-                  </IconButton>
-                </span>
-              </Tooltip>
-            </Stack>
-          </Stack>
-        ) : (
-          <Stack spacing={2}>
-            <Typography variant="subtitle2">
-              {t('nSelected', { count: entries.length })}
-            </Typography>
-
-            <Box>
-              <Typography variant="caption" color="text.secondary">
-                {t('tags')}
-              </Typography>
-              <Box sx={{ mt: 0.5 }}>
-                <InlineTagInput
-                  tags={commonTags}
-                  tagColors={tagColors}
-                  groups={tagGroups}
-                  t={t}
-                  onAdd={handleAddTag}
-                  onRemove={handleRemoveTag}
-                  readOnly={readOnly}
-                />
-              </Box>
-            </Box>
-
-            <QuickAddRows
-              readOnly={readOnly}
-              stages={stages}
-              stageValues={stageValues}
+            <EditTagChips
+              visibleTags={visibleTags}
+              visibleTagLabels={visibleTagLabels}
               tagColors={tagColors}
-              tagActions={tagActions}
-              openPeriodDialog={openPeriodDialog}
+              tagShape={tagShape}
+              onEditTag={setEditingTag}
+              t={t}
             />
 
+            <DescriptionField
+              desc={desc}
+              setDesc={setDesc}
+              handleDescFocus={handleDescFocus}
+              handleDescBlur={handleDescBlur}
+              handleSaveDescription={handleSaveDescription}
+              readOnly={readOnly}
+              t={t}
+            />
 
-            <Typography variant="caption" color="text.secondary">
-              {t('selectedSummary', {
-                folders: entries.filter((e) => e.isDirectory).length,
-                files: entries.filter((e) => e.isFile).length,
-              })}
-            </Typography>
+            {messageable ? (
+              <FileMessages location={currentLocation} file={single.path} t={t} />
+            ) : null}
+
+            <EntryActions
+              single={single}
+              readOnly={readOnly}
+              onOpen={onOpen}
+              onDelete={onDelete}
+              t={t}
+            />
           </Stack>
+        ) : (
+          <MultiSelectBody
+            entries={entries}
+            commonTags={commonTags}
+            tagColors={tagColors}
+            tagGroups={tagGroups}
+            t={t}
+            readOnly={readOnly}
+            stages={stages}
+            stageValues={stageValues}
+            tagActions={tagActions}
+            openPeriodDialog={openPeriodDialog}
+            handleAddTag={handleAddTag}
+            handleRemoveTag={handleRemoveTag}
+          />
         )}
       </Box>
 
