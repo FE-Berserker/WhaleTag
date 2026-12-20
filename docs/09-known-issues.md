@@ -455,3 +455,20 @@ const nodeRequire = /* createRequire() */ undefined;
 - 回归测试:`dir-watcher.test.ts` 用 8.3 短名拼写的根覆盖两种监听模式;`allowed-roots.test.ts` 有短名登记用例;卷不生成短名时跳过。本机复现 CI 条件:把 `TEMP` 指向一个长名目录的短名再跑测试。
 
 **教训**:"同一条路径"在 Windows 上至少有三种拼写(长名、8.3 短名、经链接),JS 的 `fs.realpathSync` 与 `realpathSync.native` 对它们的回答不一样。凡是把路径交给会**回报路径**的 API(`fs.watch`),或把 realpath 的结果跨模块比较,都要先把两侧归到同一种规范形式。测试只在开发者机器的 `os.tmpdir()` 上跑不够——它恰好是规范拼写时,这类问题全部隐身。
+
+## 40. 文件夹共享:13 条测试在 GitHub runner 上恒红,其中一条是产品缺陷(2026-12-20)
+
+✅ **症状**:Windows CI 的 `npm test` 在 GitHub 的 Windows runner(Windows Server 2025,镜像 `windows-2025-vs2026`)上恒定 13 条失败、本地全绿:`win-share` 的 `messages.test.ts` 10 条(`Refused: path is outside any configured location (…\runneradmin\…)`)、`scripts.test.ts` 2 条(`APPLY_SCRIPT checks everything before anything…` 与 `ELEVATE_SCRIPT runs the apply script only while both hashes still hold`)、`share.test.ts` 1 条。§39 修过的 4 条没有复发。
+
+**根因**:两件事叠在一起。
+
+1. **短名拼写(12 条)**:§39 的修正只落到了 `dir-watcher` 与 `allowed-roots`,这三个测试文件仍把 `os.tmpdir()`(runner 上是 `C:\Users\RUNNER~1\…`)原样登记为位置根;被测代码对同一路径做 `realpathSync.native` 拿到长名(`C:\Users\runneradmin\…`),一核对就不在任何位置里。
+2. **`Get-FileHash` 并非到处都有(1 条,产品缺陷)**:`ELEVATE_SCRIPT` 用 `Get-FileHash` 给 `apply.ps1` 与 `input.json` 算 SHA-256。它在 Windows PowerShell 5.1 里不是编译好的 cmdlet,而是 `Microsoft.PowerShell.Utility` 模块 **psm1 里的脚本函数**,要靠模块自动加载才找得到;那台镜像上的 Windows PowerShell 找不到它(`ConvertTo-Json` 这类编译 cmdlet 由引擎启动时预加载,照常可用;至于是 `PSModulePath` 还是模块文件被改坏,没有在 runner 上查证)。launcher 在算哈希那一行就抛错,落到 `catch` 里写下 `{ ok: false, errors: ['The term ''Get-FileHash'' is not recognized …'] }`——在这类机器上,0.8.1 的「应用」建不出共享。
+
+**守住它的代码**:
+
+- `messages.test.ts` / `share.test.ts` / `scripts.test.ts` 统一在 `fs.realpathSync.native(os.tmpdir())` 下建临时目录并登记位置;这条约定写进了仓库根目录 `AGENTS.md` 的测试约定。
+- [scripts.ts](../src/main/win-share/scripts.ts) 的 `ELEVATE_SCRIPT` 自带 `Get-Sha256`(launcher 与提权一侧的守卫各定义一份):`Get-FileHash` 找得到就用它,找不到或调用抛错就退回 .NET 的 `SHA256`,两种算法出的十六进制一致(大写)。先试 `Get-FileHash` 而不是只用 .NET,是因为受限语言模式(ConstrainedLanguage)下 cmdlet 还能用、.NET 方法调用反而被禁。
+- 回归测试:`scripts.test.ts` 的守卫用例多一段——把 `Get-FileHash` 换成一调用就抛错的函数(两侧都换),守卫仍要核对得上并放行。
+
+**教训**:"内置命令"分两种:编译进 DLL 的由引擎预加载,哪里都在;写在 psm1 里的脚本函数要靠模块自动加载,环境一坏就没了。交给用户机器上的 Windows PowerShell 去跑的脚本,只用编译 cmdlet 与 .NET,或者像 `Get-Sha256` 这样先试后补。测试这边:把实际结果写进断言消息,一条本地永远复现不了的失败才在 CI 日志里自己说出了原因;§39 的路径拼写教训要按"所有把临时目录登记为位置根的测试"整类排查,而不是只修当时红的那几条。

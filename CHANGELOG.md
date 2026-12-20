@@ -14,8 +14,10 @@ Only the unreleased work and the current minor series (0.8.x) are kept here. Rel
 
 ### Fixed
 
-- **Windows CI 的测试一步转绿**:文件夹共享的 13 个测试在 GitHub 的 Windows runner 上一直失败——runner 的临时目录是 8.3 短名拼写,测试按它登记位置,被测代码却拿长名来核对。现在这些测试统一在规范拼写的临时目录下建目录并登记位置。只改测试,应用不受影响。
-  **The test step of Windows CI is green again**: 13 folder-sharing tests kept failing on GitHub's Windows runner, whose temp folder is spelled by an 8.3 short name — the tests registered the location by that spelling while the code under test checked the long one. These tests now build their folders under the canonical spelling of the temp folder and register that. Tests only; the app is unchanged.
+- **提权脚本不再依赖 `Get-FileHash`**:文件夹共享点「应用」后,提权脚本用 `Get-FileHash` 给 `apply.ps1` 与 `input.json` 算哈希。`Get-FileHash` 在 Windows PowerShell 5.1 里是内置模块的脚本函数而不是编译好的 cmdlet,在有的机器上加载不了(Windows Server 2025 上实测),于是「应用」直接失败,报 `Get-FileHash is not recognized`。现在两侧都改用脚本自带的 `Get-Sha256`:`Get-FileHash` 找得到就用它,找不到就退回 .NET 的 SHA-256。
+  **The elevation script no longer depends on `Get-FileHash`**: after Apply in folder sharing, the elevation script hashed `apply.ps1` and `input.json` with `Get-FileHash`. In Windows PowerShell 5.1 that is a script function of a built-in module, not a compiled cmdlet, and some machines cannot load it (seen on Windows Server 2025) — Apply then failed outright with `Get-FileHash is not recognized`. Both sides now use the script's own `Get-Sha256`: `Get-FileHash` where it can be loaded, the .NET SHA-256 where it cannot.
+- **Windows CI 的测试一步转绿**:文件夹共享的 13 个测试在 GitHub 的 Windows runner 上一直失败。12 个是同一个老问题换了主角——runner 的临时目录是 8.3 短名拼写,测试按它登记位置,被测代码却拿长名来核对;现在这些测试统一在规范拼写的临时目录下建目录并登记位置。另 1 个是上面那条产品缺陷,测试只是先撞上。
+  **The test step of Windows CI is green again**: 13 folder-sharing tests kept failing on GitHub's Windows runner. Twelve were the same old problem in a new place — the temp folder there is spelled by an 8.3 short name, the tests registered the location by that spelling while the code under test checked the long one; these tests now build their folders under the canonical spelling of the temp folder and register that. The thirteenth was the product defect above, which the test happened to hit first.
 
 ## [0.8.1] - 2026-12-20
 

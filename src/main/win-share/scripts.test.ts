@@ -341,10 +341,7 @@ describe('win-share PowerShell scripts', () => {
     // "Changed during the prompt" is played by having the launcher hash
     // another file than the one the guard will check.
     const swappedScript = await runGuard((script) =>
-      script.replace(
-        '(Get-FileHash -Algorithm SHA256 -LiteralPath $applyPath).Hash',
-        '(Get-FileHash -Algorithm SHA256 -LiteralPath $inputPath).Hash'
-      )
+      script.replace('Get-Sha256 $applyPath', 'Get-Sha256 $inputPath')
     );
     assert.equal(swappedScript.code, 3);
     assert.equal(swappedScript.result?.ok, false);
@@ -352,14 +349,28 @@ describe('win-share PowerShell scripts', () => {
     assert.equal(swappedScript.result?.ran, undefined, 'the swapped script must not run');
 
     const swappedInput = await runGuard((script) =>
-      script.replace(
-        '(Get-FileHash -Algorithm SHA256 -LiteralPath $inputPath).Hash',
-        '(Get-FileHash -Algorithm SHA256 -LiteralPath $applyPath).Hash'
-      )
+      script.replace('Get-Sha256 $inputPath', 'Get-Sha256 $applyPath')
     );
     assert.equal(swappedInput.code, 3);
     assert.equal(swappedInput.result?.ok, false);
     assert.deepEqual(swappedInput.result?.errors, [SWAPPED_MESSAGE]);
     assert.equal(swappedInput.result?.ran, undefined, 'a swapped input must not reach the script');
+
+    // "Get-FileHash cannot be loaded" (a machine whose Windows PowerShell
+    // cannot load the built-in module's script functions) is played by
+    // shadowing it with a function that throws, on both sides of the guard:
+    // .NET alone must then hash alike and let the script run.
+    const NO_FILE_HASH = "function Get-FileHash { throw 'not on this machine' }\n";
+    const withoutCmdlet = await runGuard(
+      (script) =>
+        NO_FILE_HASH +
+        script.replace('$apply = __APPLY__', () => `${NO_FILE_HASH}$apply = __APPLY__`)
+    );
+    assert.equal(withoutCmdlet.code, 0, `without Get-FileHash: ${JSON.stringify(withoutCmdlet)}`);
+    assert.equal(
+      withoutCmdlet.result?.ran,
+      true,
+      `the .NET fallback must hash alike on both sides: ${JSON.stringify(withoutCmdlet)}`
+    );
   });
 });

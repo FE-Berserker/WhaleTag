@@ -157,7 +157,7 @@ IPC 契约在 [ipc-types.ts](../src/shared/ipc-types.ts) 的 `IpcChannels` / `Wh
 - **`Sync-ShareAccess`**(让一个共享的授权与它的访问表一致):共享上已有、但不在表里的账户一律 `Revoke-SmbShareAccess`(是名单里的人则同时收回他在这个文件夹上的 NTFS 授权;`New-SmbShare` 默认带上的 Everyone 只读也在这里撤掉,所以新建的共享不会对所有人可读);表里每人 `Grant-SmbShareAccess`(Read / Change)与 `icacls /grant:r 计算机\用户:(OI)(CI)R|M`。授权一律写成 `计算机名\用户名`:域环境里光写用户名可能解析到同名的域账户。
 - 每一步经 `Invoke-Step` 执行,失败只记录到 `errors` 继续做其余步骤,最后 `ok = (errors 为空)`;`dryRun = true` 时只生成 `plan`(步骤描述),用于测试。
 - **失败即回滚**:`errors` 非空且这次运行新建过共享 / 账户或改过共享指向时,把这次改动撤回——新建的共享删掉,改过指向的共享指回原文件夹,新建的账户连同它在共享与文件夹上的授权、登录界面隐藏项一起删掉;结果带 `rolledBack: true`,撤不回的步骤列在 `rollbackErrors`(不隐藏)。被移除的共享、账户不恢复。
-- **`ELEVATE_SCRIPT`**(普通用户):先对 `apply.ps1` 与 `input.json` 各算一次 SHA-256,写进一段以 `-EncodedCommand` 交给 `Start-Process powershell.exe -Verb RunAs -Wait` 的守卫;守卫在提权一侧**重新核对两个哈希**后才运行 `apply.ps1`(临时目录对当前用户可写,提示框开着期间文件可能被换掉;对不上就写 `{ ok: false }` 并以 3 退出,什么都不做)。`Start-Process` 抛错(用户点否)且没有 `result.json` 时写 `{ ok: false, cancelled: true }`;别的启动失败照实报错。
+- **`ELEVATE_SCRIPT`**(普通用户):先对 `apply.ps1` 与 `input.json` 各算一次 SHA-256,写进一段以 `-EncodedCommand` 交给 `Start-Process powershell.exe -Verb RunAs -Wait` 的守卫;守卫在提权一侧**重新核对两个哈希**后才运行 `apply.ps1`(临时目录对当前用户可写,提示框开着期间文件可能被换掉;对不上就写 `{ ok: false }` 并以 3 退出,什么都不做)。两侧算哈希都用脚本自带的 `Get-Sha256`:`Get-FileHash` 加载得了就用它,加载不了就退回 .NET 的 `SHA256`([docs/09](./09-known-issues.md) §40)。`Start-Process` 抛错(用户点否)且没有 `result.json` 时写 `{ ok: false, cancelled: true }`;别的启动失败照实报错。
 - **`LIST_SHARES_SCRIPT`** / **`CONNECT_SCRIPT`**(普通用户,见 §3.4 / §3.5):两段都用 `Add-Type` 内嵌一段 C# P/Invoke(`netapi32!NetShareEnum`、`mpr!WNetAddConnection2W` / `WNetCancelConnection2W`、`advapi32!CredReadW` / `CredWriteW`)。
 
 `Test-ManagedUser` 的 marker 就是共享与账户 Description 里的 `WhaleTag folder share`:WhaleTag 只改写 / 删除自己创建的东西。

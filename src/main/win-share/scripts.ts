@@ -442,28 +442,53 @@ if (-not $dryRun -and $errors.Count -gt 0 -and ($createdShares.Count -gt 0 -or $
  * yields `{ cancelled: true }`; any other failure to start (policy, a missing
  * executable, a provider error) is reported as an error instead, so the
  * user is not told they cancelled something they never saw.
+ *
+ * The two payloads are hashed by `Get-Sha256` (defined on both sides of the
+ * guard): `Get-FileHash` where Windows PowerShell can load it, .NET where it
+ * cannot — it is a script function of a built-in module, not a compiled
+ * cmdlet, and on some machines module auto-loading does not find it.
  */
 export const ELEVATE_SCRIPT = String.raw`$ErrorActionPreference = 'Stop'
 $dir = $PSScriptRoot
 $resultPath = Join-Path $dir 'result.json'
 $applyPath = Join-Path $dir 'apply.ps1'
 $inputPath = Join-Path $dir 'input.json'
+function Get-Sha256([string]$p) {
+    try {
+        if (Get-Command Get-FileHash -ErrorAction SilentlyContinue) { return (Get-FileHash -Algorithm SHA256 -LiteralPath $p -ErrorAction Stop).Hash }
+    } catch { }
+    $sha = [System.Security.Cryptography.SHA256]::Create()
+    try {
+        $stream = [System.IO.File]::OpenRead($p)
+        try { return (($sha.ComputeHash($stream) | ForEach-Object { $_.ToString('x2') }) -join '').ToUpperInvariant() } finally { $stream.Dispose() }
+    } finally { $sha.Dispose() }
+}
 try {
     $exe = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
     # Script and input are hashed here, right after they were written, and the
     # elevated side runs the script only while both hashes still hold: this
     # folder is writable for the signed-in user, so either file could be
     # swapped during the prompt (another folder, another password).
-    $expected = (Get-FileHash -Algorithm SHA256 -LiteralPath $applyPath).Hash
-    $expectedInput = (Get-FileHash -Algorithm SHA256 -LiteralPath $inputPath).Hash
+    $expected = Get-Sha256 $applyPath
+    $expectedInput = Get-Sha256 $inputPath
     $guard = @'
+function Get-Sha256([string]$p) {
+    try {
+        if (Get-Command Get-FileHash -ErrorAction SilentlyContinue) { return (Get-FileHash -Algorithm SHA256 -LiteralPath $p -ErrorAction Stop).Hash }
+    } catch { }
+    $sha = [System.Security.Cryptography.SHA256]::Create()
+    try {
+        $stream = [System.IO.File]::OpenRead($p)
+        try { return (($sha.ComputeHash($stream) | ForEach-Object { $_.ToString('x2') }) -join '').ToUpperInvariant() } finally { $stream.Dispose() }
+    } finally { $sha.Dispose() }
+}
 $apply = __APPLY__
 $expected = __EXPECTED__
 $inputFile = __INPUT__
 $expectedInput = __EXPECTED_INPUT__
 $result = __RESULT__
 $exe = __EXE__
-if (-not (Test-Path -LiteralPath $apply) -or (Get-FileHash -Algorithm SHA256 -LiteralPath $apply).Hash -ne $expected -or -not (Test-Path -LiteralPath $inputFile) -or (Get-FileHash -Algorithm SHA256 -LiteralPath $inputFile).Hash -ne $expectedInput) {
+if (-not (Test-Path -LiteralPath $apply) -or (Get-Sha256 $apply) -ne $expected -or -not (Test-Path -LiteralPath $inputFile) -or (Get-Sha256 $inputFile) -ne $expectedInput) {
     [ordered]@{ ok = $false; computerName = [Environment]::MachineName; errors = @('The sharing script or its input changed before it could run; nothing was applied.') } | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath $result -Encoding UTF8
     exit 3
 }
