@@ -12,6 +12,11 @@ Only the unreleased work and the current minor series (0.8.x) are kept here. Rel
 
 ## [Unreleased]
 
+### Fixed
+
+- **共享文件夹的工作台、「共享用户」芯片与留言面板在启动后不出现**:进入一个参与共享的位置时,WhaleTag 问主进程「这个位置与共享有没有关系」,而主进程的位置路径闸要求路径落在已配置的位置里。应用启动或刚添加位置时,这一问完全可能先于位置登记到达,被按「未配置任何位置」拒绝,渲染层把这次拒绝当成「无关」,而位置不变就不再重问——于是看台视图、侧栏「智能标签」下的「共享用户」、文件属性里的「留言」全都不出现,只有切换位置或重新应用一次共享才恢复。现在这一问(以及位置索引状态的读取)先等位置登记完成再发出,等待期间按「可能有」处理。
+  **The workbench, "share users" chips and message panel of a shared folder did not appear after startup**: on entering a location that takes part in sharing, WhaleTag asks main whether the location is related to a share, and main's location gate requires the path to sit inside a configured location. At startup or right after a location is added that question could arrive before the location registration and be refused as "no configured locations", which the renderer took as "unrelated" and never asked again while the location stayed — so the workbench view, the "share users" row under the sidebar's smart tags and the message section of the file properties were all missing until the location was switched or sharing reapplied. The question (and the index-status read) now waits for the locations to be registered and is treated as "possibly shared" meanwhile.
+
 ## [0.8.0] - 2026-12-20
 
 ### Added

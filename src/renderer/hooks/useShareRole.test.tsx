@@ -18,6 +18,50 @@ let cleanupDom: (() => void) | undefined;
 
 let roleImpl: (path: string) => Promise<ShareLocationRole | null> = async () => null;
 const asked: string[] = [];
+const allowedRootsPath = require_.resolve('-/services/allowed-roots');
+const hookPath = require_.resolve('./useShareRole');
+const savedAllowedRootsModule = require_.cache[allowedRootsPath];
+
+/**
+ * Re-imports the hook against a `waitForAllowedRoots` the test settles by
+ * hand — the registration Root's effect pushes — and hands back the original
+ * module for `restore`.
+ */
+function holdRootRegistration(): {
+  release: () => void;
+  restore: () => void;
+} {
+  let release: () => void = () => undefined;
+  require_.cache[allowedRootsPath] = {
+    id: allowedRootsPath,
+    filename: allowedRootsPath,
+    loaded: true,
+    exports: {
+      waitForAllowedRoots: () =>
+        new Promise<void>((resolve) => {
+          release = resolve;
+        }),
+    },
+    children: [],
+    paths: [],
+  } as unknown as NodeJS.Module;
+  delete require_.cache[hookPath];
+  const savedHook = useShareRole;
+  useShareRole =
+    (require_(hookPath) as typeof import('./useShareRole')).useShareRole;
+  return {
+    release: () => release(),
+    restore: () => {
+      useShareRole = savedHook;
+      delete require_.cache[hookPath];
+      if (savedAllowedRootsModule) {
+        require_.cache[allowedRootsPath] = savedAllowedRootsModule;
+      } else {
+        delete require_.cache[allowedRootsPath];
+      }
+    },
+  };
+}
 
 /** Prints the role as text so the test can read it ("pending" = not known yet). */
 function Probe({ path }: { path: string | null }) {
@@ -100,7 +144,7 @@ describe('useShareRole', () => {
         release = resolve;
       });
     const view = render(<Probe path="/a" />);
-    assert.deepEqual(asked, ['/a']);
+    await waitFor(() => assert.deepEqual(asked, ['/a']));
 
     // Sharing is applied while the first question is still open: the late
     // "nothing here" must not overwrite the fresh answer.
@@ -124,6 +168,7 @@ describe('useShareRole', () => {
     // Before Windows has answered, a caller must not conclude "no share" and
     // drop, say, the workbench view the folder was left on.
     view.getByText('/a:pending');
+    await waitFor(() => assert.deepEqual(asked, ['/a']));
 
     release(null);
     await waitFor(() => view.getByText('/a:none'));
@@ -163,7 +208,47 @@ describe('useShareRole', () => {
     roleImpl = () => new Promise(() => undefined);
     view.rerender(<Probe path="/a" />);
     view.getByText('/a:pending');
-    assert.deepEqual(asked, ['/a', '/a']);
+    await waitFor(() => assert.deepEqual(asked, ['/a', '/a']));
+  });
+
+  it('asks only once the locations are registered with the main process', async () => {
+    // At startup this effect runs before Root pushes the location roots, and
+    // main refuses the question outright until then. That refusal would read
+    // as "no share", and nothing asks again while the location stays.
+    const roots = holdRootRegistration();
+    try {
+      roleImpl = async () => ({ kind: 'admin', folderPath: '/a/shared' });
+      const view = render(<Probe path="/a" />);
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      view.getByText('/a:pending');
+      assert.deepEqual(asked, []);
+
+      roots.release();
+      await waitFor(() => view.getByText('/a:admin'));
+      assert.deepEqual(asked, ['/a']);
+    } finally {
+      roots.restore();
+    }
+  });
+
+  it('drops a question still waiting for the roots when the location changed', async () => {
+    // The location switched while the roots were being registered: the old
+    // question is not asked at all, let alone allowed to answer for the new one.
+    const roots = holdRootRegistration();
+    try {
+      roleImpl = async (path) =>
+        path === '/b' ? { kind: 'member', descriptor: descriptor() } : null;
+      const view = render(<Probe path="/a" />);
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      view.rerender(<Probe path="/b" />);
+      view.getByText('/b:pending');
+
+      roots.release();
+      await waitFor(() => view.getByText('/b:member'));
+      assert.deepEqual(asked, ['/b']);
+    } finally {
+      roots.restore();
+    }
   });
 
   it('keeps null when the location cannot be described', async () => {

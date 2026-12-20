@@ -197,7 +197,7 @@ IPC 契约在 [ipc-types.ts](../src/shared/ipc-types.ts) 的 `IpcChannels` / `Wh
 ### 6.2 共享看板
 
 - **入口**:主区域的视图切换器。与共享有关的位置(本机某个共享文件夹、包含它或在它里面的位置,或别人的共享)比其它位置多一个「工作台」视图(`viewMode = 'workbench'`,与列表 / 网格 / 画廊并列,无障碍名称「工作台」;窄窗口时和其它视图一样收进溢出菜单);它和其它视角一样记在文件夹的 `.whale` 元数据里,选中时看板页 [`ShareBoard`](../src/renderer/components/ShareBoard.tsx) 顶替文件行,切回列表 / 网格即回到文件。
-- **谁有看板**由 [`useShareRole`](../src/renderer/hooks/useShareRole.ts) 决定:只对**当前位置**调一次 `describeShareLocation`(查询失败按「无关」处理);收到 `SHARE_CHANGED_EVENT`(设置面板或工作台 Apply 成功后派发)时重问,从重问起到新答案到手之前一律按「可能有」处理(上一次的答案不再算数,已在路上的旧回答丢弃,不会把空结果写回);与共享无关的位置没有「工作台」这一项,确认无关后若正停在工作台则自动回到列表;没有当前位置时不留答案。
+- **谁有看板**由 [`useShareRole`](../src/renderer/hooks/useShareRole.ts) 决定:只对**当前位置**调一次 `describeShareLocation`(查询失败按「无关」处理)。这一问先等 Root 把位置根登记给主进程([allowed-roots 服务](../src/renderer/services/allowed-roots.ts) 的 `waitForAllowedRoots`):`describeShareLocation` 的位置路径闸要求路径落在某个已配置的位置里,而应用启动或位置刚加进来时,这条 IPC 完全可能比 `fs:setAllowedRoots` 先到主进程,被按「未配置任何位置」拒绝——那次拒绝会被当成「无关」,而位置不变就再没有人重问,看板、「共享用户」芯片与留言面板就一直不出现;等待期间角色是「待定」(调用方按「可能有」处理),位置在等待中换掉则旧问题作废。收到 `SHARE_CHANGED_EVENT`(设置面板或工作台 Apply 成功后派发)时重问,从重问起到新答案到手之前一律按「可能有」处理(上一次的答案不再算数,已在路上的旧回答丢弃,不会把空结果写回);与共享无关的位置没有「工作台」这一项,确认无关后若正停在工作台则自动回到列表;没有当前位置时不留答案。
 - **共享者看板**(`role = admin`):
   - 头部:「工作台 · 位置名」、「管理员」标签和「共享设置」按钮(直接打开「设置 › 文件夹共享」)。状态读不到(`status.error`)时是一条警告。
   - **与这个位置相关的每个共享文件夹一张卡**([`relatedShares`](../src/main/win-share/board.ts),§3.3),上下排开,每张卡管自己那一个共享(卡与卡之间一条分隔线,好让每张卡的警告条、信息卡和访问表看成一体):

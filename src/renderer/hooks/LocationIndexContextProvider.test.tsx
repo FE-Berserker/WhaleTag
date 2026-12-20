@@ -370,3 +370,44 @@ describe('LocationIndexContextProvider background rebuild', () => {
     assert.deepEqual(statusCalls, ['/root/a'], 'no status re-read for unrelated builds');
   });
 });
+
+describe('LocationIndexContextProvider root registration', () => {
+  it('probes the index only once the locations are registered with main', async () => {
+    location = makeLocation('a', '/root/a');
+    const roots = deferred<void>();
+    injectMock('-/services/allowed-roots', {
+      waitForAllowedRoots: () => roots.promise,
+    });
+    // The provider `before` loaded bound the real helper: load a fresh copy
+    // against the held registration, and put the original back afterwards.
+    const providerPath = require_.resolve('./LocationIndexContextProvider');
+    const savedProvider = require_.cache[providerPath];
+    delete require_.cache[providerPath];
+    const fresh =
+      require_('./LocationIndexContextProvider') as typeof import('./LocationIndexContextProvider');
+    function FreshProbe(): null {
+      observed = fresh.useLocationIndexContext();
+      return null;
+    }
+    try {
+      render(
+        <fresh.LocationIndexContextProvider>
+          <FreshProbe />
+        </fresh.LocationIndexContextProvider>
+      );
+      // Root's root push has not happened yet: main would refuse the probe
+      // ("Refused: no configured locations") and the status line would show
+      // that refusal until something else happened to re-probe.
+      await flush();
+      assert.deepEqual(statusCalls, []);
+      assert.equal(observed?.status, 'loading');
+
+      roots.resolve();
+      await waitFor(() => assert.equal(observed?.status, 'ready'));
+      assert.deepEqual(statusCalls, ['/root/a']);
+    } finally {
+      if (savedProvider) require_.cache[providerPath] = savedProvider;
+      else delete require_.cache[providerPath];
+    }
+  });
+});

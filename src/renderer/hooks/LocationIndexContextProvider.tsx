@@ -11,6 +11,7 @@ import {
 
 import type { IndexEntry, IndexProgressEvent } from '../../shared/ipc-types';
 import { ipcApi } from '-/services/ipc-api';
+import { waitForAllowedRoots } from '-/services/allowed-roots';
 import { useCurrentLocationContext } from './CurrentLocationContextProvider';
 
 export type IndexStatus = 'idle' | 'loading' | 'building' | 'ready' | 'error';
@@ -165,19 +166,26 @@ export function LocationIndexContextProvider({
       setStatus('loading');
       setError(null);
     }
-    ipcApi
-      .indexStatus(currentLocation.path)
-      .then((s) => {
+    const probe = async (): Promise<void> => {
+      // Before Root's root push main refuses the probe ("Refused: no
+      // configured locations") and the status line would show that refusal
+      // until something else happens to re-probe: wait for the registration
+      // (same bottom-up effect order as every child of Root at mount).
+      await waitForAllowedRoots().catch(() => undefined);
+      if (cancelled) return;
+      try {
+        const s = await ipcApi.indexStatus(currentLocation.path);
         if (cancelled) return;
         setCount(s.count);
         setStatus(s.ready ? 'ready' : 'idle');
-      })
-      .catch((e: unknown) => {
+      } catch (e: unknown) {
         if (!cancelled) {
           setError(errMsg(e));
           setStatus('error');
         }
-      });
+      }
+    };
+    void probe();
     return () => {
       cancelled = true;
     };

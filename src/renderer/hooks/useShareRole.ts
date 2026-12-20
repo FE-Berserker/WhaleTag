@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import type { ShareLocationRole } from '../../shared/win-share-types';
 import { ipcApi } from '-/services/ipc-api';
+import { waitForAllowedRoots } from '-/services/allowed-roots';
 import { SHARE_CHANGED_EVENT } from '../domain/share-network';
 
 /**
@@ -9,11 +10,15 @@ import { SHARE_CHANGED_EVENT } from '../domain/share-network';
  * else's share added as a network location. `undefined` while the answer is
  * on its way (not "no share" yet: a caller must not drop what depends on the
  * share before the question is settled); `null` without a location, for an
- * ordinary location, and when Windows cannot say. Asked again when sharing
- * changes (`SHARE_CHANGED_EVENT`): the answer then counts for nothing from
- * the moment the question is asked again until the new one lands, and an
- * answer that was already on its way is dropped instead of settling the
- * question. Without a location no answer is kept.
+ * ordinary location, and when Windows cannot say. The question waits for the
+ * locations to be registered with the main process (services/allowed-roots):
+ * on a mount before Root's root push — every child effect's lot — main
+ * refuses to look at the path at all, and that "no share" would stay for as
+ * long as the location does. Asked again when sharing changes
+ * (`SHARE_CHANGED_EVENT`): the answer then counts for nothing from the moment
+ * the question is asked again until the new one lands, and an answer that was
+ * already on its way is dropped instead of settling the question. Without a
+ * location no answer is kept.
  */
 export function useShareRole(
   locationPath: string | null
@@ -34,12 +39,21 @@ export function useShareRole(
   useEffect(() => {
     if (locationPath === null) return;
     let cancelled = false;
-    void ipcApi
-      .describeShareLocation(locationPath)
-      .catch(() => null)
-      .then((role) => {
-        if (!cancelled) setAnswer({ path: locationPath, attempt, role });
-      });
+    const ask = async (): Promise<void> => {
+      // Nothing asks again while the location stays the same, so a question
+      // main refuses for want of registered locations would be final: wait
+      // for the registration Root's effect is about to push.
+      await waitForAllowedRoots().catch(() => undefined);
+      if (cancelled) return;
+      let role: ShareLocationRole | null;
+      try {
+        role = await ipcApi.describeShareLocation(locationPath);
+      } catch {
+        role = null;
+      }
+      if (!cancelled) setAnswer({ path: locationPath, attempt, role });
+    };
+    void ask();
     return () => {
       cancelled = true;
     };
