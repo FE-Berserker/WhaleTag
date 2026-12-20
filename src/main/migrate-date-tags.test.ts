@@ -9,6 +9,7 @@ import {
   runMigration,
   triggerStartupMigration,
   resetStartupMigrationForTests,
+  pendingStartupMigrationForTests,
 } from './migrate-date-tags';
 import { atomicWriteJson } from './atomic-write';
 import {
@@ -384,12 +385,19 @@ describe('triggerStartupMigration — startup trigger once-guard', () => {
     resetStartupMigrationForTests();
     const first = triggerStartupMigration([root]);
     assert.ok(first, 'first trigger starts the migration');
+    assert.equal(
+      pendingStartupMigrationForTests(),
+      first,
+      'tests that delete the scanned roots await this handle'
+    );
     await first;
     assert.equal(
       triggerStartupMigration([root]),
       null,
       'second trigger is a no-op (once-guard)'
     );
+    resetStartupMigrationForTests();
+    assert.equal(pendingStartupMigrationForTests(), null);
   });
 });
 

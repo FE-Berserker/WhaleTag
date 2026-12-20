@@ -46,6 +46,7 @@ import {
   isKnownRoot,
 } from './known-roots';
 import { setDriveTypeQueryForTests } from './services/trash-support';
+import { pendingStartupMigrationForTests } from './migrate-date-tags';
 
 // tsconfig.json has `module: CommonJS`, so `import.meta.url` is not
 // available. `__filename` is the CommonJS equivalent — the test file
@@ -1271,6 +1272,9 @@ describe('location provenance (known-roots)', () => {
     setAllowedRoots([]);
     // Flush before resetting: a queued persist still points at these dirs.
     await flushKnownRootsWrites();
+    // The handler fires the startup migration without awaiting it; it is
+    // still scanning `picked` and would race the removal below.
+    await pendingStartupMigrationForTests();
     __resetKnownRootsForTest();
     clearInjectedMocks();
     clearIpcModuleCache();

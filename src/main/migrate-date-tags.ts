@@ -413,3 +413,13 @@ export function triggerStartupMigration(
 export function resetStartupMigrationForTests(): void {
   startupMigration = null;
 }
+
+/**
+ * Test-only hook: the in-flight startup migration, or `null`. The IPC handler
+ * fires it without awaiting, so a test that deletes the roots it is still
+ * scanning awaits this first — on Windows `rmdir` fails with `ENOTEMPTY` when
+ * the migration drops a file into a `.whale` it has just emptied.
+ */
+export function pendingStartupMigrationForTests(): Promise<void> | null {
+  return startupMigration;
+}
