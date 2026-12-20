@@ -50,6 +50,8 @@ const WIDE_MARK = new RegExp(`[${WIDE_PUNCTUATION}]`, 'u');
 const WIDE_TEXT = new RegExp(`[${CJK_SCRIPTS}${WIDE_PUNCTUATION}]`, 'u');
 /** Whitespace or wide punctuation right before the caret: a mention inserted there needs no space. */
 const AFTER_BOUNDARY = new RegExp(`[\\s${WIDE_PUNCTUATION}]$`, 'u');
+/** A space or a punctuation mark right behind the caret: a mention inserted there needs no space behind it. */
+const STARTS_SEPARATED = /^[\s\p{P}]/u;
 
 const sameName = (a: string, b: string): boolean => a.toLowerCase() === b.toLowerCase();
 
@@ -103,7 +105,11 @@ export function readMentions(
   return { mentions, unknown };
 }
 
-/** `@name ` at the caret, separated from the word before it when there is one. */
+/**
+ * `@name ` at the caret, separated from the word before it when there is one
+ * — and from the one behind it, which brings its own separation when it
+ * begins with a space or a mark: no second space is put there.
+ */
 export function insertMention(
   text: string,
   name: string,
@@ -111,7 +117,9 @@ export function insertMention(
 ): { text: string; caret: number } {
   const at = Math.max(0, Math.min(text.length, caret));
   const before = text.slice(0, at);
-  const inserted = `${at === 0 || AFTER_BOUNDARY.test(before) ? '' : ' '}@${name} `;
+  const lead = at === 0 || AFTER_BOUNDARY.test(before) ? '' : ' ';
+  const trail = STARTS_SEPARATED.test(text.slice(at)) ? '' : ' ';
+  const inserted = `${lead}@${name}${trail}`;
   return { text: before + inserted + text.slice(at), caret: at + inserted.length };
 }
 

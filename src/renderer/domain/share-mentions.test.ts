@@ -115,6 +115,10 @@ describe('share-mentions', () => {
     assert.deepEqual(insertMention('hey', 'Alice', 99), { text: 'hey @Alice ', caret: 11 });
     // A wide bracket before the caret: the name goes right behind it.
     assert.deepEqual(insertMention('给（', '张三', 2), { text: '给（@张三 ', caret: 6 });
+    // A space or a mark behind the caret separates by itself: no second space.
+    assert.deepEqual(insertMention('hey there', 'Alice', 3), { text: 'hey @Alice there', caret: 10 });
+    assert.deepEqual(insertMention('hey ', 'Alice', 3), { text: 'hey @Alice ', caret: 10 });
+    assert.deepEqual(insertMention('hey, there', 'Alice', 3), { text: 'hey @Alice, there', caret: 10 });
   });
 
   it('finds the mention being typed at the start of the text or behind a space, up to the caret', () => {
