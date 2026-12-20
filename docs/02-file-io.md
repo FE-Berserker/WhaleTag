@@ -21,6 +21,8 @@
 
 每个文件夹的视觉状态(viewMode / entrySize / 列配置等)持久化到 `.whale/wsm.json`,per-folder 恢复;切走切回保持。
 
+写失败时界面照常切换并提示一次(`folderMetaWriteFailed`);只读位置 / 只读共享上的拒绝不提示,见 [docs/05](./05-perspectives.md)。
+
 ## 3. 文件操作
 
 | 操作 | 实现路径 |

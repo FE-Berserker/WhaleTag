@@ -33,6 +33,8 @@
 
 每个文件夹的 `viewMode` / `entrySize` 持久化到 `.whale/wsm.json`,切走切回保持;目录加载时经 `migrateViewMode` 自动迁移。
 
+写盘失败时界面上的切换照常生效,只是下次进入回到已保存的值:渲染层记一条日志,并在这次挂载里提示一次「无法保存此文件夹的视图偏好。」(`folderMetaWriteFailed`,拖动缩放连着失败也不重复提示)。**只读的拒绝不算失败**:只读位置、只读共享里主进程按「位置只读」拒绝每次都会发生,不提示也不记日志,视图保持到离开这个文件夹([DirectoryContentContextProvider.tsx](../src/renderer/hooks/DirectoryContentContextProvider.tsx) 的 `reportFolderMetaWriteFailure`,判定在 [errors.ts](../src/renderer/services/errors.ts) 的 `isReadOnlyRefusal`)。
+
 ## 2. Task 第三档:三套子视图
 
 `viewMode = 'task'` 时,`TaskView` 内部 ToggleButton 三选一:**Kanban**(默认) / Matrix / Gantt。

@@ -33,6 +33,7 @@ import type { RootState } from '-/reducers';
 import { ipcApi } from '-/services/ipc-api';
 import { waitForAllowedRoots } from '-/services/allowed-roots';
 import { isSameOrDescendant } from '-/services/path-util';
+import { isReadOnlyRefusal } from '-/services/errors';
 import { useCurrentLocationContext } from './CurrentLocationContextProvider';
 
 export type SortKey = 'name' | 'size' | 'modified' | 'extension';
@@ -179,8 +180,12 @@ export function DirectoryContentContextProvider({
   // optimistic state already switched the UI — but a silent failure means the
   // pref reverts on the next visit with no explanation. Log it and tell the
   // user once per mount (a drag/zoom burst must not spam notices).
+  // Not a failure: a folder that may only be read (a read-only location, a
+  // share this account may only view) refuses the write every time — the view
+  // lasts for the session and nothing is logged or shown.
   const folderMetaWriteFailureNotified = useRef(false);
   const reportFolderMetaWriteFailure = useCallback((error: unknown) => {
+    if (isReadOnlyRefusal(error)) return;
     console.warn(
       '[DirectoryContent] failed to persist the folder view preference:',
       error

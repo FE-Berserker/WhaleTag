@@ -610,7 +610,9 @@ describe('DirectoryContentContextProvider sidecar issues', () => {
 
   it('reports a folder-meta write failure without undoing the optimistic view', async () => {
     entries = [entry(currentDir, 'a.txt')];
-    metaWriteFailure = new Error('EROFS: read-only file system');
+    // A real failure (not a folder that may only be read — see the next
+    // tests): the user has to learn that the view will not be remembered.
+    metaWriteFailure = new Error('EIO: disk I/O error');
     const warnings: unknown[][] = [];
     const originalWarn = console.warn;
     console.warn = (...args: unknown[]) => {
@@ -654,5 +656,41 @@ describe('DirectoryContentContextProvider sidecar issues', () => {
       console.warn = originalWarn;
       metaWriteFailure = null;
     }
+  });
+
+  it('keeps the session view and stays silent when the folder may only be read', async () => {
+    entries = [entry(currentDir, 'a.txt')];
+    // What main's assertWritable answers for a read-only location (a share
+    // this account may only view), as the IPC hands it to the renderer.
+    metaWriteFailure = new Error(
+      "Error invoking remote method 'folderMeta:write': Error: Refused: the location containing this path is read-only (C:\\root)"
+    );
+    renderProvider();
+    await waitFor(() => assert.equal(observed?.loading, false));
+
+    observed?.setViewMode('grid');
+    await waitFor(() => assert.equal(metaWrites.length, 1));
+    observed?.setEntrySize(200);
+    await waitFor(() => assert.equal(metaWrites.length, 2));
+    // Both rejections land a tick after their write: let them before judging.
+    await new Promise((resolve) => setTimeout(resolve, 100));
+
+    assert.equal(observed?.viewMode, 'grid', 'the view still switches for the session');
+    assert.equal(observed?.entrySize, 200);
+    assert.deepEqual(notices, [], 'a folder that may only be read is not a failure to report');
+  });
+
+  it('is equally quiet when the medium itself refuses the write (EACCES)', async () => {
+    entries = [entry(currentDir, 'a.txt')];
+    metaWriteFailure = new Error("EACCES: permission denied, mkdir 'C:\\root\\.whale'");
+    renderProvider();
+    await waitFor(() => assert.equal(observed?.loading, false));
+
+    observed?.setViewMode('grid');
+    await waitFor(() => assert.equal(metaWrites.length, 1));
+    await new Promise((resolve) => setTimeout(resolve, 100));
+
+    assert.equal(observed?.viewMode, 'grid');
+    assert.deepEqual(notices, []);
   });
 });

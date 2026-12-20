@@ -13,3 +13,13 @@ export function errorMessage(error: unknown): string {
   if (typeof error === 'string') return error;
   return String(error);
 }
+
+/**
+ * True when a write was refused because its target may only be read: a
+ * location marked read-only (main's `assertWritable`) or the medium itself
+ * (EACCES / EPERM / EROFS — a share this account may only view). Electron
+ * passes an IPC rejection on as text, so the codes are read off the message.
+ */
+export function isReadOnlyRefusal(error: unknown): boolean {
+  return /\bread-only\b|\b(?:EACCES|EPERM|EROFS)\b/i.test(errorMessage(error));
+}
