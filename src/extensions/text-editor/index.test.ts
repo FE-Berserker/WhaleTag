@@ -43,6 +43,12 @@ describe('text-editor revision-aware saves', () => {
       configurable: true,
       value: () => {},
     });
+    // jsdom lays nothing out and its Range has no getClientRects; without this
+    // CodeMirror's measure requests log an exception after every edit.
+    Object.defineProperty(Range.prototype, 'getClientRects', {
+      configurable: true,
+      value: () => [],
+    });
     Object.defineProperty(window, 'whaleExt', {
       configurable: true,
       value: {
