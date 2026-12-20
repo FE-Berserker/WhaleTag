@@ -6,12 +6,13 @@ import {
   type ReactNode,
 } from 'react';
 import { useTranslation } from 'react-i18next';
+import type { TFunction } from 'i18next';
 import { useConfirmOptional } from '-/components/ConfirmDialogProvider';
 import { useSelector } from 'react-redux';
 
 import { ipcApi } from '-/services/ipc-api';
 import { joinPath, basename, parentDir } from '-/services/path-util';
-import { notifyApp } from '-/services/app-notice';
+import { notifyApp, type AppNoticeSeverity } from '-/services/app-notice';
 import { normalizeSmartTags } from '../../shared/smart-tags';
 import { DELETE_CANCELLED, TRASH_UNAVAILABLE } from '../../shared/trash';
 import { RootState } from '-/reducers';
@@ -24,6 +25,9 @@ import { useDirectoryTreeRefresh } from './DirectoryTreeRefreshContextProvider';
  * refreshes the listing. Failures REJECT up to the caller so it can surface an
  * error — we never optimistically update the UI on a failed IO (file-manager
  * mindset: the listing must reflect real disk state).
+ * The one exception in spirit is `importExternalFiles`: several of its
+ * callers drop files from a react-dnd handler that cannot await, so it
+ * reports every failure itself (app notice host) before rejecting.
  *
  * Must sit BELOW both CurrentLocationContextProvider and
  * DirectoryContentContextProvider in the tree.
@@ -190,6 +194,96 @@ export async function importExternalCore<TSource = File>(
   }
   deps.onSuccess?.();
   return { ...result, tagWriteFailures };
+}
+
+/** One message about how an import went, and how loudly it is shown. */
+export interface ImportOutcomeNotice {
+  message: string;
+  severity: AppNoticeSeverity;
+}
+
+/**
+ * Notices describing the outcome of an import of dropped files — pure, so
+ * the policy is unit-testable without React or a DOM.
+ *
+ * Every outcome except a clean success is reported. A clean success is what
+ * the user sees (the imported entries appear in the listing), and the list /
+ * grid / gallery fallback announces it through FileList's own snackbar.
+ * Before this existed, a failed copy onto a Kanban column, a Matrix
+ * quadrant, a Gantt tray, the timeline or a calendar day produced no message
+ * at all: the drop just didn't happen.
+ *
+ * `dropped` is how many `File` objects the user dropped. The preload only
+ * forwards the ones that resolve to a path, so what was neither copied nor
+ * failed was skipped for having no file behind it (an image dragged here
+ * from a browser, a rich-text snippet).
+ */
+export function importOutcomeNotices(
+  outcome: { dropped: number; copied: number; errors: readonly string[] },
+  t: TFunction
+): ImportOutcomeNotice[] {
+  const { dropped, copied, errors } = outcome;
+  const failed = errors.length;
+  // Clamped: a main-process build that reports more outcomes than files
+  // must not turn into a bogus "skipped" notice.
+  const skipped = Math.max(0, dropped - copied - failed);
+  const partial = copied > 0;
+  const notices: ImportOutcomeNotice[] = [];
+  if (failed > 0) {
+    notices.push({
+      message: t(partial ? 'importPartial' : 'importFailed', {
+        count: failed,
+        reason: errors[0],
+      }),
+      severity: partial ? 'warning' : 'error',
+    });
+  }
+  if (skipped > 0) {
+    notices.push({
+      message: t('importSkippedNoPath', { count: skipped }),
+      severity: partial || failed > 0 ? 'warning' : 'error',
+    });
+  }
+  return notices;
+}
+
+export interface ImportWithNoticesDeps<TResult> {
+  /** How many `File` objects the user dropped. */
+  dropped: number;
+  /** The import itself. */
+  run: () => Promise<TResult>;
+  /** Where the notices go — `notifyApp` in the app. */
+  notify: (message: string, severity: AppNoticeSeverity) => void;
+  t: TFunction;
+}
+
+/**
+ * Run an import and make sure nothing about it is silent: a rejection
+ * (read-only location, a failed IPC call) is reported as an error and then
+ * rethrown — callers that await still see it — and the result's outcome is
+ * reported through {@link importOutcomeNotices}. `run` and `notify` are
+ * injected for the same reason as in `importExternalCore`.
+ */
+export async function runImportWithNotices<
+  TResult extends { copied: number; errors: string[] },
+>(deps: ImportWithNoticesDeps<TResult>): Promise<TResult> {
+  let result: TResult;
+  try {
+    result = await deps.run();
+  } catch (error) {
+    deps.notify(
+      error instanceof Error ? error.message : String(error),
+      'error'
+    );
+    throw error;
+  }
+  for (const notice of importOutcomeNotices(
+    { dropped: deps.dropped, copied: result.copied, errors: result.errors },
+    deps.t
+  )) {
+    deps.notify(notice.message, notice.severity);
+  }
+  return result;
 }
 
 export interface CreateTaggedEntryCoreDeps {
@@ -412,12 +506,17 @@ export function IOActionsContextProvider({
   // Native (OS file manager) → Whale directory import. The single entry
   // point used by:
   //   1. FileList's `nativeDropRef` for drops on empty view areas.
-  //   2. KanbanView / MatrixView / GanttView per-column drop targets, where
-  //      `tagToApply` is the column / quadrant / triage tag and the column
-  //      owns the tag decision (no longer lost when the drop bubbles up to
-  //      FileList's outer drop ref — that was the original bug).
-  // Read-only locations never import — `runAndRefresh` short-circuits, but
-  // we also short-circuit here rather than touch the dropped File objects.
+  //   2. KanbanView / MatrixView / GanttView / Calendar per-column drop
+  //      targets, where `tagToApply` is the column / quadrant / triage tag
+  //      and the column owns the tag decision (no longer lost when the drop
+  //      bubbles up to FileList's outer drop ref — that was the original
+  //      bug).
+  // Nothing about an import is silent (docs/19 P3-37): those column targets
+  // call this from a react-dnd `drop` handler that cannot await, so every
+  // failure is reported HERE — on the app notice host — before the rejection
+  // is passed on. Read-only locations never import: reported and rejected
+  // like any other failure (`canDrop` normally keeps the drop away from them
+  // in the first place).
   const importExternalFiles = useCallback(
     async (
       files: File[],
@@ -430,27 +529,32 @@ export function IOActionsContextProvider({
       if (!files?.length) {
         return { importedPaths: [], copied: 0, errors: [] };
       }
-      if (currentLocation?.isReadOnly) {
-        throw new Error(t('readOnlyLocationDrop'));
-      }
-      return importExternalCore({
-        sources: files,
-        destDir: currentDirectoryPath,
-        tagToApply: options?.tagToApply ?? null,
-        // importExternalCore keeps the import when a sidecar write fails
-        // (best-effort), but reports which paths failed so we can warn the
-        // user that the files landed without their tag.
-        sidecarWriter: (filePath, tags) =>
-          ipcApi.writeSidecar(filePath, { tags }),
-        // The File objects go straight to the preload, which resolves them
-        // to paths itself — this layer never sees or sends a source path.
-        importer: ipcApi.importExternalFiles,
-        onSuccess: () => {
-          // Imported entries are new tree rows too.
-          refreshTree(currentDirectoryPath);
-          void refresh();
-        },
-      }).then((result) => {
+      return runImportWithNotices({
+        dropped: files.length,
+        notify: notifyApp,
+        t,
+        run: async () => {
+          if (currentLocation?.isReadOnly) {
+            throw new Error(t('readOnlyLocationDrop'));
+          }
+          const result = await importExternalCore({
+            sources: files,
+            destDir: currentDirectoryPath,
+            tagToApply: options?.tagToApply ?? null,
+            // importExternalCore keeps the import when a sidecar write fails
+            // (best-effort), but reports which paths failed so we can warn the
+            // user that the files landed without their tag.
+            sidecarWriter: (filePath, tags) =>
+              ipcApi.writeSidecar(filePath, { tags }),
+            // The File objects go straight to the preload, which resolves them
+            // to paths itself — this layer never sees or sends a source path.
+            importer: ipcApi.importExternalFiles,
+            onSuccess: () => {
+              // Imported entries are new tree rows too.
+              refreshTree(currentDirectoryPath);
+              void refresh();
+            },
+          });
         if (result.tagWriteFailures.length > 0) {
           notifyApp(
             t('importTagWriteFailed', {
@@ -461,6 +565,7 @@ export function IOActionsContextProvider({
           );
         }
         return result;
+        },
       });
     },
     [currentDirectoryPath, currentLocation?.isReadOnly, refresh, refreshTree, t]

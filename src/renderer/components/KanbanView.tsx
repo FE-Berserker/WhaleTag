@@ -316,6 +316,9 @@ function KanbanColumn({
           // Native OS file drop. `tag === null` means the "untagged"
           // column — drop there to import without stamping any workflow
           // stage (matches what the column visually represents).
+          // A failed or skipped file is never silent: importExternalFiles
+          // reports it on the app notice host before rejecting, so this
+          // fire-and-forget call only keeps that rejection from going unhandled.
           importExternalFiles(item.files, { tagToApply: tag }).catch(
             () => undefined
           );

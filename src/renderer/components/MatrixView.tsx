@@ -276,6 +276,9 @@ function Quadrant({ value, entries, data, onMoveToColumn, onOpenEntryMenu }: Qua
       canDrop: () => !readOnly,
       drop: (item) => {
         if ('files' in item) {
+          // A failed or skipped file is never silent: importExternalFiles
+          // reports it on the app notice host before rejecting, so this
+          // fire-and-forget call only keeps that rejection from going unhandled.
           importExternalFiles(item.files, { tagToApply: value }).catch(
             () => undefined
           );
@@ -423,6 +426,9 @@ function UntaggedTray({
       canDrop: () => !readOnly,
       drop: (item) => {
         if ('files' in item) {
+          // A failed or skipped file is never silent: importExternalFiles
+          // reports it on the app notice host before rejecting, so this
+          // fire-and-forget call only keeps that rejection from going unhandled.
           importExternalFiles(item.files, { tagToApply: null }).catch(
             () => undefined
           );

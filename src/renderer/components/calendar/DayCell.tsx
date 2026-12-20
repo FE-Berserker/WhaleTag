@@ -97,6 +97,9 @@ export const DayCell = memo(function DayCell({
         if (!autoTag) return undefined;
         if ('files' in item) {
           // Native OS drop — import + stamp this day's tag.
+          // A failed or skipped file is never silent: importExternalFiles
+          // reports it on the app notice host before rejecting, so this
+          // fire-and-forget call only keeps that rejection from going unhandled.
           importExternalFiles(item.files, { tagToApply: autoTag }).catch(
             () => undefined
           );

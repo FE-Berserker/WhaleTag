@@ -135,15 +135,22 @@ describe('useExternalFileDrop', () => {
     assert.equal(importCalls[0].tagToApply, null);
   });
 
-  it('surfaces the first import error or a thrown message through showNotice', async () => {
+  it('leaves failures to importExternalFiles and only announces what it copied', async () => {
+    // `importExternalFiles` reports every failed or skipped file on the app
+    // notice host itself (docs/19 P3-37); a second message from this
+    // snackbar would say the same thing twice.
     render(<Probe viewMode="list" />);
     importResult = { copied: 0, errors: ['EEXIST: a.txt'] };
     await dropOnce();
-    assert.deepEqual(notices, [['EEXIST: a.txt', undefined]]);
-
     importError = new Error('boom');
     await dropOnce();
-    assert.deepEqual(notices[notices.length - 1], ['boom', undefined]);
+    assert.ok(notices.length === 0, 'no snackbar message for a failed or rejected import');
+
+    importError = null;
+    importResult = { copied: 1, errors: ['EPERM: locked.txt'] };
+    await dropOnce();
+    assert.deepEqual(notices, [['importedItems:{"count":1}', 'success']]);
+    assert.equal(importCalls.length, 3, 'every drop still reached the import');
   });
 
   it('ignores empty drops and drops without a current directory', async () => {

@@ -16,6 +16,11 @@ import { todayKey, periodTagFromRange } from '../../domain/gantt';
  *  - the `react-dnd` native FILE drop target + the `isFileOver` overlay flag
  *    the surrounding Box renders.
  *
+ * Failures are NOT reported here: `importExternalFiles` puts every failed or
+ * skipped file on the app notice host itself (docs/19 P3-37), so this target
+ * only announces a clean import through FileList's snackbar — a second
+ * message for a failure would say the same thing twice.
+ *
  * react-dnd memoizes the drop spec by its dependency array and invokes
  * `drop` / `canDrop` from THAT closure. The array used to be
  * `[readOnly, currentDirectoryPath]` ("exactly the pre-extraction array"),
@@ -103,12 +108,14 @@ export function useExternalFileDrop({
       tagToApply = periodTagFromRange({ startKey: today, endKey: today });
     }
     try {
-      const { copied, errors } = await doImport(files, { tagToApply });
+      const { copied } = await doImport(files, { tagToApply });
       if (copied > 0) {
         notify(translate('importedItems', { count: copied }), 'success');
-      } else if (errors.length) notify(errors[0]);
-    } catch (e) {
-      notify(e instanceof Error ? e.message : String(e));
+      }
+    } catch {
+      // Reported by `importExternalFiles` before it rethrows the error; this
+      // handler is fire-and-forget, so the rejection only has to be kept
+      // from going unhandled.
     }
   }, []);
 
