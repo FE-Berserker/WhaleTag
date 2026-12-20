@@ -20,6 +20,7 @@ describe('isCaseInsensitivePlatform', () => {
   it('keeps exact comparison on case-sensitive platforms and unknown ones', () => {
     assert.equal(isCaseInsensitivePlatform('linux'), false);
     assert.equal(isCaseInsensitivePlatform('freebsd'), false);
+    assert.equal(isCaseInsensitivePlatform('aix'), false);
     assert.equal(isCaseInsensitivePlatform(undefined), false);
   });
 });

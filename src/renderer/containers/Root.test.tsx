@@ -4,6 +4,7 @@ import { after, afterEach, before, beforeEach, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { createElement } from 'react';
 import { createRequire } from 'module';
+import { createModuleInjector } from '../test-support/module-cache';
 import { cleanup, render, waitFor } from '@testing-library/react';
 import { createTheme } from '@mui/material/styles';
 import type { McpAddLocationRequest } from '../../shared/mcp-types';
@@ -11,7 +12,7 @@ import type { WhaleLocation } from '../../shared/ipc-types';
 import { ADD_LOCATION, REMOVE_LOCATION } from '-/reducers/locations';
 
 const require_ = createRequire(__filename);
-const savedModules = new Map<string, NodeJS.Module | undefined>();
+const { inject, restore: restoreInjectedModules } = createModuleInjector(require_);
 let cleanupDom: (() => void) | undefined;
 let Root: typeof import('./Root').default;
 const languageChanges: string[] = [];
@@ -47,19 +48,6 @@ let addLocationListener: ((req: McpAddLocationRequest) => void) | null = null;
 let persistFlushCount = 0;
 let failNextRootPush = false;
 let nextRootPushError: Error | null = null;
-
-function inject(spec: string, exports: unknown): void {
-  const id = require_.resolve(spec);
-  if (!savedModules.has(id)) savedModules.set(id, require_.cache[id]);
-  require_.cache[id] = {
-    id,
-    filename: id,
-    loaded: true,
-    exports,
-    children: [],
-    paths: [],
-  } as unknown as NodeJS.Module;
-}
 
 function Empty(): null {
   return null;
@@ -188,10 +176,7 @@ afterEach(cleanup);
 
 after(() => {
   cleanupDom?.();
-  for (const [id, mod] of savedModules) {
-    if (mod) require_.cache[id] = mod;
-    else delete require_.cache[id];
-  }
+  restoreInjectedModules();
 });
 
 describe('Root document language', () => {

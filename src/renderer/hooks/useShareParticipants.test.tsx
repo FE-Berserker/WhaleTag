@@ -3,6 +3,7 @@ import globalJsdom from 'global-jsdom';
 import { after, afterEach, before, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'module';
+import { createModuleInjector } from '../test-support/module-cache';
 
 import type { WhaleLocation } from '../../shared/ipc-types';
 import type { ShareLocationRole } from '../../shared/win-share-types';
@@ -14,7 +15,7 @@ let render: TestingLibrary['render'];
 let waitFor: TestingLibrary['waitFor'];
 
 const require_ = createRequire(__filename);
-const savedModules = new Map<string, NodeJS.Module | undefined>();
+const { inject, restore: restoreInjectedModules } = createModuleInjector(require_);
 let cleanupDom: (() => void) | undefined;
 let useShareParticipants: typeof import('./useShareParticipants').useShareParticipants;
 
@@ -36,19 +37,6 @@ let role: ShareLocationRole | null | (() => never);
 /** Whether reading the share fails while set. */
 let readFails: boolean;
 const asked: string[] = [];
-
-function inject(spec: string, exports: unknown): void {
-  const id = require_.resolve(spec);
-  if (!savedModules.has(id)) savedModules.set(id, require_.cache[id]);
-  require_.cache[id] = {
-    id,
-    filename: id,
-    loaded: true,
-    exports,
-    children: [],
-    paths: [],
-  } as unknown as NodeJS.Module;
-}
 
 function Probe({ location }: { location: WhaleLocation | null }) {
   const found = useShareParticipants(location);
@@ -83,10 +71,7 @@ afterEach(() => {
 
 after(() => {
   cleanupDom?.();
-  for (const [id, original] of savedModules) {
-    if (original) require_.cache[id] = original;
-    else delete require_.cache[id];
-  }
+  restoreInjectedModules();
 });
 
 describe('useShareParticipants', () => {

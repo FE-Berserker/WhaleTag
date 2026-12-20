@@ -3,6 +3,7 @@ import globalJsdom from 'global-jsdom';
 import { after, afterEach, before, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'module';
+import { createModuleInjector } from '../test-support/module-cache';
 
 type TestingLibrary = typeof import('@testing-library/react');
 let act: TestingLibrary['act'];
@@ -14,26 +15,13 @@ type Hook = typeof import('./useFolderBackground').useFolderBackground;
 type HookState = ReturnType<Hook>;
 
 const require_ = createRequire(__filename);
-const savedModules = new Map<string, NodeJS.Module | undefined>();
+const { inject, restore: restoreInjectedModules } = createModuleInjector(require_);
 let hookId = '';
 let cleanupDom: (() => void) | undefined;
 let useFolderBackground: Hook;
 let latest: HookState | null = null;
 let loadImpl: (dirPath: string) => Promise<string | null> = async () => null;
 const loadCalls: string[] = [];
-
-function inject(spec: string, exports: unknown): void {
-  const id = require_.resolve(spec);
-  if (!savedModules.has(id)) savedModules.set(id, require_.cache[id]);
-  require_.cache[id] = {
-    id,
-    filename: id,
-    loaded: true,
-    exports,
-    children: [],
-    paths: [],
-  } as unknown as NodeJS.Module;
-}
 
 function deferred<T>() {
   let resolve!: (value: T | PromiseLike<T>) => void;
@@ -77,10 +65,7 @@ afterEach(() => {
 
 after(() => {
   if (hookId) delete require_.cache[hookId];
-  for (const [id, original] of savedModules) {
-    if (original) require_.cache[id] = original;
-    else delete require_.cache[id];
-  }
+  restoreInjectedModules();
   cleanupDom?.();
 });
 

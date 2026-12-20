@@ -48,6 +48,13 @@ import {
 const TREE_WATCH_DEBOUNCE_MS = 300;
 /** Longest a continuous stream of watcher events may delay that reload. */
 const TREE_WATCH_MAX_WAIT_MS = 1000;
+/** Test-only override of the quiet period, so real-timer tests need not wait it out. */
+let treeWatchDebounceMs = TREE_WATCH_DEBOUNCE_MS;
+
+/** Test hook: shrink the watcher debounce; callers own restoring it. */
+export function _setTreeWatchDebounceForTest(ms: number): void {
+  treeWatchDebounceMs = ms;
+}
 
 export interface DirectoryTreeState {
   expanded: Set<string>;
@@ -613,7 +620,7 @@ export function useDirectoryTreeModel(
         for (const parent of parents) void load(parent, { force: true });
       },
       {
-        debounceMs: TREE_WATCH_DEBOUNCE_MS,
+        debounceMs: treeWatchDebounceMs,
         maxWaitMs: TREE_WATCH_MAX_WAIT_MS,
         setTimer: (fn, ms) => window.setTimeout(fn, ms),
         clearTimer: (handle) => window.clearTimeout(handle),

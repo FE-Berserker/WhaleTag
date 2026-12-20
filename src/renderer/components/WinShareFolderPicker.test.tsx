@@ -3,6 +3,7 @@ import globalJsdom from 'global-jsdom';
 import { after, afterEach, before, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'module';
+import { createModuleInjector } from '../test-support/module-cache';
 import i18next from 'i18next';
 import { I18nextProvider, initReactI18next } from 'react-i18next';
 
@@ -15,7 +16,7 @@ let render: TestingLibrary['render'];
 let waitFor: TestingLibrary['waitFor'];
 
 const require_ = createRequire(__filename);
-const savedModules = new Map<string, NodeJS.Module | undefined>();
+const { inject, restore: restoreInjectedModules } = createModuleInjector(require_);
 let cleanupDom: (() => void) | undefined;
 let Picker: typeof import('./WinShareFolderPicker').default;
 
@@ -38,19 +39,6 @@ const HOME: WhaleLocation = {
 const MEDIA: WhaleLocation = { ...HOME, id: 'loc-2', name: 'Media', path: 'C:\\Media' };
 /** Swapped by a test; the next render reads it. */
 let state: { locations: { items: WhaleLocation[] } } = { locations: { items: [HOME, MEDIA] } };
-
-function inject(spec: string, exports: unknown): void {
-  const id = require_.resolve(spec);
-  if (!savedModules.has(id)) savedModules.set(id, require_.cache[id]);
-  require_.cache[id] = {
-    id,
-    filename: id,
-    loaded: true,
-    exports,
-    children: [],
-    paths: [],
-  } as unknown as NodeJS.Module;
-}
 
 function subfolder(dir: string, name: string): DirEntry {
   return {
@@ -126,10 +114,7 @@ afterEach(() => {
 
 after(() => {
   cleanupDom?.();
-  for (const [id, mod] of savedModules) {
-    if (mod) require_.cache[id] = mod;
-    else delete require_.cache[id];
-  }
+  restoreInjectedModules();
 });
 
 describe('WinShareFolderPicker', () => {

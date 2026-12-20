@@ -183,6 +183,16 @@ function nameProblemText(t: TFunction, problem: NameProblem): string {
   return problem === 'Invalid' ? t('shareUserInvalid') : t('shareUserDuplicate');
 }
 
+/** How long a copied value stays marked as copied. */
+const COPY_FEEDBACK_MS = 1500;
+/** Test-only override of the copy feedback timer; callers own restoring it. */
+let copyFeedbackMs = COPY_FEEDBACK_MS;
+
+/** Test hook: shorten the copy feedback timer. */
+export function _setCopyFeedbackMsForTest(ms: number): void {
+  copyFeedbackMs = ms;
+}
+
 export default function WinShareSection(): JSX.Element {
   const { t } = useTranslation();
   const locations = useSelector((s: RootState) => s.locations.items);
@@ -434,7 +444,7 @@ export default function WinShareSection(): JSX.Element {
       window.setTimeout(() => {
         timers.delete(key);
         setCopied((current) => (current === key ? null : current));
-      }, 1500)
+      }, copyFeedbackMs)
     );
   };
 

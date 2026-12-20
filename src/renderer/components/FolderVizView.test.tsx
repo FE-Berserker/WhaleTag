@@ -1,6 +1,6 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import React, { forwardRef } from 'react';
+import { forwardRef } from 'react';
 import { createRequire } from 'module';
 import { act, fireEvent, render } from '@testing-library/react';
 import globalJsdom from 'global-jsdom';

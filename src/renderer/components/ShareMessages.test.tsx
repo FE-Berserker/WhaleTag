@@ -2,6 +2,7 @@ import globalJsdom from 'global-jsdom';
 
 import { after, afterEach, before, describe, it } from 'node:test';
 import { createRequire } from 'module';
+import { createModuleInjector } from '../test-support/module-cache';
 import assert from 'node:assert/strict';
 import type { ComponentProps } from 'react';
 type TestingLibrary = typeof import('@testing-library/react');
@@ -31,7 +32,7 @@ import { DND_TYPE_TAG, type TagDragItem } from '-/services/dnd';
 import { beginDrag, DrivenBackend, drivenBackend, type DragDropManager } from '-/services/dnd-testing';
 
 const require_ = createRequire(__filename);
-const savedModules = new Map<string, NodeJS.Module | undefined>();
+const { inject, restore: restoreInjectedModules } = createModuleInjector(require_);
 let ShareMessages: typeof import('./ShareMessages').default;
 let cleanupDom: (() => void) | undefined;
 
@@ -120,19 +121,6 @@ let entries: DirEntry[] = [];
 let failing: string | null = null;
 /** Forgets the listings held for the boards; every test starts with none. */
 let forgetListings: () => void;
-
-function inject(spec: string, exports: unknown): void {
-  const id = require_.resolve(spec);
-  if (!savedModules.has(id)) savedModules.set(id, require_.cache[id]);
-  require_.cache[id] = {
-    id,
-    filename: id,
-    loaded: true,
-    exports,
-    children: [],
-    paths: [],
-  } as unknown as NodeJS.Module;
-}
 
 before(async () => {
   cleanupDom = globalJsdom();
@@ -228,10 +216,7 @@ afterEach(() => {
 
 after(() => {
   cleanupDom?.();
-  for (const [id, original] of savedModules) {
-    if (original) require_.cache[id] = original;
-    else delete require_.cache[id];
-  }
+  restoreInjectedModules();
 });
 
 function panelElement(props: Partial<ComponentProps<typeof ShareMessages>> = {}) {

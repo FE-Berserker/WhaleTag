@@ -4,10 +4,11 @@ import { after, afterEach, before, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { createElement } from 'react';
 import { createRequire } from 'module';
+import { createModuleInjector } from '../test-support/module-cache';
 import { cleanup, render } from '@testing-library/react';
 
 const require_ = createRequire(__filename);
-const savedModules = new Map<string, NodeJS.Module | undefined>();
+const { inject, restore: restoreInjectedModules } = createModuleInjector(require_);
 let cleanupDom: (() => void) | undefined;
 let originalResizeObserver: typeof ResizeObserver | undefined;
 let FileToolbar: typeof import('./FileToolbar').default;
@@ -26,19 +27,6 @@ const labels: Record<string, string> = {
   forward: 'Forward',
   recent: 'Recent',
 };
-
-function inject(spec: string, exports: unknown): void {
-  const id = require_.resolve(spec);
-  if (!savedModules.has(id)) savedModules.set(id, require_.cache[id]);
-  require_.cache[id] = {
-    id,
-    filename: id,
-    loaded: true,
-    exports,
-    children: [],
-    paths: [],
-  } as unknown as NodeJS.Module;
-}
 
 function Empty(): null {
   return null;
@@ -107,10 +95,7 @@ after(() => {
   cleanupDom?.();
   if (originalResizeObserver) globalThis.ResizeObserver = originalResizeObserver;
   else delete (globalThis as { ResizeObserver?: typeof ResizeObserver }).ResizeObserver;
-  for (const [id, mod] of savedModules) {
-    if (mod) require_.cache[id] = mod;
-    else delete require_.cache[id];
-  }
+  restoreInjectedModules();
 });
 
 describe('computeFileToolbarVisibility', () => {

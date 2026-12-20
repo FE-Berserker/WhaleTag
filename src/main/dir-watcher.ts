@@ -65,6 +65,8 @@ export interface DirChangedEvent {
 const META_DIR = '.whale';
 /** Trailing debounce per root: events keep arriving → flush waits. */
 const DEBOUNCE_MS = 500;
+/** Active trailing debounce (the test seam can shrink it). */
+let debounceMs = DEBOUNCE_MS;
 /** Cap on reported paths per flush. A larger burst is drained by follow-up
  *  flushes on the next tick instead of being silently dropped (git checkout
  *  can queue thousands of paths, and a dropped path never reaches the
@@ -81,6 +83,8 @@ const WATCH_SKIP_DIRS = new Set(['.whale', 'node_modules', '.git']);
 const MAX_DIR_WATCHERS = 4_096;
 /** Backoff before re-indexing a root after its last change flush. */
 const REINDEX_DEBOUNCE_MS = 1500;
+/** Active reindex debounce (the test seam can shrink it). */
+let reindexDebounceMs = REINDEX_DEBOUNCE_MS;
 /** Ceiling on the paths one targeted rebuild re-checks. Past it (a checkout,
  *  an unzip) a single walk is cheaper than a thousand separate stat calls and
  *  the batch is routed to the full build. */
@@ -466,7 +470,7 @@ function retryDelay(failures: number): number {
 function scheduleReindex(
   rootPath: string,
   w: RootWatch,
-  delayMs: number = REINDEX_DEBOUNCE_MS
+  delayMs: number = reindexDebounceMs
 ): void {
   if (w.stopped) return;
   if (w.reindexFailures > 0 && w.reindexTimer) {
@@ -599,7 +603,7 @@ export function setFulltextRoots(paths: string[]): void {
 
 function scheduleFulltextRootReindex(
   fp: string,
-  delayMs: number = REINDEX_DEBOUNCE_MS
+  delayMs: number = reindexDebounceMs
 ): void {
   const prev = fulltextTimers.get(fp);
   if (prev) clearTimeout(prev);
@@ -661,7 +665,7 @@ function queueChange(rootPath: string, w: RootWatch, rel: string): void {
   if (w.pendingSince == null) w.pendingSince = now;
   // Trailing debounce normally; after a sustained burst, stop postponing so
   // the flush (and the reindex it schedules) actually runs mid-operation.
-  const wait = now - w.pendingSince >= MAX_FLUSH_WAIT_MS ? 0 : DEBOUNCE_MS;
+  const wait = now - w.pendingSince >= MAX_FLUSH_WAIT_MS ? 0 : debounceMs;
   if (w.flushTimer) clearTimeout(w.flushTimer);
   w.flushTimer = setTimeout(() => flush(rootPath, w), wait);
   w.flushTimer.unref?.();
@@ -1016,4 +1020,14 @@ export function _setReconnectBaseDelayForTest(ms: number): void {
 /** Test seam: shrink the index-retry backoff (default 1.5 s). */
 export function _setRetryBaseDelayForTest(ms: number): void {
   retryBaseDelayMs = ms;
+}
+
+/** Test seam: shrink the trailing flush debounce (default 500 ms). */
+export function _setDebounceForTest(ms: number): void {
+  debounceMs = ms;
+}
+
+/** Test seam: shrink the reindex debounce (default 1.5 s). */
+export function _setReindexDebounceForTest(ms: number): void {
+  reindexDebounceMs = ms;
 }

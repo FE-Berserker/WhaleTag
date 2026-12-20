@@ -14,7 +14,6 @@ const require_ = createRequire(__filename);
 const ipcPath = require_.resolve('-/services/ipc-api');
 const savedIpcModule = require_.cache[ipcPath];
 let useShareRole: typeof import('./useShareRole').useShareRole;
-let React: typeof import('react');
 let cleanupDom: (() => void) | undefined;
 
 let roleImpl: (path: string) => Promise<ShareLocationRole | null> = async () => null;
@@ -31,7 +30,6 @@ function Probe({ path }: { path: string | null }) {
 before(async () => {
   cleanupDom = globalJsdom();
   ({ cleanup, render, waitFor } = await import('@testing-library/react'));
-  React = await import('react');
   require_.cache[ipcPath] = {
     id: ipcPath,
     filename: ipcPath,

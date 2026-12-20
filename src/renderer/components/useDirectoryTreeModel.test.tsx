@@ -135,6 +135,9 @@ before(() => {
   useDirectoryTreeModel = model.useDirectoryTreeModel;
   directoryTreeReducer = model.directoryTreeReducer;
   orphanedLoadErrors = model.orphanedLoadErrors;
+  // Real fs.watch events are coalesced over 300 ms in production; waiting that
+  // out in every burst test buys nothing, so shrink only the quiet period.
+  model._setTreeWatchDebounceForTest(30);
   return import('@testing-library/react').then((mod) => {
     rtl = mod;
     resetFixtures();
@@ -310,7 +313,7 @@ describe('useDirectoryTreeModel', () => {
     // `a\x` is not loaded and `b` is untouched: nothing to re-read there.
     assert.equal(listed(X), 0);
     assert.equal(listed(B), 0);
-    await settle(350);
+    await settle(80);
     assert.deepEqual([...calls].sort(), [ROOT, A], 'the whole burst cost one read each');
   });
 

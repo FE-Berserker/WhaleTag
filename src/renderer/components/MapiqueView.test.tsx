@@ -18,7 +18,6 @@ import { createStore } from 'redux';
 import { DndProvider } from 'react-dnd';
 import { HTML5Backend } from 'react-dnd-html5-backend';
 import i18next from 'i18next';
-import * as React from 'react';
 
 import { CurrentLocationContext } from '../hooks/CurrentLocationContextProvider';
 import { DirectoryContentContext, DirectoryUIContext } from '../hooks/DirectoryContentContextProvider';

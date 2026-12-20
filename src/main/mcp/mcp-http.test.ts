@@ -1491,6 +1491,14 @@ describe('mcp tool index consistency (docs/21 §5)', () => {
   let ROOT = '';
   let config: typeof import('./mcp-config');
   let approval: typeof import('./mcp-approval');
+  /**
+   * The watcher-driven tests here exercise the real fs.watch rebuild chain.
+   * Shrink its debounce/backoff through the dir-watcher test seams so they do
+   * not wait out the production 500 ms + 1.5 s windows on every write.
+   */
+  const WATCHER_FLUSH_MS = 50;
+  const WATCHER_REINDEX_MS = 100;
+  const WATCHER_RETRY_BASE_MS = 100;
   /** Tools the approval dialog was asked about during a test. */
   const shownApprovals: string[] = [];
 
@@ -1515,6 +1523,10 @@ describe('mcp tool index consistency (docs/21 §5)', () => {
     config = await import('./mcp-config');
     await config.setMcpReadOnly(false);
     approval = await import('./mcp-approval');
+    const watcher = await import('../dir-watcher');
+    watcher._setDebounceForTest(WATCHER_FLUSH_MS);
+    watcher._setReindexDebounceForTest(WATCHER_REINDEX_MS);
+    watcher._setRetryBaseDelayForTest(WATCHER_RETRY_BASE_MS);
     approval.bindApprovalTransport({
       broadcast: (req) => {
         shownApprovals.push(req.tool);
@@ -1525,6 +1537,11 @@ describe('mcp tool index consistency (docs/21 §5)', () => {
   });
 
   after(async () => {
+    const watcher = await import('../dir-watcher');
+    watcher.closeAllWatchers();
+    watcher._setDebounceForTest(500);
+    watcher._setReindexDebounceForTest(1_500);
+    watcher._setRetryBaseDelayForTest(1_500);
     approval.bindApprovalTransport({
       broadcast: () => undefined,
       hasWindows: () => false,
@@ -1913,7 +1930,7 @@ describe('mcp tool index consistency (docs/21 §5)', () => {
       }
     } finally {
       watcher.syncWatchedRoots([]);
-      watcher._setRetryBaseDelayForTest(1_500);
+      watcher._setRetryBaseDelayForTest(WATCHER_RETRY_BASE_MS);
       console.warn = warn;
     }
   });
@@ -2075,7 +2092,7 @@ describe('mcp tool index consistency (docs/21 §5)', () => {
     } finally {
       watcher.syncWatchedRoots([]);
       watcher.setFulltextRoots([]);
-      watcher._setRetryBaseDelayForTest(1_500);
+      watcher._setRetryBaseDelayForTest(WATCHER_RETRY_BASE_MS);
       console.warn = warn;
     }
   });

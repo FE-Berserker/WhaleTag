@@ -3,6 +3,7 @@ import globalJsdom from 'global-jsdom';
 import { after, afterEach, before, beforeEach, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'module';
+import { createModuleInjector } from '../test-support/module-cache';
 import type { ReactNode } from 'react';
 
 type TestingLibrary = typeof import('@testing-library/react');
@@ -12,7 +13,7 @@ let render: TestingLibrary['render'];
 let waitFor: TestingLibrary['waitFor'];
 
 const require_ = createRequire(__filename);
-const savedModules = new Map<string, NodeJS.Module | undefined>();
+const { inject, restore: restoreInjectedModules } = createModuleInjector(require_);
 let cleanupDom: (() => void) | undefined;
 let componentId = '';
 let MainLayout: typeof import('./MainLayout').default;
@@ -27,19 +28,6 @@ const extensionState = {
     { id: 'two', title: 'Two', filePath: '/two.excalidraw', manifest: {} },
   ],
 };
-
-function inject(spec: string, exports: unknown): void {
-  const id = require_.resolve(spec);
-  if (!savedModules.has(id)) savedModules.set(id, require_.cache[id]);
-  require_.cache[id] = {
-    id,
-    filename: id,
-    loaded: true,
-    exports,
-    children: [],
-    paths: [],
-  } as unknown as NodeJS.Module;
-}
 
 function PassChildren({ children }: { children: ReactNode }) {
   return children;
@@ -157,10 +145,7 @@ beforeEach(() => {
 afterEach(() => cleanup());
 after(() => {
   if (componentId) delete require_.cache[componentId];
-  for (const [id, original] of savedModules) {
-    if (original) require_.cache[id] = original;
-    else delete require_.cache[id];
-  }
+  restoreInjectedModules();
   cleanupDom?.();
 });
 

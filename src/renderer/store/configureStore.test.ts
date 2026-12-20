@@ -65,7 +65,11 @@ before(() => {
 after(() => cleanupDom?.());
 
 describe('configureStore startup language', () => {
-  it('switches i18next to the persisted language before the tree is released', async () => {
+  it('switches i18next to the persisted language before the tree is released', async (context) => {
+    // redux-persist arms a 5 s rehydrate timeout and a 1 s persistoid interval
+    // for the lifetime of the store; in this process they would otherwise hold
+    // the test file open for ~9 s after the assertions already finished.
+    context.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
     // redux-persist v5 stores every slice as its own JSON string inside the
     // root blob (`getStoredState` deserializes twice), exactly as the real
     // adapter's file would read.
@@ -90,6 +94,9 @@ describe('configureStore startup language', () => {
     store.dispatch(setLanguage('ja'));
     await whenLanguageSettled();
     assert.equal(i18n.language, 'ja');
+    // Let the fake timers drain the pending writes so the interval clears
+    // itself instead of outliving this test.
+    context.mock.timers.tick(10_000);
   });
 
   it('settles immediately when no bundle is loading', async () => {

@@ -22,6 +22,8 @@ import {
   _reconnectPendingForTest,
   _setReconnectBaseDelayForTest,
   _setRetryBaseDelayForTest,
+  _setDebounceForTest,
+  _setReindexDebounceForTest,
   planReindex,
   indexSyncState,
   whenIndexSettled,
@@ -35,6 +37,21 @@ import * as indexWorkerHost from './index-worker-host';
  *  blanket marker / a large burst / a retry walks (`index:build`). */
 const isRebuild = (op: string): boolean =>
   op === 'index:build' || op === 'index:refreshPaths';
+
+/**
+ * These tests exercise real fs.watch + real timers end to end, so the
+ * production debounce/backoff windows (500 ms flush, 1.5 s reindex, 1.5 s
+ * retry base) would make the suite wait minutes. Shrink the same timers
+ * through the test seams; the ordering, coalescing and backoff semantics are
+ * unchanged. Deliberate wall-clock assertions below use these scaled values.
+ */
+const FLUSH_DEBOUNCE_MS = 50;
+const REINDEX_DEBOUNCE_MS = 100;
+const RETRY_BASE_DELAY_MS = REINDEX_DEBOUNCE_MS;
+const RECONNECT_BASE_DELAY_MS = 5_000;
+_setDebounceForTest(FLUSH_DEBOUNCE_MS);
+_setReindexDebounceForTest(REINDEX_DEBOUNCE_MS);
+_setRetryBaseDelayForTest(RETRY_BASE_DELAY_MS);
 
 /**
  * dir-watcher tests (docs/04 §10). The pure path predicates are unit-tested;
@@ -186,10 +203,10 @@ describe('dir-watcher (real fs.watch on temp dir)', () => {
     // A real file must surface.
     await fsp.writeFile(path.join(root, 'hello.txt'), 'hi');
 
-    // Debounce is 500ms trailing; reindex follows after another 1500ms. Wait
-    // for the flush that carries hello.txt, then for the rebuild that flush
-    // arms: by then a later flush would have landed too, so the `.whale`
-    // check below still sees every path the watcher reported.
+    // The trailing flush is test-scaled to 50ms; reindex follows after another
+    // 100ms. Wait for the flush that carries hello.txt, then for the rebuild
+    // that flush arms: by then a later flush would have landed too, so the
+    // `.whale` check below still sees every path the watcher reported.
     await waitFor(
       () => events.flatMap((e) => e.paths).some((p) => p.endsWith('hello.txt')),
       'the flush that carries hello.txt',
@@ -295,8 +312,9 @@ describe('dir-watcher (real fs.watch on temp dir)', () => {
       }
       return undefined;
     };
-    // First backoff = 12 s, far longer than the 1.5 s plain debounce.
-    _setRetryBaseDelayForTest(6_000);
+    // First backoff = 2 s (test-scaled from a 1 s base), far longer than the
+    // 100 ms plain reindex debounce.
+    _setRetryBaseDelayForTest(1_000);
     try {
       syncWatchedRoots([root]); // no-op unless this test runs alone
       await fsp.writeFile(path.join(root, 'backoff.txt'), 'x');
@@ -304,27 +322,28 @@ describe('dir-watcher (real fs.watch on temp dir)', () => {
       assert.equal(builds, 1, 'the first attempt ran and failed');
       const failedAt = Date.now();
 
-      // New churn 2.5 s into the 12 s backoff window.
+      // New churn 300 ms into the 2 s backoff window.
       // The two fixed waits below are deliberate: this is the one test that
-      // asserts real wall-clock timing (`Date.now() - failedAt < 12_000`), and
+      // asserts real wall-clock timing (`Date.now() - failedAt < 2_000`), and
       // "the backoff was not cut short" is a statement about how long nothing
       // happened. There is no observable condition to poll for, and polling
       // would let a shortened backoff hide behind a deadline.
-      await sleep(2_500);
+      await sleep(300);
       await fsp.writeFile(path.join(root, 'backoff-2.txt'), 'x');
       // The flush used to re-arm the rebuild at the plain debounce, so the
-      // second attempt landed ~2 s after this event.
-      await sleep(6_000);
-      assert.ok(Date.now() - failedAt < 12_000, 'still inside the backoff window');
+      // second attempt landed ~150 ms after this event (50 ms flush + 100 ms
+      // reindex).
+      await sleep(1_000);
+      assert.ok(Date.now() - failedAt < 2_000, 'still inside the backoff window');
       assert.equal(
         builds,
         1,
-        `the backoff was cut short (builds=${builds}); attempts must stay 12 s apart`
+        `the backoff was cut short (builds=${builds}); attempts must stay 2 s apart`
       );
     } finally {
       requestOverride = null;
-      _setRetryBaseDelayForTest(1_500);
-      // Drop the still-armed 12 s retry before the next test counts builds.
+      _setRetryBaseDelayForTest(RETRY_BASE_DELAY_MS);
+      // Drop the still-armed 2 s retry before the next test counts builds.
       closeAllWatchers();
       syncWatchedRoots([root]);
       await fsp.rm(path.join(root, 'backoff.txt'), { force: true });
@@ -355,7 +374,7 @@ describe('dir-watcher (real fs.watch on temp dir)', () => {
     );
 
     // Change OUTSIDE fp (still inside the location) → no fulltext ops. The
-    // file/tag rebuild this flush arms runs on the same 1500ms debounce a
+    // file/tag rebuild this flush arms runs on the same reindex debounce a
     // full-text rebuild would have used, so once it has landed the full-text
     // side has had its turn too.
     requestCalls.length = 0;
@@ -413,7 +432,7 @@ describe('dir-watcher (real fs.watch on temp dir)', () => {
       await fsp.writeFile(path.join(root, 'race-index-first.txt'), 'first');
       await waitFor(() => buildCount === 1, 'the first index build');
 
-      // Wait for the second flush, then let its 1500ms reindex timer fire
+      // Wait for the second flush, then let its reindex timer fire
       // while the first build is deliberately still blocked: the timer marks
       // the rebuild dirty instead of starting a second one.
       events.length = 0;
@@ -471,7 +490,7 @@ describe('dir-watcher (real fs.watch on temp dir)', () => {
         () => events.flatMap((e) => e.paths).some((p) => p.endsWith('ft-race/second.txt')),
         'the second fulltext-change flush'
       );
-      // That flush armed the file/tag rebuild on the same 1500ms debounce as
+      // That flush armed the file/tag rebuild on the same reindex debounce as
       // the full-text one, so once it has landed the full-text timer has
       // fired too (and marked the gated build dirty).
       await waitFor(
@@ -534,8 +553,8 @@ describe('dir-watcher (real fs.watch on temp dir)', () => {
       firstBuild.resolve();
       // Nothing to poll for: the root is gone, so there is no state left to
       // settle — a retry wrongly re-armed here would only show up as a second
-      // build 1500ms later. Real wait on purpose.
-      await sleep(1700);
+      // build one scaled retry base (~100 ms) later. Real wait on purpose.
+      await sleep(300);
       assert.equal(buildCount, 1, 'a removed root must not be rescheduled');
     } finally {
       firstBuild.resolve();
@@ -634,9 +653,9 @@ describe('dir-watcher per-directory fallback (Linux path)', () => {
     await fsp.writeFile(path.join(root, 'node_modules', 'pkg', 'x.js'), 'x');
     await fsp.writeFile(path.join(root, '.whale', 'wsd.json'), '{}');
     // Nothing to poll for: the excluded trees have no watcher at all, so a
-    // wrongly queued path could only show up as an event 500ms later. Real
-    // wait on purpose, past the debounce.
-    await sleep(800);
+    // wrongly queued path could only show up as an event one scaled flush
+    // debounce (~50 ms) later. Real wait on purpose, past the debounce.
+    await sleep(250);
     assert.equal(events.length, 0, `excluded trees produced ${JSON.stringify(events)}`);
   });
 });
@@ -669,8 +688,8 @@ describe('dir-watcher self-heal', () => {
 
   after(async () => {
     closeAllWatchers();
-    _setReconnectBaseDelayForTest(5_000);
-    _setRetryBaseDelayForTest(1_500);
+    _setReconnectBaseDelayForTest(RECONNECT_BASE_DELAY_MS);
+    _setRetryBaseDelayForTest(RETRY_BASE_DELAY_MS);
     (indexWorkerHost as { request: unknown }).request = origRequest;
     await fsp.rm(root, { recursive: true, force: true }).catch(() => undefined);
   });
@@ -861,7 +880,7 @@ describe('dir-watcher index settle hook', () => {
     } finally {
       failBuilds = false;
       console.warn = warn;
-      _setRetryBaseDelayForTest(1_500);
+      _setRetryBaseDelayForTest(RETRY_BASE_DELAY_MS);
       await waitFor(() => indexSyncState(root) === 'idle', 'the root to go quiet', 8000);
     }
   });
@@ -926,7 +945,7 @@ describe('dir-watcher index settle hook', () => {
       // Nothing to poll for: a failing root stays `error` through the flush
       // (the back-off retry is already armed), so the flush that queues this
       // change behind the back-off is invisible. Real wait on purpose.
-      await sleep(750); // past the flush debounce: queued behind the back-off
+      await sleep(250); // past the scaled flush debounce: queued behind the back-off
       failBuilds = false;
       noteManualRebuild(root);
       await waitFor(() => buildCount === 3, 'the queued change to be rebuilt now', 8000);
@@ -934,7 +953,7 @@ describe('dir-watcher index settle hook', () => {
     } finally {
       failBuilds = false;
       console.warn = warn;
-      _setRetryBaseDelayForTest(1_500);
+      _setRetryBaseDelayForTest(RETRY_BASE_DELAY_MS);
       syncWatchedRoots([]);
     }
   });
@@ -980,7 +999,7 @@ describe('dir-watcher index settle hook', () => {
       fulltextGate?.resolve();
       fulltextGate = null;
       console.warn = warn;
-      _setRetryBaseDelayForTest(1_500);
+      _setRetryBaseDelayForTest(RETRY_BASE_DELAY_MS);
       setFulltextRoots([]);
       syncWatchedRoots([]);
     }
@@ -1017,7 +1036,7 @@ describe('dir-watcher index settle hook', () => {
     } finally {
       failFulltextBuilds = false;
       console.warn = warn;
-      _setRetryBaseDelayForTest(1_500);
+      _setRetryBaseDelayForTest(RETRY_BASE_DELAY_MS);
       setFulltextRoots([]);
       syncWatchedRoots([]);
     }

@@ -3,6 +3,7 @@ import globalJsdom from 'global-jsdom';
 import { after, afterEach, before, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'module';
+import { createModuleInjector } from '../test-support/module-cache';
 import i18next from 'i18next';
 import { I18nextProvider, initReactI18next } from 'react-i18next';
 
@@ -27,9 +28,10 @@ let render: TestingLibrary['render'];
 let waitFor: TestingLibrary['waitFor'];
 
 const require_ = createRequire(__filename);
-const savedModules = new Map<string, NodeJS.Module | undefined>();
+const { inject, restore: restoreInjectedModules } = createModuleInjector(require_);
 let cleanupDom: (() => void) | undefined;
 let Section: typeof import('./WinShareSection').default;
+let setCopyFeedbackMs: typeof import('./WinShareSection')._setCopyFeedbackMsForTest;
 
 let statusImpl: () => Promise<WinShareStatus>;
 let applyCalls: WinShareApplyRequest[] = [];
@@ -40,19 +42,6 @@ let keepAwakeImpl: (enabled: boolean) => Promise<WinShareStatus>;
 let listImpl: (dir: string) => Promise<DirEntry[]>;
 /** Everything the component wrote to the clipboard, in order. */
 let copiedText: string[] = [];
-
-function inject(spec: string, exports: unknown): void {
-  const id = require_.resolve(spec);
-  if (!savedModules.has(id)) savedModules.set(id, require_.cache[id]);
-  require_.cache[id] = {
-    id,
-    filename: id,
-    loaded: true,
-    exports,
-    children: [],
-    paths: [],
-  } as unknown as NodeJS.Module;
-}
 
 const EMPTY_CONFIG: WinShareStatus['config'] = { users: [], shares: [] };
 
@@ -232,7 +221,10 @@ before(async () => {
     },
   });
 
-  Section = (await import('./WinShareSection')).default;
+  const section = await import('./WinShareSection');
+  Section = section.default;
+  setCopyFeedbackMs = section._setCopyFeedbackMsForTest;
+  setCopyFeedbackMs(40);
 });
 
 /** The default IPC answers; tests swap them, so every test starts from here again. */
@@ -274,10 +266,7 @@ afterEach(() => {
 
 after(() => {
   cleanupDom?.();
-  for (const [id, mod] of savedModules) {
-    if (mod) require_.cache[id] = mod;
-    else delete require_.cache[id];
-  }
+  restoreInjectedModules();
 });
 
 type View = ReturnType<typeof render>;
@@ -647,7 +636,7 @@ describe('WinShareSection', () => {
 
     // Both feedbacks are over after their moment: copying the user's sign-in
     // used to cancel the address's timer and leave it "copied" for good.
-    await new Promise((resolve) => setTimeout(resolve, 1700));
+    await waitFor(() => assert.equal(queryAllByText('Address copied').length, 0));
     fireEvent.mouseOver(getAllByRole('button', { name: 'Copy address' })[0]);
     await waitFor(() => getByText('Copy address'));
     assert.equal(queryAllByText('Address copied').length, 0);

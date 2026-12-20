@@ -14,6 +14,7 @@ import globalJsdom from 'global-jsdom';
 import { after, afterEach, before, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'module';
+import { createModuleInjector } from '../../test-support/module-cache';
 import { useMemo } from 'react';
 
 type TestingLibrary = typeof import('@testing-library/react');
@@ -32,7 +33,7 @@ interface FakeSpec {
 }
 
 const require_ = createRequire(__filename);
-const savedModules = new Map<string, NodeJS.Module | undefined>();
+const { inject, restore } = createModuleInjector(require_);
 let cleanupDom: (() => void) | undefined;
 let useExternalFileDrop: Hook;
 /** The most recent drop spec react-dnd would hold (memoized by deps). */
@@ -48,27 +49,6 @@ const notices: Array<[string, string | undefined]> = [];
 // The hook takes the real i18next `t`; the stub only echoes key + options.
 const t = ((key: string, opts?: Record<string, unknown>) =>
   `${key}:${JSON.stringify(opts ?? {})}`) as unknown as Options['t'];
-
-function inject(spec: string, exports: unknown): void {
-  const id = require_.resolve(spec);
-  if (!savedModules.has(id)) savedModules.set(id, require_.cache[id]);
-  require_.cache[id] = {
-    id,
-    filename: id,
-    loaded: true,
-    exports,
-    children: [],
-    paths: [],
-  } as unknown as NodeJS.Module;
-}
-
-function restore(): void {
-  for (const [id, mod] of savedModules) {
-    if (mod) require_.cache[id] = mod;
-    else delete require_.cache[id];
-  }
-  savedModules.clear();
-}
 
 function Probe(props: Partial<Options>) {
   useExternalFileDrop({

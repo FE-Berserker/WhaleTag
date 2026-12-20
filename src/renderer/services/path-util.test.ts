@@ -128,23 +128,6 @@ describe('renderer path-util', () => {
     });
   });
 
-  describe('isCaseInsensitivePlatform', () => {
-    it('folds case on Windows and macOS', () => {
-      assert.equal(isCaseInsensitivePlatform('win32'), true);
-      assert.equal(isCaseInsensitivePlatform('darwin'), true);
-    });
-
-    it('does not fold case on Linux or POSIX', () => {
-      assert.equal(isCaseInsensitivePlatform('linux'), false);
-      assert.equal(isCaseInsensitivePlatform('freebsd'), false);
-      assert.equal(isCaseInsensitivePlatform('aix'), false);
-    });
-
-    it('treats an unknown platform as case-sensitive', () => {
-      assert.equal(isCaseInsensitivePlatform(undefined), false);
-    });
-  });
-
   describe('parentDir', () => {
     it('returns the parent directory preserving separators', () => {
       assert.equal(parentDir('/foo/bar/baz.txt'), '/foo/bar');

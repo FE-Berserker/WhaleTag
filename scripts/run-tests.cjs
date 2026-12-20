@@ -12,10 +12,13 @@
  * pointed at a non-existent file.
  *
  * Concurrency: files run in up to `WHALE_TEST_CONCURRENCY` processes (default
- * from the CPU count, capped at 6; `1` is the strictly serial run). The suite
+ * from the CPU count, capped at 8; `1` is the strictly serial run). The suite
  * used to be pinned to `--test-concurrency=1` for a node:test deadlock that
  * did not reproduce in five full parallel runs (2026-11, Electron 42.11 /
  * Node 24.19): serial 252 s, 2 → 134 s, 4 → 75 s, 6 → 60 s, 8 → 64 s, 12 → 72 s.
+ * After the 2026-12 test-speed pass (lazy MUI loading in tests, configurable
+ * timer seams, configureStore fake timers) the plan flattened earlier:
+ * 6 → 52.6 s, 8 → 49.2 s, 10 → 50.6 s, 12 → 51.5 s, so the cap moved to 8.
  *
  * Watchdog instead of a pin: no output for `WHALE_TEST_STALL_MS` (default
  * 4 min; the slowest single file takes about 1 min) kills the whole process
@@ -39,8 +42,8 @@ const ROOT = path.resolve(__dirname, '..');
 const TEST_FILE_RE = /\.test\.tsx?$/;
 const SEARCH_DIRS = ['src', 'scripts'];
 
-/** Above ~6 workers the processes only fight over the CPUs (8 → 64 s, 12 → 72 s). */
-const MAX_CONCURRENCY = 6;
+/** Above ~8 workers on this 32-thread machine the processes only fight over the CPUs (10 → 50.6 s, 12 → 51.5 s). */
+const MAX_CONCURRENCY = 8;
 const MAX_OVERRIDE_CONCURRENCY = 64;
 const DEFAULT_STALL_MS = 4 * 60 * 1000;
 const MIN_STALL_MS = 1000;
@@ -126,6 +129,8 @@ function buildArgs(testFiles, concurrency) {
     'tsconfig-paths/register',
     '--require',
     path.resolve(ROOT, 'scripts/test-asset-stub.cjs'),
+    '--require',
+    path.resolve(ROOT, 'scripts/test-mui-lazy.cjs'),
     ...testFiles,
   ];
 }

@@ -129,13 +129,15 @@ describe('run-tests — concurrency and watchdog settings', () => {
     assert.ok(args.includes('--test-concurrency=4'));
     assert.ok(args.includes('--test-reporter=spec'));
     const requireIdx = args.indexOf('--require');
-    assert.deepEqual(args.slice(requireIdx, requireIdx + 6), [
+    assert.deepEqual(args.slice(requireIdx, requireIdx + 8), [
       '--require',
       'ts-node/register',
       '--require',
       'tsconfig-paths/register',
       '--require',
       path.join(ROOT, 'scripts', 'test-asset-stub.cjs'),
+      '--require',
+      path.join(ROOT, 'scripts', 'test-mui-lazy.cjs'),
     ]);
     assert.deepEqual(args.slice(-2), ['a.test.ts', 'b.test.tsx']);
   });

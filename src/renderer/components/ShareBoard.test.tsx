@@ -2,6 +2,7 @@ import globalJsdom from 'global-jsdom';
 
 import { after, afterEach, before, describe, it } from 'node:test';
 import { createRequire } from 'module';
+import { createModuleInjector } from '../test-support/module-cache';
 import assert from 'node:assert/strict';
 type TestingLibrary = typeof import('@testing-library/react');
 let cleanup: TestingLibrary['cleanup'];
@@ -29,7 +30,7 @@ import {
 import { SHARE_CHANGED_EVENT } from '../domain/share-network';
 
 const require_ = createRequire(__filename);
-const savedModules = new Map<string, NodeJS.Module | undefined>();
+const { inject, restore: restoreInjectedModules } = createModuleInjector(require_);
 let ShareBoard: typeof import('./ShareBoard').default;
 let cleanupDom: (() => void) | undefined;
 
@@ -113,19 +114,6 @@ let forgetListings: () => void;
 /** View modes asked of the folder, and folders asked of the location. */
 const viewModes: string[] = [];
 const navigated: string[] = [];
-
-function inject(spec: string, exports: unknown): void {
-  const id = require_.resolve(spec);
-  if (!savedModules.has(id)) savedModules.set(id, require_.cache[id]);
-  require_.cache[id] = {
-    id,
-    filename: id,
-    loaded: true,
-    exports,
-    children: [],
-    paths: [],
-  } as unknown as NodeJS.Module;
-}
 
 /** The default IPC answers; tests swap them, so every test starts from here again. */
 function resetMocks(): void {
@@ -225,10 +213,7 @@ afterEach(() => {
 
 after(() => {
   cleanupDom?.();
-  for (const [id, original] of savedModules) {
-    if (original) require_.cache[id] = original;
-    else delete require_.cache[id];
-  }
+  restoreInjectedModules();
 });
 
 function renderBoard(loc: WhaleLocation) {

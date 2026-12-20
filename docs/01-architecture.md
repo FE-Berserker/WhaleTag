@@ -158,7 +158,7 @@ npm run build:extensions       # 重新生成 release/app/dist/extensions/<id>/
 `electron --test`(Node test runner,经 ts-node)跑 `src` + `scripts` 下所有 `*.test.ts(x)`;规模随迭代增长,以 `npm test` 输出的 suites / tests 计数为准。
 
 - **自动发现**:[scripts/run-tests.cjs](../scripts/run-tests.cjs) 用 glob 枚举全部测试文件交给 `electron --test`——**新增测试无需改 package.json**。
-- **默认并行**:`--test-concurrency = min(6, ceil(cpu/2))`(留一半 CPU 给机器);`WHALE_TEST_CONCURRENCY` 覆盖(上限 64,`1` = 严格串行)。并行意味着**测试之间不得共享进程级状态**:端口用 `listen(0)`,临时目录用 `mkdtemp`。
+- **默认并行**:`--test-concurrency = min(8, ceil(cpu/2))`(留一半 CPU 给机器);`WHALE_TEST_CONCURRENCY` 覆盖(上限 64,`1` = 严格串行);测试进程在 `scripts/test-mui-lazy.cjs` 预载下按需加载 `@mui/material` 的导出(只影响测试,不改生产打包)。并行意味着**测试之间不得共享进程级状态**:端口用 `listen(0)`,临时目录用 `mkdtemp`。
 - **看门狗兜底**：某个 worker 4 分钟无输出（`WHALE_TEST_STALL_MS` 可调）即杀掉整棵进程树，并自动按 `WHALE_TEST_CONCURRENCY=1` 串行重跑一次；整套另有 30 分钟硬上限，reporter 用 `spec`。
 - **ABI 前置检查**:runner 启动前先调 `scripts/check-native-abi.cjs`,`better-sqlite3` 无法被当前 Electron 加载就直接退出并打印修法(见 [docs/09 §4](./09-known-issues.md)),不让几十个索引用例各报一次 `NODE_MODULE_VERSION`。
 - **`pretest` 闸门**:`npm test` 先跑 `npm run type-check`；类型回归当场红。`build:*` 都带 `transpileOnly`,pretest 是唯一的类型校验点。

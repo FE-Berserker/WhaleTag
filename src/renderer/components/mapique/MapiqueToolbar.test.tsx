@@ -15,7 +15,6 @@ import { render, fireEvent, cleanup } from '@testing-library/react';
 import { I18nextProvider, initReactI18next } from 'react-i18next';
 import i18next from 'i18next';
 import type { TFunction } from 'i18next';
-import * as React from 'react';
 
 import MapiqueToolbar, {
   type MapiqueToolbarProps,
