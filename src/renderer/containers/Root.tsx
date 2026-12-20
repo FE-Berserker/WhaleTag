@@ -20,7 +20,7 @@ import { addLocation, removeLocation, setActiveLocation } from '-/reducers/locat
 import { createWhaleTheme } from '-/theme';
 import { useResolvedTheme } from '-/theme/useResolvedThemeMode';
 import { RootState } from '-/reducers';
-import i18n from '-/i18n';
+import i18n, { ensureLanguageBundle } from '-/i18n';
 import { ipcApi } from '-/services/ipc-api';
 import { setAllowedRootsAndWait } from '-/services/allowed-roots';
 import { errorMessage } from '-/services/errors';
@@ -94,9 +94,14 @@ export default function Root() {
 
   useEffect(() => {
     document.documentElement.lang = language;
-    if (i18n.language !== language) {
-      void i18n.changeLanguage(language);
-    }
+    // The store subscriber in configureStore normally makes this switch before
+    // the tree mounts; this effect is the fallback for a mount that raced a
+    // switch. It goes through `ensureLanguageBundle` too, so it can never
+    // switch i18next to a language whose chunk has not been registered yet
+    // (every string would render as its raw key).
+    void ensureLanguageBundle(language).then(() => {
+      if (i18n.language !== language) void i18n.changeLanguage(language);
+    });
   }, [language]);
 
   // Sync configured location roots to the main process so write handlers can

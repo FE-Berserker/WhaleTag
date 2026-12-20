@@ -1,7 +1,7 @@
 import { createStore } from 'redux';
 import { persistReducer, persistStore, createTransform } from 'redux-persist';
 
-import i18n from '-/i18n';
+import i18n, { ensureLanguageBundle } from '-/i18n';
 import { notifyApp } from '-/services/app-notice';
 import rootReducer, { RootState } from '-/reducers';
 import { ExtensionsState } from '-/reducers/extensions';
@@ -90,18 +90,44 @@ export const persistor = persistStore(store);
 // once and flashed an English frame for everyone else. This subscriber is
 // registered before react-redux's, so it runs while `PersistGate` still holds
 // the tree back — Root then mounts straight into the right language (Root
-// keeps the `document.documentElement.lang` sync). Resources are bundled, so
-// `changeLanguage` resolves synchronously.
+// keeps the `document.documentElement.lang` sync). Only `en` is bundled
+// inline; the other bundles are chunks, so `ensureLanguageBundle` may have to
+// fetch one. `whenLanguageSettled` lets `PersistGate`'s `onBeforeLift` hold
+// the tree until the switch that rehydration triggered has applied, so the
+// gate still never releases the tree in the wrong language.
 let syncedLanguage: string | undefined;
+/** In-flight switches, newest last. Empty whenever nothing is loading. */
+const pendingSwitches: Array<Promise<void>> = [];
 function syncLanguage(): void {
   const language = store.getState().settings?.language;
   if (!language || language === syncedLanguage) return;
   syncedLanguage = language;
-  if (i18n.language !== language) void i18n.changeLanguage(language);
+  const settled = ensureLanguageBundle(language).then(() => {
+    if (i18n.language !== language) void i18n.changeLanguage(language);
+  });
+  pendingSwitches.push(settled);
+  // Drop the entry once it settles so the list cannot grow without bound.
+  void settled.then(() => {
+    const index = pendingSwitches.indexOf(settled);
+    // `splice` returns the removed promise; it is deliberately unused.
+    void pendingSwitches.splice(index, 1);
+  });
 }
 syncLanguage();
 store.subscribe(syncLanguage);
 
+/**
+ * Resolves once every language switch started so far has applied — i.e. the
+ * bundle for the newest requested language is registered and `i18n.language`
+ * points at it. Used as `PersistGate`'s `onBeforeLift`: the gate opens only
+ * after the tree can render in the persisted language. `ensureLanguageBundle`
+ * never rejects (a failed fetch falls back to `en`), so neither does this.
+ */
+export function whenLanguageSettled(): Promise<void> {
+  return pendingSwitches.length === 0
+    ? Promise.resolve()
+    : Promise.all(pendingSwitches).then(() => undefined);
+}
 // A failed rehydrate read must never overwrite the existing blob with reducer
 // defaults. Pausing the persistor here happens before redux-persist's REHYDRATE
 // handler calls `conditionalUpdate`, so the default state stays in memory only.

@@ -3,7 +3,7 @@ import { createRoot } from 'react-dom/client';
 import { Provider } from 'react-redux';
 import { I18nextProvider } from 'react-i18next';
 
-import { store, persistor } from '-/store/configureStore';
+import { store, persistor, whenLanguageSettled } from '-/store/configureStore';
 import i18n from '-/i18n';
 import { PersistGate } from 'redux-persist/integration/react';
 import Root from '-/containers/Root';
@@ -58,7 +58,17 @@ if (!container) {
     createRoot(container).render(
       <React.StrictMode>
         <Provider store={store}>
-          <PersistGate loading={null} persistor={persistor}>
+          {/* `onBeforeLift` holds the gate until the persisted language's
+              bundle is registered: only `en` is bundled inline, the other
+              languages are chunks fetched by `ensureLanguageBundle`, and the
+              tree must not mount in English and then flip. The switch itself
+              is still made by the store subscriber in configureStore, so it
+              lands before react-redux lets the tree render. */}
+          <PersistGate
+            loading={null}
+            persistor={persistor}
+            onBeforeLift={whenLanguageSettled}
+          >
             <I18nextProvider i18n={i18n}>
               {/* ThemeProvider + CssBaseline live in Root.tsx so the theme can
                   read the persisted `settings.themeMode` reactively. */}

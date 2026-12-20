@@ -73,17 +73,37 @@ describe('configureStore startup language', () => {
       settings: JSON.stringify({ language: 'zh' }),
       _persist: JSON.stringify({ version: 2, rehydrated: true }),
     };
-    const { store, persistor } = await import('./configureStore');
+    const { store, persistor, whenLanguageSettled } = await import('./configureStore');
     await bootstrapped(persistor);
 
     assert.equal(store.getState().settings.language, 'zh', 'the state rehydrated');
-    // No await between "bootstrapped" and this check: the switch is made by a
-    // store subscriber, which runs before react-redux lets PersistGate render.
+    // The switch is started by a store subscriber while PersistGate still holds
+    // the tree; the `zh` bundle is a lazy chunk, so it lands asynchronously.
+    // `whenLanguageSettled` is what the gate's `onBeforeLift` awaits, and once
+    // it resolves the language must be in place with no further await.
+    await whenLanguageSettled();
     assert.equal(i18n.language, 'zh');
     assert.equal(String(i18n.t('missing.key', { defaultValue: 'probe' })), 'probe');
 
-    // A later change goes through the same path (Root's effect finds nothing to do).
+    // A later change goes through the same path (Root's effect finds nothing to
+    // do): it is tracked as a pending switch until its bundle is registered.
     store.dispatch(setLanguage('ja'));
+    await whenLanguageSettled();
     assert.equal(i18n.language, 'ja');
+  });
+
+  it('settles immediately when no bundle is loading', async () => {
+    // `whenLanguageSettled` is called by PersistGate on every lift; with no
+    // switch in flight it must not introduce a tick of waiting for `en` users.
+    const { whenLanguageSettled } = await import('./configureStore');
+    assert.equal(i18n.language, 'ja', 'precondition: previous test left ja active');
+
+    // Same language as before → no new switch → resolves at once.
+    let settled = false;
+    void whenLanguageSettled().then(() => {
+      settled = true;
+    });
+    await Promise.resolve();
+    assert.equal(settled, true);
   });
 });

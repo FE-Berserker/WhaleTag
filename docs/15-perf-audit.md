@@ -135,7 +135,7 @@ GanttTimeline 预计算 `scheduledByPath`(保留每 path 首项,等同 Array.fin
 
 ## 剩余
 
-Tier 0–3 全部闭环(P3-1 的 `extractPdfText` 整读内存也已由 `MAX_PDF_BYTES = 128 MiB` 关闭);未实施 2 项见文末「2026-12-07 审阅待办（2 条未实施）」。
+Tier 0–3 全部闭环(P3-1 的 `extractPdfText` 整读内存也已由 `MAX_PDF_BYTES = 128 MiB` 关闭);未实施 1 项见文末「2026-12-07 审阅待办（1 条未实施）」。
 
 ### 2026-12 代码审阅收口(资源开销与渲染边界)✅
 - ✅ **目录排序**:`localeCompare` 带 options 每次比较新建 `Collator`(10k 条 ≈ 395ms),主进程 `fs:listDirectory` 与渲染层 `compareEntries` 改用 [name-collator.ts](../src/shared/name-collator.ts) 的模块级 Collator(≈ 7ms,排序结果逐项相同)。
@@ -162,13 +162,13 @@ Tier 0–3 全部闭环(P3-1 的 `extractPdfText` 整读内存也已由 `MAX_PDF
 - ✅ **单层 `listDirectory` 接上条目上限**(原 2026-12-07 待办第 1 条):IPC `fs:listDirectory` 新增可选 `options.limit`([ipc-types.ts](../src/shared/ipc-types.ts)),渲染层 `DirectoryContentContextProvider` 的 depth ≤ 1 路径固定传 `MAX_DIRECTORY_ENTRIES`(= 10000,与递归路径的 `MAX_RECURSIVE_ENTRIES` 同在 [recursive-limits.ts](../src/shared/recursive-limits.ts)、同值),超限时 `flatTruncated` 为 true,[FileList.tsx](../src/renderer/components/FileList.tsx) 在递归截断提示下方再出一条 `flatEntriesTruncated` 警告(五语言);非有限 `limit`(NaN / ±Infinity)抛错,负数 / 小数 / 0 钳到 1;preload 在无 options 时省略第二个参数,无上限调用的 wire 形态不变。
 - ✅ **右键菜单关闭时不再挂载**:[EntryContextMenu.tsx](../src/renderer/components/EntryContextMenu.tsx) 两个组件都在**所有 hook 之后**加 `if (ctx === null) return null`(默认导出 `EntryContextMenu` 在 `cancelCmdClose` 的 cleanup effect 之后;`TagChipContextMenu` 在 `bulk` 计算之后)。`FileList` 侧仍无条件挂载,但关闭态从此不再跑 2×`useSelector` / `applicableCommands` / flyout effect;`EntryContextMenu.test.tsx` 的「closed state」断言仍成立。**必须放在所有 hook 之后**(docs/09 §26),且该 Menu 走 `noTransitionMenuSlotProps`,早退不丢退出动画。
 - ✅ **`assertWithinAllowedRoot` 的目录级 realpath 缓存**(原 2026-12-07 待办第 4 条):[allowed-roots.ts](../src/main/allowed-roots.ts) `realpathOfDir` 把 `realpathSync(dir)` 的结果按目录记在 LRU 里(上限 1024),键是 `path.resolve(dir)`,**命中条件是每次重新 `statSync(dir)` 得到的 `(dev, ino)` 与记录一致**——`stat` 跟随链接,目录本身或**任一祖先**被换成指向别处的链接后,stat 报告的是新目标的身份,必然 miss、重新 realpath;指向同一物理目录(同 inode)的链接殊途同归,命中无害。没有 TTL,不是时间缓存。`resolveGuardPath` 现在先 `lstat`:链接仍走完整 `realpathSync`,普通目录走 `realpathOfDir`,普通文件 = 父目录缓存 realpath + 自身文件名;不存在路径仍按原逻辑递归到最近的存在父目录。位置 / 只读位置 / 受保护目录任一变化都清空缓存。**取舍**:`ino` 为 0 的文件系统(FAT、部分网络盘)永不缓存;文件级的 8.3 短名不再由守卫展开(目录级仍展开;文件不会是 root,前缀比较不受影响)。缩略图与索引通道对同一目录下成千上万个文件从每格一次完整 realpath 降到每目录一次 + 每格一次 `lstat` + 一次 `stat`。
-- ⬜ **i18n 五个语言包全进首屏 chunk**〔已复核〕：[i18n.ts](../src/renderer/i18n.ts) `:4-8` 五个静态 import（`en` / `zh` / `zh-TW` / `ja` / `ko`）、`:21-27` `resources` 全量内联；[webpack.config.renderer.prod.ts](../.erb/configs/webpack.config.renderer.prod.ts) `:63-68` 只有 `splitChunks: { chunks: 'all' }`。机制：实测 `release/app/dist/renderer/main.*.js` = 456.4 KB，其中五语言 JSON 合计 168.6 KB（36.9%），**137.3 KB 是当前用户根本不用的 4 种语言**。建议按 `lng` 动态 `import()` 语言包再 `addResourceBundle`。**必须保住** [configureStore.ts](../src/renderer/store/configureStore.ts) `:87-103` 在 `PersistGate` 放行前**同步**切语言的时序（`:93-94` 注释、`:102`）——本篇「2026-12 收口」已把「启动语言在挂载前同步」列为完成项，异步化不能让它回退成首帧英文再切换。
+- ✅ **i18n 语言包按需加载**(原 2026-12-07 待办第 2 条):[i18n.ts](../src/renderer/i18n.ts) 只静态内联 `en`,`zh` / `zh-TW` / `ja` / `ko` 改为带 `webpackChunkName` 的动态 `import()`,首次切到某语言时 `ensureLanguageBundle(language)` 拉取该语言 chunk 并 `addResourceBundle`(**不加 magic comment 四个包会被 webpack 合成一个 63 KB 的 chunk**);[configureStore.ts](../src/renderer/store/configureStore.ts) 的启动切语言改经 `ensureLanguageBundle`,进行中的切换记在 `pendingSwitches`,新导出的 `whenLanguageSettled()` 作为 `PersistGate` 的 `onBeforeLift`——非 `en` 用户的组件树**等语言包就位后才挂载**,不会先渲染英文再切换;[Root.tsx](../src/renderer/containers/Root.tsx) 的语言 effect 同样先 `ensureLanguageBundle`,任何路径都不会把 i18next 切到未注册的语言。chunk 加载失败时 `console.error` 并留在 `en`(本会话不重试)。实测 `main.*.js` 556.0 KB → 385.2 KB(−171 KB);四个语言 chunk 各 38–51 KB,只下载当前用户的那一个。
 
 ---
 
-### 2026-12-07 审阅待办（2 条未实施）
+### 2026-12-07 审阅待办（1 条未实施）
 
-> 本轮审阅基线：`npm run lint` 0 warning、`npm run type-check` 干净、`npm test` 2777 个测试 2774 通过 / 0 失败 / 3 跳过（103 s）。**已实施 5 条**（LAN 比较器、MCP limit 下推、右键菜单早退、单层 `listDirectory` 上限、目录级 realpath 缓存，见上方「2026-12 代码审阅收口」的 ✅ 条目）；下面每条**尚未实施**，做完一项就按本篇惯例压成 1–2 行 ✅ 并从本节移走。
+> 本轮审阅基线：`npm run lint` 0 warning、`npm run type-check` 干净、`npm test` 2777 个测试 2774 通过 / 0 失败 / 3 跳过（103 s）。**已实施 6 条**（LAN 比较器、MCP limit 下推、右键菜单早退、单层 `listDirectory` 上限、目录级 realpath 缓存、i18n 语言包按需加载，见上方「2026-12 代码审阅收口」的 ✅ 条目）；下面每条**尚未实施**，做完一项就按本篇惯例压成 1–2 行 ✅ 并从本节移走。
 >
 > **复核状态**：标〔已复核〕的条目已由主控逐行读源码确认；标〔待复核〕的来自子智能体给的文件:行号证据，动手前先抽查。
 

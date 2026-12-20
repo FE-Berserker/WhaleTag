@@ -15,11 +15,21 @@ const savedModules = new Map<string, NodeJS.Module | undefined>();
 let cleanupDom: (() => void) | undefined;
 let Root: typeof import('./Root').default;
 const languageChanges: string[] = [];
+/** Gates `ensureLanguageBundle` in the stub: when set, the next call waits on it. */
+let bundleGate: Promise<void> | null = null;
+const bundleRequests: string[] = [];
 const i18nStub = {
   language: 'en',
   changeLanguage: async (language: string) => {
     i18nStub.language = language;
     languageChanges.push(language);
+  },
+  // Root's language effect routes through `ensureLanguageBundle`; in this rig
+  // every bundle is treated as already present so the switch stays observable,
+  // unless a test raises `bundleGate` to hold a switch back.
+  ensureLanguageBundle: async (language: string) => {
+    bundleRequests.push(language);
+    if (bundleGate) await bundleGate;
   },
 };
 
@@ -84,7 +94,7 @@ before(async () => {
   inject('react-i18next', {
     useTranslation: () => ({ t: (key: string) => key, i18n: i18nStub }),
   });
-  inject('-/i18n', { __esModule: true, default: i18nStub });
+  inject('-/i18n', { __esModule: true, default: i18nStub, ensureLanguageBundle: i18nStub.ensureLanguageBundle });
   inject('-/services/allowed-roots', {
     setAllowedRootsAndWait: async (roots: string[], readOnlyRoots: string[]) => {
       if (failNextRootPush) {
@@ -164,6 +174,8 @@ beforeEach(() => {
   failNextRootPush = false;
   nextRootPushError = null;
   addLocationListener = null;
+  bundleGate = null;
+  bundleRequests.length = 0;
   i18nStub.language = 'en';
   state = {
     settings: { themeMode: 'light', language: 'en' },
@@ -200,6 +212,28 @@ describe('Root document language', () => {
       assert.equal(document.documentElement.lang, 'zh');
       assert.deepEqual(languageChanges, ['zh']);
     });
+  });
+
+  it('does not switch i18next until the language bundle is in', async () => {
+    // `html lang` follows the setting at once, but i18next must not be moved
+    // to a language whose chunk is still loading: every string would render
+    // as its raw key until the bundle lands.
+    let release!: () => void;
+    bundleGate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    state = {
+      ...state,
+      settings: { ...state.settings, language: 'ko' },
+    };
+    render(createElement(Root));
+
+    await waitFor(() => assert.deepEqual(bundleRequests, ['ko']));
+    assert.equal(document.documentElement.lang, 'ko');
+    assert.deepEqual(languageChanges, [], 'switch held while the bundle loads');
+
+    release();
+    await waitFor(() => assert.deepEqual(languageChanges, ['ko']));
   });
 });
 
