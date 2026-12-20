@@ -550,6 +550,7 @@ export async function setFolderThumbnail(
   // An explicit user action, like a sidecar write: refuse it outright rather
   // than silently dropping the choice (meta-dir.ts).
   assertRealMetaPath(dirPath, targetPath);
+  folderThumbCache.delete(dirPath);
   const fileThumb = thumbPathFor(sourcePath);
   if (existsSync(fileThumb)) {
     try {
@@ -577,6 +578,7 @@ export async function clearFolderThumbnail(dirPath: string): Promise<void> {
   // An explicit clear is a fresh start: a memoised failure must not keep the
   // folder blank for the rest of the TTL.
   folderGenerateFailures.delete(dirPath);
+  folderThumbCache.delete(dirPath);
   const thumb = folderThumbPathFor(dirPath);
   if (metaPathIsReal(dirPath, thumb)) {
     await fsp.rm(thumb, { force: true }).catch(() => undefined);
@@ -605,31 +607,82 @@ function coalesceFolderLoad(
 }
 
 /**
+ * P2-1: the data URL of a folder's `wst.jpg`, memoised in-process the same
+ * way as `thumbCache` for files. A grid of folders re-asks for the same
+ * thumbnail on every re-scroll (ThumbIcon unloads off-screen cells), and
+ * each ask used to re-read + re-base64 the JPEG; now it costs one `stat`.
+ * Invalidation signal is the file's own {mtimeMs, size}: `setFolderThumbnail`
+ * and `generateFolderThumbnail` both (re)write the file, so a new image
+ * changes the stamp → automatic miss. `null` is never memoised, so the first
+ * thumbnailable file dropped into an empty folder shows on the next load
+ * (docs/06). Bounded so a long session can't leak.
+ */
+interface FolderThumbCacheEntry {
+  mtimeMs: number;
+  size: number;
+  dataUrl: string;
+}
+const folderThumbCache = new Map<string, FolderThumbCacheEntry>();
+export const FOLDER_THUMB_CACHE_MAX = 200;
+
+async function statFolderThumb(
+  targetPath: string
+): Promise<{ mtimeMs: number; size: number } | null> {
+  try {
+    const { mtimeMs, size } = await fsp.stat(targetPath);
+    return { mtimeMs, size };
+  } catch {
+    return null; // missing (ENOENT) or inaccessible: nothing to show
+  }
+}
+
+/** Reads the JPEG, retrying the brief Windows lock after generation/copy. */
+async function readFolderThumb(targetPath: string): Promise<Buffer> {
+  let lastError: Error | undefined;
+  for (let attempt = 0; attempt < 5; attempt += 1) {
+    try {
+      return await fsp.readFile(targetPath);
+    } catch (e) {
+      lastError = e as Error;
+      if ((e as NodeJS.ErrnoException).code !== 'EBUSY') break;
+      await new Promise((r) => setTimeout(r, 50 * 2 ** attempt));
+    }
+  }
+  throw lastError;
+}
+
+/**
  * Loads a directory's thumbnail as a data URL. If no `wst.jpg` exists yet, this
- * auto-generates one from the first thumbnailable file in the directory.
- * Returns null for an empty/unthumbnailable directory.
+ * auto-generates one from the first thumbnailable file in the directory;
+ * returns null for an empty/unthumbnailable directory (not memoised).
  */
 export function loadFolderThumbnail(dirPath: string): Promise<string | null> {
   const targetPath = folderThumbPathFor(dirPath);
   return coalesceFolderLoad(targetPath, async () => {
-    if (!existsSync(targetPath)) {
+    let stamp = await statFolderThumb(targetPath);
+    const cached = folderThumbCache.get(dirPath);
+    if (stamp && cached && stamp.mtimeMs === cached.mtimeMs && stamp.size === cached.size) {
+      // LRU refresh: re-insert to move this key to most-recent.
+      folderThumbCache.delete(dirPath);
+      folderThumbCache.set(dirPath, cached);
+      return cached.dataUrl;
+    }
+    if (!stamp) {
       await generateFolderThumbnail(dirPath);
+      stamp = await statFolderThumb(targetPath);
     }
-    if (!existsSync(targetPath)) return null;
-
-    // Windows may briefly lock the file after generation/copy; retry on EBUSY.
-    let lastError: Error | undefined;
-    for (let attempt = 0; attempt < 5; attempt += 1) {
-      try {
-        const buf = await fsp.readFile(targetPath);
-        return `data:image/jpeg;base64,${buf.toString('base64')}`;
-      } catch (e) {
-        lastError = e as Error;
-        if ((e as NodeJS.ErrnoException).code !== 'EBUSY') break;
-        await new Promise((r) => setTimeout(r, 50 * 2 ** attempt));
-      }
+    if (!stamp) {
+      folderThumbCache.delete(dirPath);
+      return null;
     }
-    throw lastError;
+    const dataUrl = `data:image/jpeg;base64,${(await readFolderThumb(targetPath)).toString('base64')}`;
+    folderThumbCache.set(dirPath, { ...stamp, dataUrl });
+    // Evict the oldest entry (Map preserves insertion order) over the cap.
+    if (folderThumbCache.size > FOLDER_THUMB_CACHE_MAX) {
+      const oldest = folderThumbCache.keys().next().value;
+      if (oldest !== undefined) folderThumbCache.delete(oldest);
+    }
+    return dataUrl;
   });
 }
 

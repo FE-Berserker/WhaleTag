@@ -470,12 +470,109 @@ describe('Folder thumbnails (.whale/wst.jpg)', () => {
       assert.ok(results[0]?.startsWith('data:image/jpeg;base64,'));
       assert.ok(results.every((result) => result === results[0]));
 
-      // Settlement clears only the in-flight entry; this is not a data cache.
+      // Settlement clears only the in-flight entry: the repeat load below is
+      // served from the {mtimeMs,size} memo, not from the disk again.
       assert.equal(await loadFolderThumbnail(dir), results[0]);
       assert.equal(copies, 1);
+      assert.equal(reads, 1);
+    } finally {
+      await fsp.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('memoises the data URL by the wst.jpg stamp and re-reads once it changes', async (t) => {
+    const dir = await tmpDir();
+    try {
+      const img = path.join(dir, 'a.png');
+      await makePng(img);
+      const { loadFolderThumbnail, folderThumbPathFor } = await import('./thumbnail');
+      const target = folderThumbPathFor(dir);
+      const originalRead = fsp.readFile;
+      let reads = 0;
+      const read: ReadFileAsBuffer = async (file, options) => {
+        if (path.resolve(String(file)) === target) reads += 1;
+        return readAsBuffer(originalRead, file, options);
+      };
+      t.mock.method(fsp, 'readFile', read);
+
+      const first = await loadFolderThumbnail(dir);
+      assert.ok(first?.startsWith('data:image/jpeg;base64,'));
+      assert.equal(reads, 1);
+      assert.equal(await loadFolderThumbnail(dir), first);
+      assert.equal(reads, 1, 'a repeat load costs one stat, not a read');
+
+      // A different image under the same name: the memo trusts the file's own
+      // stamp, so a rewrite is a miss even though the path did not change.
+      await fsp.writeFile(target, Buffer.from('second image'));
+      const second = await loadFolderThumbnail(dir);
+      assert.equal(reads, 2, 'a changed stamp is a miss');
+      assert.equal(
+        second,
+        `data:image/jpeg;base64,${Buffer.from('second image').toString('base64')}`
+      );
+      assert.equal(await loadFolderThumbnail(dir), second);
       assert.equal(reads, 2);
     } finally {
       await fsp.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('forgets a memoised thumbnail once the file is cleared', async () => {
+    const dir = await tmpDir();
+    const srcDir = await tmpDir();
+    try {
+      const srcImg = path.join(srcDir, 'custom.png');
+      await makePng(srcImg);
+      const { setFolderThumbnail, clearFolderThumbnail, loadFolderThumbnail } =
+        await import('./thumbnail');
+      await setFolderThumbnail(dir, srcImg);
+      assert.ok(await loadFolderThumbnail(dir), 'the custom thumbnail loads');
+      await clearFolderThumbnail(dir);
+      assert.equal(
+        await loadFolderThumbnail(dir),
+        null,
+        'no stale image after a clear; an empty folder regenerates nothing'
+      );
+    } finally {
+      await fsp.rm(srcDir, { recursive: true, force: true });
+      await fsp.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('evicts the least recently used folder thumbnails over the cap', async (t) => {
+    const dirs: string[] = [];
+    try {
+      const { loadFolderThumbnail, folderThumbPathFor, FOLDER_THUMB_CACHE_MAX } =
+        await import('./thumbnail');
+      // Seed one wst.jpg per folder directly: no encode, just the memo path.
+      for (let i = 0; i < FOLDER_THUMB_CACHE_MAX + 1; i += 1) {
+        const dir = await tmpDir();
+        dirs.push(dir);
+        const target = folderThumbPathFor(dir);
+        await fsp.mkdir(path.dirname(target), { recursive: true });
+        await fsp.writeFile(target, Buffer.from(`image ${i}`));
+      }
+      const targetOf = (dir: string) => path.resolve(folderThumbPathFor(dir));
+      const originalRead = fsp.readFile;
+      const reads = new Map<string, number>();
+      const read: ReadFileAsBuffer = async (file, options) => {
+        const key = path.resolve(String(file));
+        reads.set(key, (reads.get(key) ?? 0) + 1);
+        return readAsBuffer(originalRead, file, options);
+      };
+      t.mock.method(fsp, 'readFile', read);
+
+      for (const dir of dirs) await loadFolderThumbnail(dir);
+      await loadFolderThumbnail(dirs[1]);
+      assert.equal(reads.get(targetOf(dirs[1])), 1, 'a retained entry stays memoised');
+      await loadFolderThumbnail(dirs[0]);
+      assert.equal(
+        reads.get(targetOf(dirs[0])),
+        2,
+        'the least recently used entry was evicted to make room'
+      );
+    } finally {
+      for (const dir of dirs) await fsp.rm(dir, { recursive: true, force: true });
     }
   });
 
