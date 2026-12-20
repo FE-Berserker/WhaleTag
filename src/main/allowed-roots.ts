@@ -1,5 +1,5 @@
 import path from 'path';
-import { realpathSync } from 'fs';
+import { lstatSync, realpathSync, statSync } from 'fs';
 import { foldPath, isSameOrDescendantPath } from './path-fold';
 
 /**
@@ -23,6 +23,63 @@ const allowedRoots = new Set<string>();
 let rawAllowedRoots: string[] = [];
 
 /**
+ * Realpath of one directory, keyed on the directory's own identity.
+ *
+ * `resolveGuardPath` used to run `realpathSync` on every path it was asked
+ * about, and the thumbnail / search-index channels ask once per visible cell:
+ * a folder of ten thousand files meant ten thousand full resolves, each one
+ * walking the whole path and opening a handle per level on the main thread.
+ * Almost all of those cells share ONE directory, so the walk is done once per
+ * directory and remembered under its `(dev, ino)` identity — the numbers the
+ * OS assigns to the physical folder, not to any spelling of its path.
+ *
+ * The identity check is what keeps this as strict as the uncached call: a
+ * `stat` follows links, so the moment the directory — or ANY of its ancestors
+ * — is replaced by a link to somewhere else, the stat reports the new
+ * target's `(dev, ino)`, the entry misses, and the directory is resolved
+ * afresh. A link that happens to lead to the very same physical folder
+ * (same inode) resolves to the same real path anyway, so a hit there is
+ * harmless. Nothing here is time-based: there is no TTL during which a
+ * swapped link would go unnoticed.
+ *
+ * `ino` is 0 on a few filesystems (FAT, some network shares); such a
+ * directory is never cached, because `dev` alone does not identify it.
+ */
+interface DirRealEntry {
+  real: string;
+  dev: number;
+  ino: number;
+}
+
+const dirRealCache = new Map<string, DirRealEntry>();
+/** Hot paths need one entry per open folder; the bound only caps a long session. */
+const DIR_REAL_CACHE_MAX = 1024;
+
+function realpathOfDir(dir: string): string {
+  // Throws whatever `realpathSync(dir)` would throw for a vanished /
+  // unreadable directory — the caller's ENOENT handling stays the same.
+  const st = statSync(dir);
+  const key = path.resolve(dir);
+  const hit = dirRealCache.get(key);
+  if (hit && hit.dev === st.dev && hit.ino === st.ino) {
+    // Refresh LRU position.
+    dirRealCache.delete(key);
+    dirRealCache.set(key, hit);
+    return hit.real;
+  }
+  const real = realpathSync(dir);
+  if (st.ino !== 0) {
+    if (dirRealCache.size >= DIR_REAL_CACHE_MAX) {
+      // Map iterates in insertion order: the first entry is the oldest.
+      const oldest = dirRealCache.keys().next().value;
+      if (oldest !== undefined) dirRealCache.delete(oldest);
+    }
+    dirRealCache.set(key, { real, dev: st.dev, ino: st.ino });
+  }
+  return real;
+}
+
+/**
  * Resolve `target` through symlinks for the security check.
  *
  * The path itself may not exist yet (e.g. a new file inside the location), so
@@ -30,10 +87,24 @@ let rawAllowedRoots: string[] = [];
  * symlink escapes: if a directory inside a location is a symlink pointing
  * outside, any write targeting a path below it resolves to the outside path
  * and is rejected.
+ *
+ * A directory, a link, or anything whose `lstat` fails is resolved exactly as
+ * before (full `realpathSync`, or the ENOENT walk up to the first existing
+ * ancestor). Only a plain file takes the shortcut — its parent's realpath
+ * plus its own name — because a non-link file's realpath IS its parent's
+ * realpath plus its name. The parent is resolved through `realpathOfDir`,
+ * which verifies the folder's identity on every call.
  */
 function resolveGuardPath(target: string): string {
   try {
-    return realpathSync(target);
+    const st = lstatSync(target);
+    // A link (or anything exotic) is resolved in full: the whole point of
+    // the guard is where a link leads.
+    if (st.isSymbolicLink()) return realpathSync(target);
+    // A plain directory is resolved — and cached — as itself.
+    if (st.isDirectory()) return realpathOfDir(target);
+    // A plain file: its parent's realpath plus its own name.
+    return path.join(realpathOfDir(path.dirname(target)), path.basename(target));
   } catch (e) {
     if ((e as NodeJS.ErrnoException).code === 'ENOENT') {
       const parent = path.dirname(target);
@@ -234,6 +305,7 @@ const protectedDirs: string[] = [];
  */
 export function setProtectedDirs(dirs: readonly string[]): void {
   protectedDirs.length = 0;
+  dirRealCache.clear();
   const remember = (entry: string): void => {
     if (!protectedDirs.includes(entry)) protectedDirs.push(entry);
   };
@@ -368,6 +440,7 @@ const readOnlyRoots = new Set<string>();
  */
 export function setReadOnlyRoots(roots: string[]): void {
   readOnlyRoots.clear();
+  dirRealCache.clear();
   for (const r of roots ?? []) {
     try {
       readOnlyRoots.add(foldPath(realpathSync(r)));
@@ -454,6 +527,7 @@ export function assertWritableResolved(target: string): void {
 export function setAllowedRoots(roots: string[]): void {
   rawAllowedRoots = [...(roots ?? [])];
   allowedRoots.clear();
+  dirRealCache.clear();
   for (const r of roots ?? []) {
     try {
       allowedRoots.add(foldPath(realpathSync(r)));

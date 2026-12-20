@@ -675,3 +675,144 @@ describe('read-only locations', () => {
     );
   });
 });
+
+describe('directory realpath cache', () => {
+  it('resolves a folder once for every file it holds, instead of once per file', async () => {
+    const dir = await tmpDir();
+    const sub = path.join(dir, 'photos');
+    const originalRealpath = fs.realpathSync;
+    let realpathCalls = 0;
+    const counting = (...args: unknown[]): string => {
+      realpathCalls += 1;
+      return (originalRealpath as (...a: unknown[]) => string)(...args);
+    };
+    try {
+      await fsp.mkdir(sub);
+      for (const name of ['a.jpg', 'b.jpg', 'c.jpg', 'd.jpg']) {
+        await fsp.writeFile(path.join(sub, name), 'x', 'utf8');
+      }
+      setAllowedRoots([dir]);
+      fs.realpathSync = counting as typeof fs.realpathSync;
+
+      for (const name of ['a.jpg', 'b.jpg', 'c.jpg', 'd.jpg']) {
+        assert.doesNotThrow(() => assertWithinAllowedRoot(path.join(sub, name)));
+      }
+      // One resolve for `sub` itself; the four files rode on it.
+      assert.equal(realpathCalls, 1, 'realpathSync runs once per directory, not per file');
+      // A file that does not exist yet resolves through the same folder.
+      assert.doesNotThrow(() => assertWithinAllowedRoot(path.join(sub, 'new.jpg')));
+      assert.equal(realpathCalls, 1);
+      // A plain file in the location root resolves that folder too.
+      assert.doesNotThrow(() => assertWithinAllowedRoot(path.join(dir, 'root.txt')));
+      assert.equal(realpathCalls, 2);
+    } finally {
+      fs.realpathSync = originalRealpath;
+      setAllowedRoots([]);
+      await fsp.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('forgets a cached folder as soon as it is replaced by an escaping link', async () => {
+    const dir = await tmpDir();
+    const outside = await tmpDir();
+    const sub = path.join(dir, 'photos');
+    try {
+      await fsp.mkdir(sub);
+      await fsp.writeFile(path.join(sub, 'a.jpg'), 'x', 'utf8');
+      setAllowedRoots([dir]);
+      // Warm the cache for `sub`.
+      assert.doesNotThrow(() => assertWithinAllowedRoot(path.join(sub, 'a.jpg')));
+
+      // Swap the real folder for a junction to somewhere outside the
+      // location (a junction needs no symlink privilege on Windows).
+      await fsp.rm(sub, { recursive: true, force: true });
+      await fsp.symlink(
+        outside,
+        sub,
+        process.platform === 'win32' ? 'junction' : 'dir'
+      );
+      assert.throws(
+        () => assertWithinAllowedRoot(path.join(sub, 'a.jpg')),
+        /Refused: path is outside/,
+        'the swapped link must not be served from the cache'
+      );
+      assert.throws(
+        () => assertWithinAllowedRoot(path.join(sub, 'new.jpg')),
+        /Refused: path is outside/,
+        'a not-yet-existing file through the swapped link is refused too'
+      );
+    } finally {
+      setAllowedRoots([]);
+      await fsp.rm(dir, { recursive: true, force: true });
+      await fsp.rm(outside, { recursive: true, force: true });
+    }
+  });
+
+  it('notices a link swapped in ABOVE the cached folder', async () => {
+    const dir = await tmpDir();
+    const outside = await tmpDir();
+    const branch = path.join(dir, 'branch');
+    const sub = path.join(branch, 'photos');
+    try {
+      await fsp.mkdir(sub, { recursive: true });
+      await fsp.writeFile(path.join(sub, 'a.jpg'), 'x', 'utf8');
+      setAllowedRoots([dir]);
+      // Warm the cache for both `branch` and `branch/photos`.
+      assert.doesNotThrow(() => assertWithinAllowedRoot(path.join(sub, 'a.jpg')));
+
+      // Replace the whole branch with a link out of the location; the
+      // leaf folder's own stat now reports the outside folder's identity.
+      await fsp.rm(branch, { recursive: true, force: true });
+      await fsp.mkdir(outside, { recursive: true });
+      await fsp.mkdir(path.join(outside, 'photos'), { recursive: true });
+      await fsp.writeFile(path.join(outside, 'photos', 'a.jpg'), 'x', 'utf8');
+      await fsp.symlink(
+        outside,
+        branch,
+        process.platform === 'win32' ? 'junction' : 'dir'
+      );
+      assert.throws(
+        () => assertWithinAllowedRoot(path.join(sub, 'a.jpg')),
+        /Refused: path is outside/,
+        'the ancestor swap changes the leaf folder identity, so the cache misses'
+      );
+    } finally {
+      setAllowedRoots([]);
+      await fsp.rm(dir, { recursive: true, force: true });
+      await fsp.rm(outside, { recursive: true, force: true });
+    }
+  });
+
+  it('is dropped whenever the locations, read-only set or protected folders change', async () => {
+    const dir = await tmpDir();
+    try {
+      await fsp.writeFile(path.join(dir, 'a.jpg'), 'x', 'utf8');
+      setAllowedRoots([dir]);
+      const originalRealpath = fs.realpathSync;
+      let realpathCalls = 0;
+      const counting = (...args: unknown[]): string => {
+        realpathCalls += 1;
+        return (originalRealpath as (...a: unknown[]) => string)(...args);
+      };
+      try {
+        fs.realpathSync = counting as typeof fs.realpathSync;
+        assert.doesNotThrow(() => assertWithinAllowedRoot(path.join(dir, 'a.jpg')));
+        assert.equal(realpathCalls, 1);
+        assert.doesNotThrow(() => assertWithinAllowedRoot(path.join(dir, 'a.jpg')));
+        assert.equal(realpathCalls, 1, 'second ask is served from the cache');
+        // (setProtectedDirs resolves the folders it registers itself, so
+        // the counter is read relative to that call.)
+        setProtectedDirs([path.join(dir, 'elsewhere')]);
+        const before = realpathCalls;
+        assert.doesNotThrow(() => assertWithinAllowedRoot(path.join(dir, 'a.jpg')));
+        assert.equal(realpathCalls - before, 1, 'changing the protected folders drops the cache');
+      } finally {
+        fs.realpathSync = originalRealpath;
+      }
+    } finally {
+      setProtectedDirs([]);
+      setAllowedRoots([]);
+      await fsp.rm(dir, { recursive: true, force: true });
+    }
+  });
+});

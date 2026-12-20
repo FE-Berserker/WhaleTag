@@ -19,7 +19,7 @@
 - `assertWithinAllowedRoot(filePath)` 校验路径是否落在某个 root 下
 - `assertLexicallyWithinAllowedRoot(filePath)` 是**任何系统调用之前**的纯字符串闸:`path.resolve` + 前缀比较,不碰磁盘。位置外的路径直接拒,连 `stat` / `realpath` 都不会发生——对 `\\attacker.example\s\x` 这类 UNC 路径,`realpathSync` 本身就会让 Windows 发起 SMB 认证(NetNTLMv2 哈希外泄),`\\host@port\s\` 形式在 WebDAV 客户端服务运行时还能经它连到任意 host:port,错误文本与延迟都是内网探测口。`assertWithinAllowedRoot` / `isConfiguredRoot` / `isReadOnlyPath` 都以它为先手;`whale-file://` 协议处理器在 `stat` 前过它,`shell:revealPath` / `shell:revealAndSelect` 这两个"只读手势"也过它。
 - **空集合 = 拒绝所有写**(fail-closed)
-- `fs.realpathSync` 解析目标(不存在递归父目录再拼尾部),防 symlink 逃逸
+- `fs.realpathSync` 解析目标(不存在递归父目录再拼尾部),防 symlink 逃逸;目录的 realpath 按目录缓存,命中前每次重新 `stat` 比对 `(dev, ino)`(目录或任一祖先被换成链接 → 身份必变 → miss),链接本身仍完整解析,无 TTL([docs/15](./15-perf-audit.md))
 - 大小写按平台归一:win32/darwin 折叠、linux 精确(与 [path-fold.ts](../src/main/path-fold.ts) 一致)
 - 目录锁与原子写的键共用 `canonicalPathKey`([path-fold.ts](../src/main/path-fold.ts):`path.resolve` → `realpathSync` → 大小写折叠,失败时退回父目录 realpath + 文件名,永不抛),所以 junction / symlink 别名指向同一目录时仍只有一条写队列,不会两条队列各自"独占"却交错写同一批文件
 - `assertWritableResolved(target)`(只给主进程自己选出的位置外路径用):`isReadOnlyPath` 只对词法上位于某个位置内的目标解析真实路径,位置外的路径直接判"非只读"且不触盘(见上面的 UNC 约束)。写入口都先过 `assertWithinAllowedRoot`,所以唯一能带着位置外路径走到写入的是原生对话框交给主进程的路径——`fs:writeBinaryFile` 对它改用本函数,解析后(含经 junction)落进只读位置照样拒绝。不得用于渲染层提供的路径
