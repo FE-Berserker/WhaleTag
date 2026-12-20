@@ -2,33 +2,14 @@ import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useDispatch } from 'react-redux';
 import { useShallowEqualSelector } from '-/hooks/useShallowEqualSelector';
-import {
-  Alert,
-  Box,
-  CircularProgress,
-  IconButton,
-  Stack,
-  Tooltip,
-  Typography,
-} from '@mui/material';
+import { Alert, Box, CircularProgress, Stack, Typography } from '@mui/material';
 import type { GridImperativeAPI, ListImperativeAPI } from 'react-window';
-import ChevronLeftIcon from '@mui/icons-material/ChevronLeft';
 
 import type { DirEntry } from '../../shared/ipc-types';
 import type { ViewMode } from '../../shared/whale-meta';
 import { RootState } from '-/reducers';
 import { todayKey, periodTagFromRange } from '../domain/gantt';
-import {
-  setTrayVisible,
-  setTrayWidth,
-  setListRowDensity,
-  setListColumnWidths,
-  setListHiddenColumns,
-  setListZebra,
-  setListDateFormat,
-  setGalleryShowTags,
-  type ListRowDensity,
-} from '-/reducers/settings';
+import { setTrayVisible } from '-/reducers/settings';
 import { useCurrentLocationContext } from '-/hooks/CurrentLocationContextProvider';
 import {
   useDirectoryContentContext,
@@ -38,44 +19,42 @@ import { useIOActionsContext } from '-/hooks/IOActionsContextProvider';
 import { useTagMetaContext } from '-/hooks/TagMetaContextProvider';
 import { useShareRole } from '-/hooks/useShareRole';
 import { useExtensionActions } from '-/hooks/ExtensionContextProvider';
-import { selectExtension } from '-/services/extension-dispatch';
-import { GRID_CELL_FOOTER, GRID_CELL_GAP } from '-/components/GridCell';
-import PropertiesTray from '-/components/PropertiesTray';
 import ShareBoard from '-/components/ShareBoard';
 import { SidecarIssuesAlert } from './file-list/SidecarIssuesAlert';
-import type { CorruptSidecarIssue } from './file-list/SidecarIssuesAlert';
 import { createKeyDownHandler } from './file-list/keyboard';
 import { useFileListSelection } from './file-list/useFileListSelection';
 import { useFileListTagActions } from './file-list/useFileListTagActions';
 import { useExternalFileDrop } from './file-list/useExternalFileDrop';
 import { useCommandsDeps } from './file-list/useCommandsDeps';
 import { useFileListCellData } from './file-list/useFileListCellData';
+import { useFileListSettings } from './file-list/useFileListSettings';
+import { useFileListNotice } from './file-list/useFileListNotice';
+import { useFileListDialogs } from './file-list/useFileListDialogs';
+import { useSidecarRecovery } from './file-list/useSidecarRecovery';
+import { useVisibleEntries } from './file-list/useVisibleEntries';
+import { useFileListOpenEntry } from './file-list/useFileListOpenEntry';
+import { useFileListCellActions } from './file-list/useFileListCellActions';
+import { useFileListLayout } from './file-list/useFileListLayout';
 import FileListView from './file-list/FileListView';
 import FolderBackground from './file-list/FolderBackground';
 import FileListDialogs from './file-list/FileListDialogs';
 import FileListEntryContextMenu from './file-list/FileListEntryContextMenu';
 import FileListLightbox from './file-list/FileListLightbox';
 import FileListNoticeSnackbar from './file-list/FileListNotice';
-import type { FileListNotice } from './file-list/FileListNotice';
+import FileListBanners from './file-list/FileListBanners';
+import FileListTray, {
+  FileListTrayRevealButton,
+  trayAppliesToView,
+} from './file-list/FileListTray';
 // Re-exported for FileListSidecarIssues.test.tsx, which loads this module and
 // expects the named export to live here.
 export { SidecarIssuesAlert };
 import FileListHeader from '-/components/FileListHeader';
-import { LIST_COLUMN_BOUNDS } from '-/components/file-list-header/column-width';
 import { RowColumnLabels } from '-/components/file-list-header/RowColumnLabels';
 import { TagChipContextMenu } from '-/components/entry-menu/TagChipContextMenu';
-import { isImageFile } from '../../shared/whale-meta';
-import {
-  MAX_DIRECTORY_ENTRIES,
-  MAX_RECURSIVE_ENTRIES,
-} from '../../shared/recursive-limits';
-import { mediaPlaylist } from '../domain/gallery';
-import { filterEntriesByTag } from '../domain/file-list-filter';
-import { DEFAULT_KEYBINDINGS } from '../domain/keybindings';
 import { basename } from '-/services/path-util';
 import { useNewExcalidraw } from '-/hooks/useNewExcalidraw';
 import { useNewDrawio } from '-/hooks/useNewDrawio';
-import { ipcApi } from '-/services/ipc-api';
 import {
   withSingleRating,
   withSingleQuadrant,
@@ -84,26 +63,9 @@ import {
   withSinglePeriodTag,
 } from '../../shared/smart-tags';
 import { useListCommands } from '-/hooks/useListCommands';
-import { useNowWhen } from '-/hooks/useNow';
-import { useListColumnLabels } from '-/hooks/useListColumnLabels';
 import { useFolderBackground } from '-/hooks/useFolderBackground';
 
 const SORT_KEYS: SortKey[] = ['name', 'size', 'modified', 'extension'];
-
-/**
- * Sentinel for the `visible` memo's `now` dependency: filters that never
- * classify tag freshness (plain tag / `geo:` / `period:`) use this frozen
- * Date so the per-minute `useNow` tick neither recomputes the filter nor
- * re-renders the visible rows (docs/01 §12). Only the `date:` / `smart:*`
- * fold filters see the live tick — their freshness classification genuinely
- * depends on wall-clock boundaries.
- */
-const FROZEN_NOW = new Date(0);
-
-/** H.23 P1-3: density preset → px row height. Single source of truth. */
-const rowHeightFromDensity = (
-  d: 'compact' | 'normal' | 'comfortable'
-): number => (d === 'compact' ? 32 : d === 'comfortable' ? 72 : 56);
 
 /** Edge length of a list row's thumbnail / icon area (px). Mirrored by
  *  `Row.ROW_THUMB_SIZE`; keep in sync. The list column header reserves
@@ -121,6 +83,9 @@ const ENTRY_SIZE_STEP = 32;
  * - Per-tag colors from settings.tagColors.
  * - Multi-select via checkbox for batch tagging.
  * - Single-row tag editor writes sidecar (`.whale/<file>.json`).
+ *
+ * This container wires the co-located modules in `./file-list/` together;
+ * each one's doc comment names the block of the former inline body it holds.
  */
 function FileList() {
   const { t, i18n } = useTranslation();
@@ -169,152 +134,30 @@ function FileList() {
   // (path-keyed, single source of truth). TagMetaContext now only owns
   // activeTag / setActiveTag / save / saveMany / allTags.
   const { activeTag, setActiveTag, save, saveMany } = useTagMetaContext();
-  // Phase 3 / §3: freshness classification for the `date:` / `smart:*` fold
-  // filters. Refreshes once a minute via the shared useNow hook — but only
-  // reaches the `visible` memo when such a filter is active (see `nowTick`).
-  // The minute tick only matters while a fold filter classifies tag freshness
-  // (`nowTick` below). Otherwise the list does not subscribe at all, so a
-  // quiet list no longer re-renders — and re-bundles every row's cell data —
-  // once a minute (docs/01 §12).
-  const freshnessFilter = activeTag === 'date:' || (activeTag?.startsWith('smart:') ?? false);
-  const liveNow = useNowWhen(freshnessFilter);
-  const tagColors = useShallowEqualSelector(
-    (s: RootState) => s.settings?.tagColors ?? {}
-  );
-  const deleteToTrash = useShallowEqualSelector(
-    (s: RootState) => s.settings?.deleteToTrash ?? true
-  );
-  const mapTileUrl = useShallowEqualSelector(
-    (s: RootState) => s.settings?.mapTileUrl ?? ''
-  );
-  const mapProvider = useShallowEqualSelector(
-    (s: RootState) => s.settings?.mapProvider ?? 'gaode'
-  );
-  const userCommands = useShallowEqualSelector(
-    (s: RootState) => s.settings?.userCommands ?? []
-  );
-  const trayVisible = useShallowEqualSelector(
-    (s: RootState) => s.settings?.trayVisible ?? true
-  );
-  const trayWidth = useShallowEqualSelector(
-    (s: RootState) => s.settings?.trayWidth ?? 300
-  );
-  // H.23 P1-3: list-row density preset (compact 32 / normal 56 / comfortable
-  // 72 px). Drives `rowHeight` below; the user toggles it from the list
-  // header's 3-state button group.
-  const listRowDensity = useShallowEqualSelector(
-    (s: RootState) => s.settings?.listRowDensity ?? 'normal'
-  );
-  const rowHeight = rowHeightFromDensity(listRowDensity);
-
-  // H.23 P2-1: zebra striping toggle. Off by default; when on, even-indexed
-  // rows get an `action.hover` background tint to aid horizontal scanning.
-  const listZebra = useShallowEqualSelector(
-    (s: RootState) => s.settings?.listZebra ?? false
-  );
-  // H.23 P2-3: date format preset (absolute / relative) for the modified
-  // column. Default 'absolute' matches the pre-P2-3 look.
-  const listDateFormat = useShallowEqualSelector(
-    (s: RootState) => s.settings?.listDateFormat ?? 'absolute'
-  );
-  // Gallery tag overlay toggle.
-  const galleryShowTags = useShallowEqualSelector(
-    (s: RootState) => s.settings?.galleryShowTags ?? true
-  );
-  // Key→action bindings (Settings ▸ Keyboard). Plain reference equality is
-  // correct: the reducer returns a fresh object only on SET_KEYBINDING /
-  // RESET_KEYBINDINGS, so unrelated dispatches skip this re-render and any
-  // binding change re-renders FileList (cheap — handleKeyDown reads it inline).
-  // `?? DEFAULT_KEYBINDINGS` covers the pre-rehydration first render.
-  const keybindings = useShallowEqualSelector(
-    (s: RootState) =>
-      s.settings?.keybindings
-        ? { ...DEFAULT_KEYBINDINGS, ...s.settings.keybindings }
-        : DEFAULT_KEYBINDINGS
-  );
-
-  // H.23 P1-5: per-column width overrides + hidden column list.
-  // Consumed by Row (cell width) and RowColumnLabels (header width + menu).
-  // Defaults are first-class so an older persisted store doesn't break:
-  //   name=240, size=64, modified=96 — matches the pre-P1-5 hardcoded
-  // values, so the user sees no visual change on first launch.
-  const listColumnWidthsState = useShallowEqualSelector(
-    (s: RootState) => s.settings?.listColumnWidths
-  );
-  const listHiddenColumnsState = useShallowEqualSelector(
-    (s: RootState) => s.settings?.listHiddenColumns
-  );
-
-  const columnWidths = useMemo(
-    () => ({
-      name: listColumnWidthsState?.name ?? 240,
-      size: listColumnWidthsState?.size ?? 64,
-      modified: listColumnWidthsState?.modified ?? 96,
-    }),
-    [
-      listColumnWidthsState?.name,
-      listColumnWidthsState?.size,
-      listColumnWidthsState?.modified,
-    ]
-  );
-  const hiddenColumns = useMemo<readonly string[]>(
-    () => listHiddenColumnsState ?? [],
-    [listHiddenColumnsState]
-  );
-
-  // H.23 P2-1: zebra toggle callback. `useCallback` so FileListHeader's
-  // `IconButton.onClick` reference is stable across renders (otherwise the
-  // header would re-render on every parent tick).
-  const onToggleListZebra = useCallback(
-    () => dispatch(setListZebra(!listZebra)),
-    [dispatch, listZebra]
-  );
-  const onToggleListDateFormat = useCallback(
-    () =>
-      dispatch(
-        setListDateFormat(listDateFormat === 'absolute' ? 'relative' : 'absolute')
-      ),
-    [dispatch, listDateFormat]
-  );
-  const onToggleGalleryShowTags = useCallback(
-    () => dispatch(setGalleryShowTags(!galleryShowTags)),
-    [dispatch, galleryShowTags]
-  );
-  // Stable column/density handlers shared by the FileListHeader render. Were
-  // inline closures — a fresh identity every FileList render, which defeated
-  // React.memo on FileListHeader (the whole header re-rendered on every
-  // selection / scroll tick).
-  const handleColumnWidth = useCallback(
-    (id: string, px: number) => {
-      const bounds = LIST_COLUMN_BOUNDS[id as keyof typeof LIST_COLUMN_BOUNDS];
-      if (!bounds) return;
-      const clamped = Math.max(
-        bounds.min,
-        Math.min(bounds.max, Math.round(px))
-      );
-      dispatch(setListColumnWidths({ [id]: clamped } as Record<string, number>));
-    },
-    [dispatch]
-  );
-  const handleToggleColumn = useCallback(
-    (columnId: string) => {
-      const next = hiddenColumns.includes(columnId)
-        ? hiddenColumns.filter((id) => id !== columnId)
-        : [...hiddenColumns, columnId];
-      dispatch(setListHiddenColumns(next));
-    },
-    [dispatch, hiddenColumns]
-  );
-  const handleChangeListRowDensity = useCallback(
-    (d: ListRowDensity) => dispatch(setListRowDensity(d)),
-    [dispatch]
-  );
-  // P2-2: stable column captions. The JSX used to inline
-  // `{ name: t('name'), ... }` twice (FileListHeader + RowColumnLabels), i.e. a
-  // fresh object on every FileList render (selection tick, scroll, thumbnail)
-  // that defeated the `memo` on both header components. Identity now only
-  // changes when the language does.
-  const columnLabels = useListColumnLabels(t);
+  const {
+    tagColors,
+    deleteToTrash,
+    mapTileUrl,
+    mapProvider,
+    userCommands,
+    trayVisible,
+    trayWidth,
+    listRowDensity,
+    rowHeight,
+    listZebra,
+    listDateFormat,
+    galleryShowTags,
+    keybindings,
+    columnWidths,
+    hiddenColumns,
+    onToggleListZebra,
+    onToggleListDateFormat,
+    onToggleGalleryShowTags,
+    handleColumnWidth,
+    handleToggleColumn,
+    handleChangeListRowDensity,
+    columnLabels,
+  } = useFileListSettings(t);
 
   const groups = useShallowEqualSelector(
     (s: RootState) => s.taglibrary?.groups ?? []
@@ -366,61 +209,31 @@ function FileList() {
   useEffect(() => {
     thumbCache.current.clear();
   }, [currentDirectoryPath]);
-  const [renameTarget, setRenameTarget] = useState<DirEntry | null>(null);
-  const [copyTarget, setCopyTarget] = useState<DirEntry | null>(null);
-  const [packageOpen, setPackageOpen] = useState(false);
-  // Structured notice: severity is decided at the call site, never inferred
-  // from the localized text (prefix-matching translations mislabeled error
-  // toasts as success in ja/ko and success toasts as errors in en/zh).
-  // The shape lives with the snackbar in ./file-list/FileListNotice.
-  const [notice, setNotice] = useState<FileListNotice | null>(null);
-  // Reporter for success/warning/info + every error path (`showNotice(msg)`
-  // defaults to error). `setNotice` itself stays for the close handlers.
-  const showNotice = useCallback(
-    (
-      text: string,
-      severity: 'success' | 'info' | 'warning' | 'error' = 'error',
-      opts?: { openTrash?: boolean; backupPath?: string }
-    ) => setNotice({ text, severity, ...opts }),
-    []
-  );
-  const handleRecoverSidecar = useCallback(
-    async (issue: CorruptSidecarIssue) => {
-      try {
-        const result = await ipcApi.recoverCorruptSidecar({
-          dirPath: issue.dirPath,
-          expectedSha256: issue.sha256,
-        });
-        if (result.status === 'recovered') {
-          showNotice(t('sidecarRecovered'), 'success', {
-            backupPath: result.backupPath,
-          });
-        } else if (result.status === 'conflict') {
-          showNotice(t('sidecarRecoverConflict'), 'warning');
-        } else {
-          showNotice(t('sidecarRecoverNotCorrupt'), 'info');
-        }
-        // Success, conflict, and not-corrupt all re-read the authoritative state.
-        await refresh();
-      } catch (e) {
-        // Do not clear or refresh away the persistent warning on a failed write.
-        const detail = e instanceof Error ? e.message : String(e);
-        showNotice(`${t('sidecarRecoverFailed')} ${detail}`, 'error');
-      }
-    },
-    [refresh, showNotice, t]
-  );
+  const { notice, setNotice, showNotice } = useFileListNotice();
+  const {
+    renameTarget,
+    setRenameTarget,
+    copyTarget,
+    setCopyTarget,
+    packageOpen,
+    setPackageOpen,
+    createKind,
+    setCreateKind,
+    createWithTag,
+    setCreateWithTag,
+    handleRenameConfirm,
+    inlineRenameEntry,
+    startInlineRename,
+    cancelInlineRename,
+    commitInlineRename,
+    handleCopyConfirm,
+  } = useFileListDialogs({ io: { renameEntry, copyEntry }, showNotice });
+  const handleRecoverSidecar = useSidecarRecovery({ refresh, showNotice, t });
   // Context menu: entry === null means a right-click on blank space.
   const [ctxMenu, setCtxMenu] = useState<{
     x: number;
     y: number;
     entry: DirEntry | null;
-  } | null>(null);
-  const [createKind, setCreateKind] = useState<'folder' | 'file' | null>(null);
-  // Perspective-aware creation: Kanban column / Calendar day cell pre-selects a tag.
-  const [createWithTag, setCreateWithTag] = useState<{
-    kind: 'folder' | 'file';
-    tag: string;
   } | null>(null);
   // Per-tag context menu (right-click a tag chip on a row): remove that tag.
   const [tagCtx, setTagCtx] = useState<{
@@ -429,54 +242,16 @@ function FileList() {
     entry: DirEntry;
     tag: string;
   } | null>(null);
-  // Measured grid viewport width (px), set by the Grid's onResize. Columns are
-  // derived from it and entrySize, so zooming reflows without a resize event.
-  const [gridWidth, setGridWidth] = useState(0);
-  const gridContainerRef = useRef<HTMLDivElement | null>(null);
   // The main file-list container needs to be focusable so it can receive the
   // Delete key when the user has selected entries. Child cards/rows also get
   // tabIndex={-1} so their keydown events bubble here.
   const containerRef = useRef<HTMLDivElement | null>(null);
 
-  // Watch the grid container ourselves so column count updates immediately when
-  // the properties tray opens/closes or is resized.
-  useEffect(() => {
-    const el = gridContainerRef.current;
-    if (!el || viewMode !== 'grid') return undefined;
-    const ro = new ResizeObserver((entries) => {
-      for (const entry of entries) {
-        setGridWidth(entry.contentRect.width);
-      }
-    });
-    ro.observe(el);
-    return () => ro.disconnect();
-  }, [viewMode]);
-
-  // Full-screen media lightbox state.
-  const [lightboxEntry, setLightboxEntry] = useState<DirEntry | null>(null);
-
-  // Allow other UI (the directory tree) to request the lightbox without a ref
-  // into FileList: it dispatches a `whale:open-lightbox` CustomEvent whose
-  // detail is the DirEntry to show (images only — see openEntryInTab).
-  useEffect(() => {
-    const handler = (e: Event) => {
-      const entry = (e as CustomEvent<DirEntry>).detail;
-      if (entry && !entry.isDirectory) setLightboxEntry(entry);
-    };
-    window.addEventListener('whale:open-lightbox', handler);
-    return () => window.removeEventListener('whale:open-lightbox', handler);
-  }, []);
-
-  // Only the `date:` / `smart:*` fold filters classify tag freshness against
-  // wall-clock — gate the memo's `now` dependency on them so the per-minute
-  // tick doesn't recompute (and re-render all visible rows) for plain tag /
-  // `geo:` / `period:` filters (docs/01 §12).
-  const nowTick = freshnessFilter ? liveNow : FROZEN_NOW;
-
-  const visible = useMemo(
-    () => filterEntriesByTag(entries, tagsByName, activeTag, nowTick),
-    [entries, activeTag, tagsByName, nowTick]
-  );
+  const { visible, resolveEntry, entryIndex } = useVisibleEntries({
+    entries,
+    tagsByName,
+    activeTag,
+  });
 
   // Selection + keyboard focus (P0-3 / H.23 P1-1) live in
   // ./file-list/useFileListSelection: the Set is mutated in place, a tick
@@ -517,52 +292,14 @@ function FileList() {
     [clearSelection, setViewMode]
   );
 
-  // Keep both playlist identities stable across unrelated FileList renders.
-  // MediaLightbox also memoizes its filtered playlist, so this completes the
-  // chain instead of rebuilding `mediaPlaylist(visible)` in the JSX body.
-  const lightboxPlaylist = useMemo(() => mediaPlaylist(visible), [visible]);
-  const lightboxFallbackPlaylist = useMemo(
-    () => (lightboxEntry ? [lightboxEntry] : []),
-    [lightboxEntry]
-  );
-
-  // P0-4: lookup table for `cellData.resolveEntry` — drop targets use it to
-  // turn dragged paths into full DirEntry objects without scanning `visible`
-  // per-row. Built once per `visible` change; O(n) one-shot, then O(1) per
-  // probe.
-  const visibleByPath = useMemo(
-    () => new Map(visible.map((e) => [e.path, e])),
-    [visible]
-  );
-  const resolveEntry = useCallback(
-    (path: string) => visibleByPath.get(path),
-    [visibleByPath]
-  );
-
-  // P2-8: same one-shot table for the *index* of a path. `onSelectRow` takes a
-  // linear index; the calendar / kanban cards used to recover it with
-  // `entries.findIndex(...)` on every click and every Space keypress (O(N) per
-  // interaction on large listings). Built with the same pass as `visibleByPath`.
-  const indexByPath = useMemo(() => {
-    const map = new Map<string, number>();
-    for (let i = 0; i < visible.length; i += 1) map.set(visible[i].path, i);
-    return map;
-  }, [visible]);
-  const entryIndex = useCallback(
-    (path: string) => indexByPath.get(path) ?? -1,
-    [indexByPath]
-  );
-
-  const trayAppliesToView = (mode: ViewMode) =>
-    mode === 'list' || mode === 'grid' || mode === 'gallery';
-
   const handleSelectForGallery = useCallback(
     (entry: DirEntry, mods: { shift: boolean; toggle: boolean }) => {
       // P1-1: index is resolved by path (mirrors how list/grid Rows already
       // pass their own index); the same `selectRow` that powers Row clicks
       // now also powers GalleryView tile clicks, so Shift range / Ctrl
       // toggle behave identically across perspectives. `entryIndex` is the
-      // O(1) path → index map built next to `visibleByPath` above.
+      // O(1) path → index map built next to `visibleByPath` in
+      // ./file-list/useVisibleEntries.
       const index = entryIndex(entry.path);
       if (index >= 0) selectRow(index, mods);
     },
@@ -575,6 +312,20 @@ function FileList() {
     useExtensionActions();
   const newExcalidraw = useNewExcalidraw();
   const newDrawio = useNewDrawio();
+
+  const {
+    lightboxEntry,
+    setLightboxEntry,
+    lightboxPlaylist,
+    lightboxFallbackPlaylist,
+    handleOpen,
+  } = useFileListOpenEntry({
+    visible,
+    navigateTo,
+    extension: { openWithExtension, registry, userDefaults, enabledOverrides },
+    openNative,
+    showNotice,
+  });
 
   // P0-1d wire-up: deps bag for `useListCommands`, assembled by
   // ./file-list/useCommandsDeps. `useStableBag` compares the bag's own fields,
@@ -614,93 +365,7 @@ function FileList() {
   });
   const commands = useListCommands(commandsDeps);
 
-  // Images open in MediaLightbox for the zoom / pan / filmstrip single-image
-  // preview; everything else dispatches through the extension registry and
-  // falls back to the OS default app when no extension claims the type.
-  const handleOpen = useCallback((entry: DirEntry) => {
-    if (entry.isDirectory) {
-      navigateTo(entry.path);
-    } else if (isImageFile(entry.name)) {
-      setLightboxEntry(entry);
-    } else {
-      const manifest = selectExtension(entry, {
-        registry,
-        userDefaults,
-        enabledOverrides,
-      });
-      if (manifest) {
-        openWithExtension(entry, manifest).catch((e: unknown) =>
-          showNotice(e instanceof Error ? e.message : String(e))
-        );
-      } else {
-        openNative(entry.path).catch((e: unknown) =>
-          showNotice(e instanceof Error ? e.message : String(e))
-        );
-      }
-    }
-  }, [
-    navigateTo,
-    setLightboxEntry,
-    registry,
-    userDefaults,
-    enabledOverrides,
-    openWithExtension,
-    openNative,
-    showNotice,
-  ]);
-
   // handleDelete + handleMove moved to `useListCommands` (P0-1d).
-
-  const handleRenameConfirm = async (newName: string) => {
-    const target = renameTarget;
-    setRenameTarget(null);
-    if (!target) return;
-    try {
-      await renameEntry(target.path, newName);
-    } catch (e) {
-      showNotice(e instanceof Error ? e.message : String(e));
-    }
-  };
-
-  // H.23 P1-4 inline rename. Local state: the entry currently being
-  // renamed in-place. Only one row can be in edit mode at a time across
-  // the whole list — keeping it here (not per-row) prevents two rows from
-  // showing TextFields simultaneously.
-  const [inlineRenameEntry, setInlineRenameEntry] = useState<DirEntry | null>(
-    null
-  );
-  const startInlineRename = useCallback(
-    (entry: DirEntry) => {
-      setInlineRenameEntry(entry);
-    },
-    []
-  );
-  const cancelInlineRename = useCallback(() => {
-    setInlineRenameEntry(null);
-  }, []);
-  const commitInlineRename = useCallback(
-    async (entry: DirEntry, newName: string) => {
-      setInlineRenameEntry(null);
-      if (!newName || newName === entry.name) return;
-      try {
-        await renameEntry(entry.path, newName);
-      } catch (e) {
-        showNotice(e instanceof Error ? e.message : String(e));
-      }
-    },
-    [renameEntry, showNotice]
-  );
-
-  const handleCopyConfirm = async (newName: string) => {
-    const target = copyTarget;
-    setCopyTarget(null);
-    if (!target) return;
-    try {
-      await copyEntry(target.path, newName);
-    } catch (e) {
-      showNotice(e instanceof Error ? e.message : String(e));
-    }
-  };
 
   const handleCreateConfirm = (name: string) => {
     const kind = createKind;
@@ -792,42 +457,20 @@ function FileList() {
   //      react-window's shallow compare short-circuits to "no change" on
   //      unrelated renders. Selection still propagates because `isSelected`
   //      is keyed on `selectedTick` (see its definition above).
+  const {
+    onClickTag,
+    onTagContextMenu,
+    onContextEntry,
+    onCreateTagged,
+    onMoreFileActions: handleMoreFileActions,
+  } = useFileListCellActions({
+    activeTag,
+    setActiveTag,
+    setTagCtx,
+    setCtxMenu,
+    setCreateWithTag,
+  });
 
-  // P0-2: stable-ify the four set-state arrows so they don't change identity
-  // whenever `cellData` is rebuilt. Together with the commands handlers (which
-  // are reference-stable via `useListCommands` memo) and `isSelected` (keyed
-  // on `selectedTick`), this is what lets react-window v2's built-in per-row
-  // shallow memo short-circuit unrelated parent rerenders.
-  const onClickTag = useCallback(
-    (tag: string) => setActiveTag(activeTag === tag ? null : tag),
-    [activeTag, setActiveTag]
-  );
-  const onTagContextMenu = useCallback(
-    (entry: DirEntry, tag: string, x: number, y: number) =>
-      setTagCtx({ entry, tag, x, y }),
-    []
-  );
-  const onContextEntry = useCallback(
-    (entry: DirEntry, x: number, y: number) => setCtxMenu({ x, y, entry }),
-    []
-  );
-  const onCreateTagged = useCallback(
-    (kind: 'folder' | 'file', tag: string) =>
-      setCreateWithTag({ kind, tag }),
-    []
-  );
-  // ── UX shortcuts to existing location-level features ───────────────
-  // Both actions live on the current location, not the right-clicked
-  // entry; they were previously reachable only via separate Settings /
-  // AddLocationDialog surfaces. The file / kanban / agenda context menus
-  // pass them down verbatim; here they funnel to their canonical sinks.
-  //
-  // Task-reminder shortcut: point the existing
-  // `settings.taskReminderLocationId` at the current location and turn
-  // the reminder on (settings.taskReminderEnabled). If this location is
-  // already the configured reminder, the action toggles it OFF (clears
-  // the id back to `null` and disables the reminder) so the right-click
-  // menu is reversible without leaving the page.
   // One handler bag, shared verbatim by the list rows and the grid cells, so
   // both views behave identically (selection, tagging, context menus). After
   // P0-1d the IO-bound handlers come from `commands`; P2-10 replaces the
@@ -835,10 +478,6 @@ function FileList() {
   // which compares the bag's own fields (every value below is reference-stable)
   // so react-window v2's per-row shallow compare short-circuits to "no change"
   // while no real input changed — and a new field can never be forgotten.
-  const handleMoreFileActions = useCallback(
-    (entry: DirEntry, x: number, y: number) => onContextEntry(entry, x, y),
-    [onContextEntry]
-  );
   // P0-2 / P0-4: the shared cell bag is assembled by
   // ./file-list/useFileListCellData. Every value is reference-stable, so
   // react-window v2's per-row shallow memo short-circuits unrelated parent
@@ -885,48 +524,20 @@ function FileList() {
     },
   });
 
-  const gridRowHeight = entrySize + GRID_CELL_FOOTER;
-  // Columns reflow on viewport resize (gridWidth) or zoom (entrySize). The
-  // `+ GRID_CELL_GAP` term accounts for the 8px gutter between cards so the
-  // last column doesn't overflow horizontally. The actual rendered column
-  // width is then stretched to fill the viewport, eliminating the trailing
-  // blank strip on the right when the window is maximized.
-  const gridColumns = Math.max(
-    1,
-    Math.floor((gridWidth + GRID_CELL_GAP) / (entrySize + GRID_CELL_GAP))
-  );
-  const gridColumnWidth = gridWidth > 0 ? Math.floor(gridWidth / gridColumns) : entrySize;
-  const handleGridResize = useCallback(
-    (width: number) => setGridWidth((prev) => (prev === width ? prev : width)),
-    []
-  );
-
-  // Keep the keyboard-focused row/cell inside the viewport. `Row` focuses with
-  // `preventScroll: true` (it must not yank the page while clicking), and
-  // react-window unmounts off-screen rows — so without this the caret could
-  // walk past the last visible row and disappear.
-  useEffect(() => {
-    // A focus index the list has no row for (the entries are not there yet)
-    // is left alone: react-window throws on an index past its last row.
-    if (focusIndex === null || focusIndex >= visible.length) return;
-    if (viewMode === 'grid') {
-      gridRef.current?.scrollToCell({
-        rowIndex: Math.floor(focusIndex / gridColumns),
-        columnIndex: focusIndex % gridColumns,
-        rowAlign: 'smart',
-        columnAlign: 'smart',
-        behavior: 'auto',
-      });
-      return;
-    }
-    if (viewMode === 'list') {
-      listRef.current?.scrollToRow({
-        index: focusIndex,
-        align: 'smart',
-        behavior: 'auto',
-      });
-    }
-  }, [focusIndex, viewMode, gridColumns, visible.length]);
+  const {
+    gridContainerRef,
+    gridRowHeight,
+    gridColumns,
+    gridColumnWidth,
+    handleGridResize,
+  } = useFileListLayout({
+    viewMode,
+    entrySize,
+    focusIndex,
+    visibleCount: visible.length,
+    listRef,
+    gridRef,
+  });
 
   return (
     <Box
@@ -954,49 +565,18 @@ function FileList() {
       }}
     >
       <FolderBackground url={backgroundUrl} />
-      {/* Overlay shown while dragging external files over the area. */}
-      {isFileOver ? (
-        <Box
-          sx={{
-            position: 'absolute',
-            inset: 0,
-            zIndex: 5,
-            pointerEvents: 'none',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            bgcolor: 'action.hover',
-            border: 2,
-            borderStyle: 'dashed',
-            borderColor: 'primary.main',
-            borderRadius: 1,
-          }}
-        >
-          <Typography variant="h6" color="primary">
-            {t('dropToImport')}
-          </Typography>
-        </Box>
-      ) : null}
-      <SidecarIssuesAlert
-        issues={sidecarIssues}
+      <FileListBanners
+        isFileOver={isFileOver}
+        sidecarIssues={sidecarIssues}
         readOnly={!!currentLocation?.isReadOnly}
         onNavigate={navigateTo}
         onRecover={handleRecoverSidecar}
+        recursiveTruncated={recursiveTruncated}
+        flatTruncated={flatTruncated}
+        t={t}
+        language={i18n.language}
       />
-      {recursiveTruncated ? (
-        <Alert severity="warning" sx={{ borderRadius: 0 }}>
-          {t('recursiveEntriesTruncated', {
-            limit: new Intl.NumberFormat(i18n.language).format(MAX_RECURSIVE_ENTRIES),
-          })}
-        </Alert>
-      ) : null}
-      {flatTruncated ? (
-        <Alert severity="warning" sx={{ borderRadius: 0 }}>
-          {t('flatEntriesTruncated', {
-            limit: new Intl.NumberFormat(i18n.language).format(MAX_DIRECTORY_ENTRIES),
-          })}
-        </Alert>
-      ) : null}
+
       <FileListHeader
         sort={sort}
         setSort={setSort}
@@ -1066,7 +646,11 @@ function FileList() {
                 // `Sort` menu at the top of the toolbar.
                 sort={sort}
                 setSort={setSort}
-                // H.23 P1-5: column-width + visibility plumbing.
+                // H.23 P1-5: column-width + visibility plumbing (persisted
+                // widths + hidden-column list, plus the dispatchers the resize
+                // handle and right-click menu call). The bounds live in
+                // `file-list-header/column-width.ts`; the persisted clamp
+                // runs in `handleColumnWidth` above, not inside the strip.
                 columnWidths={columnWidths}
                 hiddenColumns={hiddenColumns}
                 // P2-2: reuse the stable handlers + captions instead of inline
@@ -1108,37 +692,19 @@ function FileList() {
             />
 
             {!trayVisible && selectedEntries.length > 0 && trayAppliesToView(viewMode) && (
-              <Tooltip title={t('showProperties')}>
-                <IconButton
-                  size="small"
-                  onClick={() => dispatch(setTrayVisible(true))}
-                  sx={{
-                    position: 'absolute',
-                    top: 12,
-                    right: 12,
-                    zIndex: 10,
-                    bgcolor: 'background.paper',
-                    boxShadow: 1,
-                    '&:hover': { bgcolor: 'background.paper' },
-                  }}
-                >
-                  <ChevronLeftIcon fontSize="small" />
-                </IconButton>
-              </Tooltip>
+              <FileListTrayRevealButton t={t} />
             )}
           </Box>
 
           {trayVisible && selectedEntries.length > 0 && trayAppliesToView(viewMode) && (
-            <PropertiesTray
-              entries={selectedEntries}
+            <FileListTray
+              selectedEntries={selectedEntries}
               thumbCache={thumbCache.current}
               readOnly={!!currentLocation?.isReadOnly}
               width={trayWidth}
-              onClose={() => dispatch(setTrayVisible(false))}
-              onWidthChange={(w) => dispatch(setTrayWidth(w))}
-              onOpen={handleOpen}
+              handleOpen={handleOpen}
               onDelete={commands.handleDelete}
-              onError={(msg) => showNotice(msg)}
+              showNotice={showNotice}
             />
           )}
         </Box>

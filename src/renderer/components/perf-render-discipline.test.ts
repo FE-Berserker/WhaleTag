@@ -58,8 +58,10 @@ describe('view render discipline', () => {
 
   it('FileList passes the memoised column labels, never an object literal', () => {
     const source = read('FileList.tsx');
-    assert.match(source, /columnLabels=\{columnLabels\}/);
-    assert.doesNotMatch(source, /columnLabels=\{\{/);
+    // The column strip (`RowColumnLabels`) is the only consumer of the
+    // captions; the toolbar never rendered them.
+    assert.match(source, /labels=\{columnLabels\}/);
+    assert.doesNotMatch(source, /\bcolumnLabels=\{\{|labels=\{\{/);
   });
 
   it('RowColumnLabels stays memoised so the label bag is worth stabilising', () => {
