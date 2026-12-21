@@ -29,8 +29,15 @@ import { todayKey, periodTagFromRange } from '../../domain/gantt';
  * a drop went through a stale `viewMode`, so drops in task view were not
  * stamped with the today period — and list-view drops after a visit to task
  * view were. Every input is now read through a latest-ref, so the spec
- * closure is always correct regardless of its own lifetime.
- */
+  * closure is always correct regardless of its own lifetime.
+   *
+   * This target wraps every view, and the task views put their own native-file
+   * targets inside it (a Kanban column, a Matrix quadrant, a Gantt lane, a
+   * calendar day). dnd-core runs `drop` on EVERY target under the pointer,
+   * innermost first, so without the `didDrop` check one real drag onto a column
+   * started two imports of the same files that then raced for the sidecar —
+   * the tag that survived was a coin flip (docs/19 P3-38).
+  */
 export interface UseExternalFileDropOptions {
   viewMode: ViewMode;
   currentDirectoryPath: string;
@@ -91,7 +98,8 @@ export function useExternalFileDrop({
   // This outer `handleExternalDrop` is the **fallback** for drops that
   // don't land on a specific column / quadrant — e.g., the toolbar area,
   // the toggle row, the PropertiesTray gutter, or the empty space in
-  // list / grid view. The today-period auto-tag is still applied for
+  // list / grid view (see the `didDrop` check in the drop spec below). The
+  // today-period auto-tag is still applied for
   // task view so an imported file appears on the Gantt timeline.
   const handleExternalDrop = useCallback(async (files: File[]) => {
     const {
@@ -108,8 +116,12 @@ export function useExternalFileDrop({
       tagToApply = periodTagFromRange({ startKey: today, endKey: today });
     }
     try {
-      const { copied } = await doImport(files, { tagToApply });
-      if (copied > 0) {
+      const { copied, errors = [] } = await doImport(files, { tagToApply });
+      // Only a clean import is announced here. Anything short of it — a file
+      // that failed, a dropped item with no file behind it — is already on
+      // the app notice host as a warning or an error, and a green "Copied 1
+      // item here" underneath it said both "done" and "not quite".
+      if (copied > 0 && errors.length === 0 && copied === files.length) {
         notify(translate('importedItems', { count: copied }), 'success');
       }
     } catch {
@@ -128,11 +140,19 @@ export function useExternalFileDrop({
     () => ({
       accept: [NativeTypes.FILE],
       canDrop: () => !latest.current.readOnly,
-      drop: (item) => {
+      drop: (item, monitor) => {
+        // The chain under the pointer runs innermost first. Once a column /
+        // quadrant / lane has taken the drop it owns it — including its tag
+        // — and importing the same files again here would race it.
+        if (monitor.didDrop()) return;
         void handleExternalDrop(item.files);
       },
       collect: (monitor) => ({
-        isFileOver: monitor.isOver() && monitor.canDrop(),
+        // `shallow`: only while THIS target is the innermost one under the
+        // pointer. The "Drop to copy into this folder" overlay is opaque; over
+        // a column it covered the very highlight that tells the user which
+        // tag the files are about to get.
+        isFileOver: monitor.isOver({ shallow: true }) && monitor.canDrop(),
       }),
     }),
     // The spec reads everything through `latest`, so its memo lifetime no

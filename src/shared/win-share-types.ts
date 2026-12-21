@@ -216,7 +216,13 @@ export interface RemoteShare {
 /** Disk shares of a remote computer, or why they could not be listed. */
 export type RemoteShareList =
   | { ok: true; shares: RemoteShare[] }
-  | { ok: false; code: number; needsCredentials: boolean };
+  | {
+      ok: false;
+      code: number;
+      needsCredentials: boolean;
+      /** PowerShell's own diagnostic when no Windows network code was available. */
+      message?: string;
+    };
 
 /** Open a session to a remote share; the password is used once and not stored by WhaleTag. */
 export interface ShareConnectRequest {
@@ -250,4 +256,6 @@ export type ShareConnectResult =
       code: number;
       /** A forced connect was not confirmed natively; nothing was changed. */
       cancelled?: true;
+      /** PowerShell's own diagnostic when no Windows network code was available. */
+      message?: string;
     };

@@ -19,6 +19,7 @@ import { RootState } from '-/reducers';
 import { useCurrentLocationContext } from './CurrentLocationContextProvider';
 import { useDirectoryContentContext } from './DirectoryContentContextProvider';
 import { useDirectoryTreeRefresh } from './DirectoryTreeRefreshContextProvider';
+import { describeImportFailure } from '../domain/import-failure';
 
 /**
  * File operations scoped to the current directory. Every mutation runs, then
@@ -231,9 +232,11 @@ export function importOutcomeNotices(
   const notices: ImportOutcomeNotice[] = [];
   if (failed > 0) {
     notices.push({
+      // The first failure stands for the batch; said in words, not as the
+      // errno and the two paths the main process reports (docs/19 P3-38).
       message: t(partial ? 'importPartial' : 'importFailed', {
         count: failed,
-        reason: errors[0],
+        reason: describeImportFailure(errors[0], t),
       }),
       severity: partial ? 'warning' : 'error',
     });
@@ -555,16 +558,16 @@ export function IOActionsContextProvider({
               void refresh();
             },
           });
-        if (result.tagWriteFailures.length > 0) {
-          notifyApp(
-            t('importTagWriteFailed', {
-              count: result.tagWriteFailures.length,
-              failed: result.tagWriteFailures.length,
-            }),
-            'warning'
-          );
-        }
-        return result;
+          if (result.tagWriteFailures.length > 0) {
+            notifyApp(
+              t('importTagWriteFailed', {
+                count: result.tagWriteFailures.length,
+                failed: result.tagWriteFailures.length,
+              }),
+              'warning'
+            );
+          }
+          return result;
         },
       });
     },

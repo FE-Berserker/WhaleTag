@@ -188,6 +188,23 @@ describe('listRemoteShares', () => {
     runImpl = async () => answer({ ok: false });
     assert.deepEqual(await mod.listRemoteShares('OFFICE'), { ok: false, code: -1, needsCredentials: false });
   });
+
+  it('keeps the PowerShell diagnostic behind an unknown error', async () => {
+    runImpl = async () => answer({ ok: false, code: -1, message: 'Add-Type failed' });
+    assert.deepEqual(await mod.listRemoteShares('OFFICE'), {
+      ok: false,
+      code: -1,
+      needsCredentials: false,
+      message: 'Add-Type failed',
+    });
+    runImpl = async () => ({ ...answer(null), stderr: 'script parser failed' });
+    assert.deepEqual(await mod.listRemoteShares('OFFICE'), {
+      ok: false,
+      code: -1,
+      needsCredentials: false,
+      message: 'script parser failed',
+    });
+  });
 });
 
 describe('connectShare', () => {
@@ -286,6 +303,12 @@ describe('connectShare', () => {
     assert.deepEqual(await mod.connectShare(valid), { ok: false, code: 1326 });
     runImpl = async () => answer({ ok: false, code: 1219, retried: true });
     assert.deepEqual(await mod.connectShare(valid), { ok: false, code: 1219 });
+    runImpl = async () => answer({ ok: false, code: -1, message: 'Add-Type failed' });
+    assert.deepEqual(await mod.connectShare(valid), {
+      ok: false,
+      code: -1,
+      message: 'Add-Type failed',
+    });
     runImpl = async () => answer(null);
     assert.deepEqual(await mod.connectShare(valid), { ok: false, code: -1 });
   });

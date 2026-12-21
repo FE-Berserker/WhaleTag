@@ -32,8 +32,8 @@ function mergePendingRequests(
 
 /**
  * Write-operation approval for the local MCP server (docs/21). When an
- * external AI client calls a mutating tool (move / copy / delete / zip /
- * create), main presents a native system notification and pushes
+ * external AI client calls a tool that still needs approval (delete / add
+ * location), main presents a native system notification and pushes
  * `mcp:approvalRequest` here. The tool call remains blocked until either
  * notification actions, its optional detail window, or this dialog answers. Fail-closed: timeout / no dialog / deny all count as denial
  * on the main side, so this component only ever sends explicit answers.

@@ -182,6 +182,21 @@ describe('AddNetworkLocationDialog', () => {
     assert.deepEqual(added, []);
   });
 
+  it('shows the PowerShell diagnostic behind an unknown connection error', async () => {
+    connectImpl = async () => ({
+      ok: false,
+      code: -1,
+      message: 'Add-Type: ambiguous FILETIME reference',
+    });
+    const view = renderDialog();
+    fireEvent.change(view.getByLabelText('sharePath'), {
+      target: { value: '\\\\OFFICE\\Docs' },
+    });
+    fireEvent.click(view.getByRole('button', { name: 'add' }));
+    await waitFor(() => view.getByText(/shareErrUnknown/));
+    view.getByText(/ambiguous FILETIME reference/);
+  });
+
   it('tells, as a notice, when Windows kept the credentials it already had for that computer', async () => {
     connectImpl = async () => ({
       ok: true,

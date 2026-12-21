@@ -269,11 +269,10 @@ describe('win-share PowerShell scripts', () => {
   function assertFromWindows(result: Record<string, unknown>, label: string): void {
     assert.equal(result.ok, false, `${label} unexpectedly succeeded`);
     assert.equal(typeof result.code, 'number', `${label}: ${JSON.stringify(result)}`);
-    const message = result.code === -1 ? String(result.message ?? '') : '';
-    assert.doesNotMatch(
-      message,
-      /CompilerError|Add-Type|error CS|not recognized/i,
-      `${label} did not build: ${message}`
+    assert.notEqual(
+      result.code,
+      -1,
+      `${label} failed inside PowerShell instead of reaching Windows: ${String(result.message ?? '')}`
     );
   }
 

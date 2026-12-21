@@ -272,6 +272,7 @@ describe('mcp http core (official client SDK)', () => {
       'whale_smart_tag_catalog missing'
     );
     assert.ok(names.includes('whale_zip_files'), 'whale_zip_files missing');
+    assert.ok(names.includes('whale_rename'), 'whale_rename missing');
     assert.equal(core.sessionCount(), 1);
     // terminateSession() is the client-side DELETE; plain close() only drops
     // the streams — the server session would linger until server shutdown.
@@ -729,8 +730,8 @@ describe('mcp tool guards (location roots, read-only, read caps)', () => {
 
 /**
  * The rest of the tool surface: read tools that never touch the index worker,
- * sidecar-only writes, the APPROVAL-FREE file operations (move / copy / zip /
- * create — they must not touch the approval queue, yet still honour read-only
+ * sidecar-only writes, the APPROVAL-FREE file operations (rename / move / copy /
+ * zip / create — they must not touch the approval queue, yet still honour read-only
  * mode and location confinement) and the APPROVAL-ALLOW path for the two
  * tools that stay gated (delete, add location). Before this suite the only
  * approval test was the deny path, so an approval gate that silently allowed
@@ -1336,6 +1337,10 @@ describe('mcp tool surface (file operations and approval allow path)', () => {
           name: 'whale_zip_files',
           arguments: { paths: [source], zipPath: path.join(dest, 'bundle.zip') },
         },
+        {
+          name: 'whale_rename',
+          arguments: { items: [{ path: source, newName: 'renamed.txt' }] },
+        },
       ];
       for (const call of calls) {
         const res = await client.callTool(call);
@@ -1372,6 +1377,10 @@ describe('mcp tool surface (file operations and approval allow path)', () => {
         {
           name: 'whale_zip_files',
           arguments: { paths: [source], zipPath: path.join(outside, 'bundle.zip') },
+        },
+        {
+          name: 'whale_rename',
+          arguments: { items: [{ path: path.join(outside, 'note.md'), newName: 'renamed.md' }] },
         },
       ];
       for (const call of calls) {
@@ -1476,6 +1485,148 @@ describe('mcp tool surface (file operations and approval allow path)', () => {
     assert.equal(fs.existsSync(archive), true);
     assert.ok(fs.statSync(archive).size > 0, 'the archive has content');
     assert.equal(shownApprovals.length, approvalsBefore, 'zipping never asks');
+    await client.close();
+  });
+
+  it('renames files and folders without approval, and the sidecar follows', async () => {
+    const dir = await fs.promises.mkdtemp(path.join(ROOT, 'rename-'));
+    const file = path.join(dir, 'note.txt');
+    await fs.promises.writeFile(file, 'RENAME ME', 'utf8');
+    const folder = path.join(dir, 'drafts');
+    await fs.promises.mkdir(folder);
+    const renamedFile = path.join(dir, 'final.txt');
+    const renamedFolder = path.join(dir, 'published');
+    const approvalsBefore = shownApprovals.length;
+    const { client } = await connectClient();
+    const tagged = await client.callTool({
+      name: 'whale_apply_tags',
+      arguments: { paths: [file], add: ['rename-test'] },
+    });
+    assert.notEqual(tagged.isError, true, textOf(tagged));
+    const res = await client.callTool({
+      name: 'whale_rename',
+      arguments: {
+        items: [
+          { path: file, newName: 'final.txt' },
+          { path: folder, newName: 'published' },
+        ],
+      },
+    });
+    assert.notEqual(res.isError, true, textOf(res));
+    const parsed = jsonOf<{
+      renamed: number;
+      results: { from: string; to: string }[];
+      errors: unknown[];
+    }>(res);
+    assert.equal(parsed.renamed, 2);
+    assert.deepEqual(parsed.errors, []);
+    assert.deepEqual(
+      parsed.results.map((r) => r.to).sort(),
+      [renamedFile, renamedFolder].sort()
+    );
+    assert.equal(fs.existsSync(file), false, 'the old file name is gone');
+    assert.equal(await fs.promises.readFile(renamedFile, 'utf8'), 'RENAME ME');
+    assert.equal(fs.statSync(renamedFolder).isDirectory(), true, 'folders rename too');
+    assert.equal(shownApprovals.length, approvalsBefore, 'renaming never asks');
+    const meta = await client.callTool({
+      name: 'whale_get_meta',
+      arguments: { paths: [renamedFile, file] },
+    });
+    assert.notEqual(meta.isError, true, textOf(meta));
+    const metas = jsonOf<{ metas: Record<string, { tags: string[] }> }>(meta).metas;
+    assert.deepEqual(metas[renamedFile]?.tags, ['rename-test'], 'the tags moved with the file');
+    assert.equal(metas[file], undefined, 'nothing is left behind at the old path');
+    await client.close();
+  });
+
+  it('never overwrites on a name clash and reports a missing source per item', async () => {
+    const dir = await fs.promises.mkdtemp(path.join(ROOT, 'rename-clash-'));
+    const a = path.join(dir, 'a.txt');
+    const b = path.join(dir, 'b.txt');
+    await fs.promises.writeFile(a, 'A', 'utf8');
+    await fs.promises.writeFile(b, 'B', 'utf8');
+    const missing = path.join(dir, 'missing.txt');
+    const { client } = await connectClient();
+    const res = await client.callTool({
+      name: 'whale_rename',
+      arguments: {
+        items: [
+          { path: a, newName: 'b.txt' },
+          { path: missing, newName: 'c.txt' },
+        ],
+      },
+    });
+    // Every item failed, so the whole result is an error (docs/21 §4.6).
+    assert.equal(res.isError, true, 'an all-failed batch is an error result');
+    const parsed = jsonOf<{
+      renamed: number;
+      results: unknown[];
+      errors: { path: string; error: string }[];
+    }>(res);
+    assert.equal(parsed.renamed, 0);
+    assert.deepEqual(parsed.results, []);
+    assert.deepEqual(
+      parsed.errors.map((e) => e.path),
+      [a, missing]
+    );
+    assert.match(parsed.errors[0].error, /already exists/);
+    assert.match(parsed.errors[1].error, /No such file or folder/);
+    assert.equal(await fs.promises.readFile(a, 'utf8'), 'A', 'the source keeps its name');
+    assert.equal(await fs.promises.readFile(b, 'utf8'), 'B', 'the existing entry is not replaced');
+    await client.close();
+  });
+
+  it('refuses names that would turn a rename into a move, before touching anything', async () => {
+    const dir = await fs.promises.mkdtemp(path.join(ROOT, 'rename-bad-name-'));
+    const file = path.join(dir, 'note.txt');
+    await fs.promises.mkdir(path.join(dir, 'other'));
+    await fs.promises.writeFile(file, 'KEEP', 'utf8');
+    const { client } = await connectClient();
+    const badNames = [
+      '.',
+      '..',
+      `..${path.sep}escape.txt`,
+      'sub/child.txt',
+      'sub\\child.txt',
+      ' note.txt',
+      'note.txt ',
+      'note\u0000.txt',
+    ];
+    for (const newName of badNames) {
+      const res = await client.callTool({
+        name: 'whale_rename',
+        arguments: { items: [{ path: file, newName }] },
+      });
+      assert.equal(res.isError, true, `newName ${JSON.stringify(newName)} is refused`);
+      assert.match(textOf(res), /whale_rename failed: Invalid newName/);
+    }
+    assert.equal(await fs.promises.readFile(file, 'utf8'), 'KEEP', 'nothing was renamed');
+    assert.deepEqual(fs.readdirSync(dir).sort(), ['note.txt', 'other'], 'the directory is unchanged');
+    await client.close();
+  });
+
+  it('refuses the location root itself and the .whale metadata name', async () => {
+    const dir = await fs.promises.mkdtemp(path.join(ROOT, 'rename-guards-'));
+    const file = path.join(dir, 'note.txt');
+    await fs.promises.writeFile(file, 'KEEP', 'utf8');
+    const { client } = await connectClient();
+    const rootRes = await client.callTool({
+      name: 'whale_rename',
+      arguments: { items: [{ path: ROOT, newName: 'relocated' }] },
+    });
+    assert.equal(rootRes.isError, true, 'a location root is a container, not an entry');
+    assert.match(textOf(rootRes), /configured location root/);
+    const metaRes = await client.callTool({
+      name: 'whale_rename',
+      arguments: { items: [{ path: file, newName: '.whale' }] },
+    });
+    assert.equal(metaRes.isError, true, "WhaleTag's metadata folder name is refused");
+    assert.match(
+      jsonOf<{ errors: { error: string }[] }>(metaRes).errors[0].error,
+      /metadata folder \(\.whale\)/
+    );
+    assert.equal(await fs.promises.readFile(file, 'utf8'), 'KEEP', 'the file is untouched');
+    assert.deepEqual(fs.readdirSync(dir), ['note.txt']);
     await client.close();
   });
 });

@@ -8,7 +8,7 @@ import type {
  * Approval gate for the MCP tools that still need one: whale_delete_files
  * and whale_add_location must be approved by the user in a system
  * notification or the in-app dialog before they run. Every other file
- * operation (move / copy / zip / create) is approval-free — it never destroys
+ * operation (rename / move / copy / zip / create) is approval-free — it never destroys
  * data and stays fenced to configured locations (see mcp-tools.ts).
  *
  * Fail-closed by design: the request auto-DENIES when no approval surface can

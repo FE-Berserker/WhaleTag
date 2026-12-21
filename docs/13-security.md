@@ -42,7 +42,7 @@
 
 写入侧还有一条同等重要的边界：`fs:move` / `fs:copy` 的源与目的地都过 `assertWithinAllowedRoot`（[fs-write.ts](../src/main/services/fs-write.ts)），与 `fs:rename` 对齐。`fs:importExternal` 的 `cp` 使用 `force: false`，避免覆盖 readdir 快照之后才出现的同名文件。
 
-`assertNotOwnSubtree(sourcePath, destPath)` 另拒"把文件夹搬进 / 复制进自己":`dest` 落在 `source` 子树内直接抛(`fs:rename` / `fs:move` / `fs:copy`,MCP 的 `whale_move` / `whale_copy` 共用同一检查)。否则会先建目标目录再搬源,留下一半副本或无限递归;`a` → `A` 这种同条目大小写改名仍交给"目标已存在"检查。
+`assertNotOwnSubtree(sourcePath, destPath)` 另拒"把文件夹搬进 / 复制进自己":`dest` 落在 `source` 子树内直接抛(`fs:rename` / `fs:move` / `fs:copy`,MCP 的 `whale_rename` / `whale_move` / `whale_copy` 共用同一检查)。否则会先建目标目录再搬源,留下一半副本或无限递归;`a` → `A` 这种同条目大小写改名仍交给"目标已存在"检查。
 
 **`.whale` 元数据目录对所有文件操作关闭**：[meta-dir.ts](../src/main/meta-dir.ts) 的 `hasMetaDirSegment` 在 [fs-write.ts](../src/main/services/fs-write.ts) 的每个写入口（create / delete / rename / move / copy / import / zip，源与目标两端）做纯词法检查，在 `assertWithinAllowedRoot` 之前运行。列表与搜索都不显示该目录：把文件搬进去等于让它消失（同名 `index.db` 还会翻转 MCP 的索引判断），改名或删除目录本身则连同整目录标签与修订备份的唯一副本一起丢。`fs.cp` 统一传 `verbatimSymlinks: true`：默认行为会把树内的相对链接解析成指向**旧树**的绝对路径，跨盘移动后旧树随即被删，链接就断了。
 
@@ -139,8 +139,8 @@
 外部 AI 客户端的文件操作入口(详见 [./21-mcp.md](./21-mcp.md)):
 
 - 只监听 `127.0.0.1`,默认关闭;每个请求必须携带 Bearer token(`timingSafeEqual` 比较,设置页可再生成);token 优先经 OS 密钥库(`safeStorage`)加密落盘,无可用密钥库时回退明文并在配置里标记(`tokenStorage`),旧明文配置下次写入自动迁移;Host 头必须是回环自身(先于 401 返回 403,防 DNS rebinding)。
-- 所有工具路径过 `assertWithinAllowedRoot`;move/copy 的源与目的地都必须在 roots 内(`assertBothEndsInside`),与渲染层 IPC 一致。
-- 写操作分级:sidecar 级(标签/描述)与全部文件级操作(move/copy/zip/create)免审批——它们不会移除已有数据,且仍在 allowedRoots 等守卫之内;只有**删除文件(`whale_delete_files`)**与**添加位置**(`whale_add_location`,它决定免审批写入能落在哪些目录)显示原生右下角系统 Toast 并同步推送应用内弹窗,主窗口最小化、未聚焦或已关闭(应用仍运行)时请求仍可见。Windows/macOS 的 Toast 动作 0=拒绝、1=允许,**只有显式允许动作可放行**;Toast 正文只含工具与摘要,不含路径,避免锁屏和通知中心历史泄露;点击正文仅打开非置顶详情窗口查看完整路径。**手动消除 Toast / 通知投递失败 / 关闭详情 / 加载或 preload 失败 / 渲染进程崩溃 / 60s 超时 / 拒绝一律视为拒绝**(fail-closed);Toast 转入通知中心不提前结算,60s 队列时钟仍是唯一超时依据。系统通知不可用时回退应用内弹窗,两者都不可用立即拒绝。详情窗口保持安全三件套,专用 preload 只暴露接收请求与提交作答两个方法;不可信参数经 IPC 传递并写入 `textContent`,不插值进 HTML,导航与新窗口均被拒绝。任一界面作答后同步关闭通知、详情与应用内副本,重复作答无效;只有应用窗口与当前详情窗口可调用审批作答/读取 IPC,主进程同时校验 sender 与参数类型。免审批与审批一样不绕过 allowedRoots、位置 root、只读、禁止覆盖或禁止移入自身等守卫——allowedRoots 围栏是唯一边界,审批不是文件操作的第二道防线。弹窗里展示的 `summary` 与每条 `details` 都先过 `visibleApprovalText`(控制字符与 bidi 覆盖字符换成 U+FFFD)——否则文件名里的双向覆盖符能把"允许 / 拒绝"的显示顺序翻过来。
+- 所有工具路径过 `assertWithinAllowedRoot`;rename/move/copy 的源与目的地都必须在 roots 内(`assertBothEndsInside`),与渲染层 IPC 一致。
+- 写操作分级:sidecar 级(标签/描述)与全部文件级操作(rename/move/copy/zip/create)免审批——它们不会移除已有数据,且仍在 allowedRoots 等守卫之内;只有**删除文件(`whale_delete_files`)**与**添加位置**(`whale_add_location`,它决定免审批写入能落在哪些目录)显示原生右下角系统 Toast 并同步推送应用内弹窗,主窗口最小化、未聚焦或已关闭(应用仍运行)时请求仍可见。Windows/macOS 的 Toast 动作 0=拒绝、1=允许,**只有显式允许动作可放行**;Toast 正文只含工具与摘要,不含路径,避免锁屏和通知中心历史泄露;点击正文仅打开非置顶详情窗口查看完整路径。**手动消除 Toast / 通知投递失败 / 关闭详情 / 加载或 preload 失败 / 渲染进程崩溃 / 60s 超时 / 拒绝一律视为拒绝**(fail-closed);Toast 转入通知中心不提前结算,60s 队列时钟仍是唯一超时依据。系统通知不可用时回退应用内弹窗,两者都不可用立即拒绝。详情窗口保持安全三件套,专用 preload 只暴露接收请求与提交作答两个方法;不可信参数经 IPC 传递并写入 `textContent`,不插值进 HTML,导航与新窗口均被拒绝。任一界面作答后同步关闭通知、详情与应用内副本,重复作答无效;只有应用窗口与当前详情窗口可调用审批作答/读取 IPC,主进程同时校验 sender 与参数类型。免审批与审批一样不绕过 allowedRoots、位置 root、只读、禁止覆盖或禁止移入自身等守卫——allowedRoots 围栏是唯一边界,审批不是文件操作的第二道防线。弹窗里展示的 `summary` 与每条 `details` 都先过 `visibleApprovalText`(控制字符与 bidi 覆盖字符换成 U+FFFD)——否则文件名里的双向覆盖符能把"允许 / 拒绝"的显示顺序翻过来。
 - 只读模式(默认开)拒绝一切变更工具;删除仅回收站,不提供永久删除。
 - JSON-RPC batch 元素数上限 32(`MAX_BATCH_ELEMENTS`,[mcp-http.ts](../src/main/mcp/mcp-http.ts)):4 MiB body 上限单独不足以阻止单请求塞入十万条小调用串行占用主线程;超限 413。
 - MCP 配置在 POSIX 上以 `0o600` 落盘(见 §12):无可用密钥库时该文件含明文 bearer token,不能让同机其他用户读到。

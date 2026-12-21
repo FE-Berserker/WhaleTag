@@ -58,7 +58,7 @@ type ShareList =
   | { kind: 'failed'; message: string };
 
 /** One message per kind of refusal; unknown codes keep their number so it can be looked up. */
-function problemText(t: TFunction, code: number): string {
+function problemText(t: TFunction, code: number, detail?: string): string {
   switch (classifyConnectCode(code)) {
     case 'Credentials':
       return t('shareErrCredentials');
@@ -72,8 +72,10 @@ function problemText(t: TFunction, code: number): string {
       return t('shareErrUnreachable');
     case 'Account':
       return t('shareErrAccount');
-    default:
-      return t('shareErrUnknown', { code });
+    default: {
+      const summary = t('shareErrUnknown', { code });
+      return detail ? `${summary} ${detail}` : summary;
+    }
   }
 }
 
@@ -158,7 +160,7 @@ export default function AddNetworkLocationDialog({
         });
         if (!current()) return;
         if (!signedIn.ok) {
-          setShareList({ kind: 'failed', message: problemText(t, signedIn.code) });
+          setShareList({ kind: 'failed', message: problemText(t, signedIn.code, signedIn.message) });
           return;
         }
       }
@@ -168,7 +170,7 @@ export default function AddNetworkLocationDialog({
         !listed.ok
           ? listed.needsCredentials
             ? { kind: 'credentials' }
-            : { kind: 'failed', message: problemText(t, listed.code) }
+            : { kind: 'failed', message: problemText(t, listed.code, listed.message) }
           : { kind: 'listed', shares: listed.shares }
       );
     } catch (e) {
@@ -239,7 +241,7 @@ export default function AddNetworkLocationDialog({
       // connections: the conflict stays on screen, nothing was changed.
       if (result.cancelled) return;
       setError({
-        message: problemText(t, result.code),
+        message: problemText(t, result.code, result.message),
         conflict: classifyConnectCode(result.code) === 'SessionConflict',
       });
     } catch (e) {

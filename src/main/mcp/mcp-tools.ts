@@ -36,6 +36,7 @@ import { MAX_PDF_BYTES } from '../fulltext-limits';
 import { readTextFile, listDirectoryLimited } from '../services/fs-read';
 import {
   moveEntry,
+  renameEntry,
   copyEntry,
   createDirectory,
   createTextFile,
@@ -58,10 +59,10 @@ import { canonicalPathKey, foldPath, isSameOrDescendantPath } from '../path-fold
  *   reading    — file text + sidecar metadata (read-only, no approval;
  *                this is the input side of "summarize my documents")
  *   organizing — tags & description (sidecar-only, auto-allowed: they never
- *                touch user files); move / copy / zip / create folder /
- *                create text file (auto-allowed: none of them destroys
- *                data — nothing ever overwrites — and every path stays
- *                fenced to configured locations and writable mode);
+ *                touch user files); rename / move / copy / zip / create
+ *                folder / create text file (auto-allowed: none of them
+ *                destroys data — nothing ever overwrites — and every path
+ *                stays fenced to configured locations and writable mode);
  *                whale_delete_files and whale_add_location (user approval,
  *                fail-closed): deletion is the one destructive operation,
  *                and adding a location widens what every other tool touches.
@@ -97,6 +98,36 @@ function assertLocationRoot(rootPath: string): void {
   if (!isConfiguredRoot(rootPath)) {
     throw new Error('rootPath must be a configured location root returned by whale_roots');
   }
+}
+
+/**
+ * Where `whale_rename` puts an entry: the same directory, under a new last
+ * segment. The name is validated here because a separator would silently turn
+ * a rename into a move; every other rule (`.whale`, the allowed-roots fence,
+ * the location root, read-only locations, never overwriting) is enforced by
+ * `renameEntry` itself, exactly as for the renderer's `fs:rename`.
+ */
+function renameTarget(itemPath: string, newName: string): string {
+  const bad = (why: string): never => {
+    throw new Error(`Invalid newName ${JSON.stringify(newName)}: ${why}`);
+  };
+  if (/[\\/]/.test(newName) || newName === '.' || newName === '..') {
+    bad('expected a bare entry name without any path; use whale_move_files to move');
+  }
+  // Control characters cannot be typed or displayed, and Win32 strips a
+  // leading/trailing space or trailing dot instead of storing it.
+  // eslint-disable-next-line no-control-regex -- the pattern is the point: no control character may become a file name
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(newName)) bad('control characters are not allowed');
+  if (newName.trim() !== newName) bad('it must not start or end with whitespace');
+  if (process.platform === 'win32' && newName.endsWith('.')) bad('it must not end with a dot');
+  const source = path.resolve(itemPath);
+  const target = path.resolve(path.dirname(source), newName);
+  // Backstop for platform oddities such as drive-relative `C:name`: a rename
+  // never leaves the parent directory.
+  if (path.dirname(target) !== path.dirname(source)) {
+    bad('a rename must stay in the same directory; use whale_move_files to move');
+  }
+  return target;
 }
 
 // A location root is a container, not an entry: `assertNotLocationRoot` (from
@@ -196,7 +227,7 @@ function serializeLocationAddition<T>(operation: () => Promise<T>): Promise<T> {
  * Approval gate for the two tools that still need it: whale_delete_files
  * and whale_add_location. Read-only check first, then the user approval
  * dialog; resolves only when the user explicitly allowed it. Every other
- * file operation (move / copy / zip / create) goes through ensureWritable()
+ * file operation (rename / move / copy / zip / create) goes through ensureWritable()
  * plus the path fences instead — see "organizing" at the top of this file.
  *
  * The read-only state is re-checked AFTER the (up to 60 s) wait: turning
@@ -1235,11 +1266,11 @@ export function registerMcpTools(server: McpServer): void {
   );
 
   // ---- organizing: file operations ----------------------------------------
-  // Only deletion is approval-gated. Move / copy / zip / create never destroy
-  // data (nothing overwrites; delete goes to the recycle bin), so they run on
-  // ensureWritable() + the path fences alone: read-only mode and allowed-roots
-  // confinement are now the only gates, and each tool checks them BEFORE
-  // touching the filesystem.
+  // Only deletion is approval-gated. Rename / move / copy / zip / create never
+  // destroy data (nothing overwrites; delete goes to the recycle bin), so they
+  // run on ensureWritable() + the path fences alone: read-only mode and
+  // allowed-roots confinement are now the only gates, and each tool checks
+  // them BEFORE touching the filesystem.
 
   server.registerTool(
     'whale_move_files',
@@ -1281,6 +1312,67 @@ export function registerMcpTools(server: McpServer): void {
         return batchResult({ moved, errors, ...withIndexSync(indexSync) }, paths.length);
       } catch (e) {
         return fail('whale_move_files', e);
+      }
+    }
+  );
+
+  server.registerTool(
+    'whale_rename',
+    {
+      title: 'Rename files and folders',
+      description:
+        'Rename files/folders in place (same directory; use whale_move_files to move). ' +
+        'Never overwrites: a name clash — including a letter-case-only change on Windows ' +
+        'or macOS — fails that entry. Sidecar metadata (tags, description) and thumbnails ' +
+        'follow automatically. Runs without user approval unless the server is read-only.',
+      inputSchema: {
+        items: z
+          .array(
+            z.object({
+              path: z
+                .string()
+                .describe('Existing file or folder (must be inside a configured location)'),
+              newName: z.string().min(1).max(255).describe('New name for the entry itself, without any path'),
+            })
+          )
+          .min(1)
+          .max(200),
+      },
+    },
+    async ({ items }) => {
+      try {
+        ensureWritable();
+        // Validate the whole batch before the first write: a bad name or an
+        // out-of-fence path is a client bug, not a per-item failure.
+        const plan = items.map((item) => {
+          assertNotLocationRoot(item.path);
+          const target = renameTarget(item.path, item.newName);
+          assertBothEndsInside(item.path, target);
+          return { item, target };
+        });
+        const results: { from: string; to: string }[] = [];
+        const errors: { path: string; error: string }[] = [];
+        const touched: string[] = [];
+        for (const { item, target } of plan) {
+          // Capture the old spelling before it disappears: index rows are
+          // keyed by exact path, so the old row can only be purged by it.
+          const source = casedPath(item.path);
+          try {
+            if (!existsSync(item.path)) throw new Error(`No such file or folder: ${item.path}`);
+            await renameEntry(item.path, target);
+            results.push({ from: source, to: casedPath(target) });
+            touched.push(source, casedPath(target));
+          } catch (e) {
+            errors.push({ path: item.path, error: e instanceof Error ? e.message : String(e) });
+          }
+        }
+        const indexSync = await syncIndexAfterWrite(touched);
+        return batchResult(
+          { renamed: results.length, results, errors, ...withIndexSync(indexSync) },
+          items.length
+        );
+      } catch (e) {
+        return fail('whale_rename', e);
       }
     }
   );

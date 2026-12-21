@@ -315,8 +315,14 @@ describe('importOutcomeNotices (docs/19 P3-37: a drop is never silent)', () => {
   // locale guard resolves `_one` / `_other` from it) and the values it gets.
   const t = ((key: string, opts?: Record<string, unknown>) =>
     `${key}:${JSON.stringify(opts ?? {})}`) as unknown as TFunction;
+  /** A failed copy as `fs:importExternal` reports it: a Node fs error. */
+  const copyFailure = (name: string, code = 'EPERM') =>
+    `${code}: operation not permitted, copyfile 'C:\\os\\${name}' -> 'C:\\work\\${name}'`;
+  /** What the echoed `t` makes of a humanized reason (docs/19 P3-38). */
+  const reason = (key: string, name: string) =>
+    `${key}:${JSON.stringify({ name })}`;
 
-  it('reports nothing for a clean import — the entries are the feedback', () => {
+  it('reports nothing for a clean import - the entries are the feedback', () => {
     assert.deepEqual(
       importOutcomeNotices({ dropped: 3, copied: 3, errors: [] }, t),
       []
@@ -326,27 +332,58 @@ describe('importOutcomeNotices (docs/19 P3-37: a drop is never silent)', () => {
   it('an import where every file failed is an error that carries the reason', () => {
     assert.deepEqual(
       importOutcomeNotices(
-        { dropped: 2, copied: 0, errors: ['EPERM: a.txt', 'ENOSPC: b.txt'] },
+        {
+          dropped: 2,
+          copied: 0,
+          errors: [copyFailure('a.txt'), copyFailure('b.txt', 'ENOSPC')],
+        },
         t
       ),
       [
         {
-          message: 'importFailed:{"count":2,"reason":"EPERM: a.txt"}',
+          // The first failure stands for the batch.
+          message: `importFailed:${JSON.stringify({
+            count: 2,
+            reason: reason('importReasonPermission', 'a.txt'),
+          })}`,
           severity: 'error',
         },
       ]
     );
   });
 
+  it('says the cause in words instead of the errno and the two paths', () => {
+    const [notice] = importOutcomeNotices(
+      {
+        dropped: 1,
+        copied: 0,
+        errors: [
+          "EBUSY: resource busy or locked, copyfile 'C:\\Users\\me\\Desktop\\report.docx' -> 'C:\\Library\\report.docx'",
+        ],
+      },
+      t
+    );
+    assert.equal(
+      notice.message,
+      `importFailed:${JSON.stringify({
+        count: 1,
+        reason: reason('importReasonBusy', 'report.docx'),
+      })}`
+    );
+  });
+
   it('a partial import is a warning, so the copied files are not doubted', () => {
     assert.deepEqual(
       importOutcomeNotices(
-        { dropped: 2, copied: 1, errors: ['EPERM: b.txt'] },
+        { dropped: 2, copied: 1, errors: [copyFailure('b.txt')] },
         t
       ),
       [
         {
-          message: 'importPartial:{"count":1,"reason":"EPERM: b.txt"}',
+          message: `importPartial:${JSON.stringify({
+            count: 1,
+            reason: reason('importReasonPermission', 'b.txt'),
+          })}`,
           severity: 'warning',
         },
       ]
@@ -369,12 +406,19 @@ describe('importOutcomeNotices (docs/19 P3-37: a drop is never silent)', () => {
   it('lists the failed files before the skipped ones, both as warnings', () => {
     assert.deepEqual(
       importOutcomeNotices(
-        { dropped: 5, copied: 1, errors: ['EPERM: b.txt', 'EIO: c.txt'] },
+        {
+          dropped: 5,
+          copied: 1,
+          errors: [copyFailure('b.txt'), 'EIO: i/o error, read'],
+        },
         t
       ),
       [
         {
-          message: 'importPartial:{"count":2,"reason":"EPERM: b.txt"}',
+          message: `importPartial:${JSON.stringify({
+            count: 2,
+            reason: reason('importReasonPermission', 'b.txt'),
+          })}`,
           severity: 'warning',
         },
         { message: 'importSkippedNoPath:{"count":2}', severity: 'warning' },
@@ -395,6 +439,8 @@ describe('importOutcomeNotices (docs/19 P3-37: a drop is never silent)', () => {
 describe('runImportWithNotices', () => {
   const t = ((key: string, opts?: Record<string, unknown>) =>
     `${key}:${JSON.stringify(opts ?? {})}`) as unknown as TFunction;
+  const copyFailure = (name: string) =>
+    `EPERM: operation not permitted, copyfile 'C:\\os\\${name}' -> 'C:\\work\\${name}'`;
 
   it('returns the result untouched and stays quiet for a clean import', async () => {
     const notices: Array<[string, string]> = [];
@@ -413,12 +459,12 @@ describe('runImportWithNotices', () => {
     const notices: Array<[string, string]> = [];
     await runImportWithNotices({
       dropped: 3,
-      run: async () => ({ copied: 1, errors: ['EPERM: b.txt'] }),
+      run: async () => ({ copied: 1, errors: [copyFailure('b.txt')] }),
       notify: (message, severity) => notices.push([message, severity]),
       t,
     });
     assert.deepEqual(notices, [
-      ['importPartial:{"count":1,"reason":"EPERM: b.txt"}', 'warning'],
+      ['importPartial:{"count":1,"reason":"importReasonPermission:{\\"name\\":\\"b.txt\\"}"}', 'warning'],
       ['importSkippedNoPath:{"count":1}', 'warning'],
     ]);
   });

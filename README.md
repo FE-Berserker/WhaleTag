@@ -62,7 +62,7 @@ never modified, so the whole library stays movable.
 | Thumbnails | Image, SVG, video, PDF, and font thumbnails, plus folder thumbnails and fallback icons |
 | Themes | System / light / dark and eight curated themes |
 | Extensions | Eight built-in viewers/editors, revision history, and Open With |
-| AI / MCP | Optional loopback MCP server with 21 tools for search, reading, tagging, organization, and packaging |
+| AI / MCP | Optional loopback MCP server with 22 tools for search, reading, tagging, organization, and packaging |
 | Folder sharing | Share as many folders as you like through Windows' own SMB sharing (one share-user list, an access list per share) from Settings, with one UAC prompt |
 | LAN collaboration | Discover shared computers, add their shares as locations, and leave `@name` messages on files with unread state |
 
@@ -251,7 +251,7 @@ bundled FFmpeg under GPL-3.0, are in [LICENSES/](LICENSES/).
 | 缩略图 | 图片、SVG、视频、PDF、字体与文件夹缩略图，以及类型回退图标 |
 | 主题 | 跟随系统、明暗主题与 8 套策划主题 |
 | 扩展 | 8 个内置查看器 / 编辑器、修订历史与 Open With |
-| AI / MCP | 可选本机 MCP 服务器，21 个工具覆盖搜索、读取、打标、整理与打包 |
+| AI / MCP | 可选本机 MCP 服务器，22 个工具覆盖搜索、读取、打标、整理与打包 |
 | 文件夹共享 | 在「设置 › 文件夹共享」里通过 Windows 自带的 SMB 共享把文件夹共享出去，想共享几个都行（每个有自己的共享名，所有共享共用一份共享用户名单），一次 UAC 确认 |
 | 局域网协作 | 「添加网络位置」发现局域网里共享的计算机并加为位置；每个共享有看板，文件上可以 `@用户名` 留言（未读 / 已读 / 已发送） |
 

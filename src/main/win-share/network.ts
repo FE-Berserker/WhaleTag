@@ -10,7 +10,7 @@ import type {
   ShareConnectResult,
   SmbHost,
 } from '../../shared/win-share-types';
-import { runPowerShellScript } from './run';
+import { runPowerShellScript, type PowerShellRunResult } from './run';
 import { CONNECT_SCRIPT, LIST_SHARES_SCRIPT } from './scripts';
 
 /**
@@ -36,6 +36,14 @@ const CREDENTIAL_ERRORS = new Set([5, 86, 1326, 1330, 1331, 1385, 1907]);
 const SESSION_CONFLICT_CODE = 1219;
 const MAX_USER_NAME = 104;
 const MAX_PASSWORD = 256;
+const MAX_ERROR_DETAIL = 1000;
+
+/** Keep the script's real failure instead of collapsing every internal error to code -1. */
+function errorDetail(run: PowerShellRunResult): string | undefined {
+  const scripted = typeof run.result?.message === 'string' ? run.result.message.trim() : '';
+  const detail = scripted || run.stderr.trim();
+  return detail ? detail.slice(0, MAX_ERROR_DETAIL) : undefined;
+}
 
 /** IPv4 computers of this machine's networks that have port 445 open, names when known. */
 export async function discoverSmbHosts(): Promise<SmbHost[]> {
@@ -214,7 +222,13 @@ export async function listRemoteShares(rawHost: unknown): Promise<RemoteShareLis
     return { ok: true, shares };
   }
   const code = typeof result?.code === 'number' ? result.code : -1;
-  return { ok: false, code, needsCredentials: CREDENTIAL_ERRORS.has(code) };
+  const message = errorDetail(run);
+  return {
+    ok: false,
+    code,
+    needsCredentials: CREDENTIAL_ERRORS.has(code),
+    ...(message ? { message } : {}),
+  };
 }
 
 /**
@@ -252,7 +266,9 @@ export async function connectShare(
       ? { ok: true, remembered: false, credentialConflict: conflict }
       : { ok: true, remembered: result.remembered === true };
   }
-  return { ok: false, code: typeof result?.code === 'number' ? result.code : -1 };
+  const code = typeof result?.code === 'number' ? result.code : -1;
+  const message = errorDetail(run);
+  return { ok: false, code, ...(message ? { message } : {}) };
 }
 
 function requireHostName(raw: unknown): string {
