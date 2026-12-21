@@ -44,14 +44,17 @@ export function setAllowedRootsAndWait(
  * has called `setAllowedRootsAndWait` yet — typically only on the very first
  * render before Root's effect runs; callers should guard accordingly).
  *
- * The single microtask hop matters: React fires child effects BEFORE the
- * parent's, so on the first mount a child that lists a directory would look up
- * `inFlight` before `Root` has pushed the roots. Yielding once lets the parent
- * effect run first (effects of one commit flush synchronously, microtasks
- * drain afterwards), after which `inFlight` is set.
+ * Every call yields one microtask: React fires child effects BEFORE the
+ * parent's, so a child would otherwise look up `inFlight` before `Root` has
+ * pushed a new location's roots. This matters both on first mount and when a
+ * location is added while a previous registration has already resolved. The
+ * parent effect runs first (effects of one commit flush synchronously,
+ * microtasks drain afterwards), after which the latest `inFlight` is captured.
  */
 export async function waitForAllowedRoots(): Promise<void> {
-  if (inFlight) return inFlight;
+  // A previous registration may already have resolved while the parent is
+  // about to register a newly-added location in the same effect flush. Always
+  // yield before capturing `inFlight`, so a child never waits for stale roots.
   await Promise.resolve();
   return inFlight ?? Promise.resolve();
 }

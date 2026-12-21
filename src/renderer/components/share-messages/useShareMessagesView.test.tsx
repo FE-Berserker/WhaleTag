@@ -120,6 +120,59 @@ afterEach(() => cleanup());
 after(() => cleanupDom?.());
 
 describe('useShareMessagesView', () => {
+  it('polls promptly and reads again as soon as the window becomes active', async () => {
+    const originalSetInterval = window.setInterval;
+    const originalClearInterval = window.clearInterval;
+    let tick: (() => void) | null = null;
+    let delay: number | undefined;
+    window.setInterval = ((handler: TimerHandler, timeout?: number) => {
+      if (typeof handler === 'function') tick = () => handler();
+      delay = timeout;
+      return 1;
+    }) as typeof window.setInterval;
+    window.clearInterval = (() => undefined) as typeof window.clearInterval;
+    const rendered = stand(undefined);
+    try {
+      await settled();
+      assert.equal(asked.length, 1);
+      assert.equal(delay, 5_000, 'a shared note should appear within seconds, not half a minute');
+
+      await act(async () => tick?.());
+      assert.equal(asked.length, 2, 'the visible panel polls the share');
+      await act(async () => {
+        window.dispatchEvent(new window.Event('focus'));
+      });
+      assert.equal(asked.length, 3, 'returning to the window reads immediately');
+      await act(async () => {
+        document.dispatchEvent(new window.Event('visibilitychange'));
+      });
+      assert.equal(asked.length, 4, 'making the window visible also reads immediately');
+    } finally {
+      rendered.unmount();
+      window.setInterval = originalSetInterval;
+      window.clearInterval = originalClearInterval;
+    }
+  });
+
+  it('coalesces window events during a read and finishes with the newest snapshot', async () => {
+    const first = gate<ShareMessagesView>();
+    pendingFirst = first.promise;
+    const { result } = stand(undefined);
+    act(() => {
+      window.dispatchEvent(new window.Event('focus'));
+      document.dispatchEvent(new window.Event('visibilitychange'));
+    });
+    assert.equal(asked.length, 1, 'window events do not start overlapping reads');
+
+    reply = view({ messages: [message('newest', 'alice', [])] });
+    await act(async () => {
+      first.release(view({ messages: [message('old', 'alice', [])] }));
+    });
+    await settled();
+    assert.equal(asked.length, 2, 'the events are made up by one fresh read');
+    assert.equal(result.current.view, reply, 'the fresh snapshot is the one left on screen');
+  });
+
   it('reads the share once the panel stands somewhere, and again when the share says it changed', async () => {
     const { result, rerender } = stand(undefined);
     assert.deepEqual(asked, [{ locationPath: location.path }]);

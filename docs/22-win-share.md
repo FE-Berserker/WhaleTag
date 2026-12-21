@@ -42,7 +42,7 @@
 | [src/main/win-share/messages.ts](../src/main/win-share/messages.ts) | 留言:位置重新定位并确认它参与共享、`.whale\messages\` 下逐文件的读写与校验、删除权限、本机的留言状态文件 `<userData>/share-messages.json` |
 | [src/shared/share-messages.ts](../src/shared/share-messages.ts) | 留言的形状与校验(schema `whaletag-share-message/1`、正文 / `@` / 名单的规则、`canDeleteShareMessage`),渲染层与主进程共用同一份 |
 | [src/renderer/components/ShareMessages.tsx](../src/renderer/components/ShareMessages.tsx) | 留言面板的组装本体(工作台与属性托盘共用):hook 编排、错误行、标题与两种外壳的拼装;输入、候选列表、账号选择、标签页、看板等各个部分在 `share-messages/` 里 |
-| [src/renderer/components/share-messages/](../src/renderer/components/share-messages/) | 留言面板的各个部分,一个文件一个:`Composer`(输入框、`@` 按钮与发送)、`MentionList`(输入到一半的 `@` 下面的候选列表)、`IdentityChip` / `IdentityChooser`(「以 xx 留言」标签与选账号)、`MessageTabs`(未读 / 已读 / 已发送)、`MessageBoard`(一个标签页的卡片分批布局)、`TrayNotes`(属性托盘里的紧凑形态)、`ChipDropHint`(拖芯片进来时的虚线提示);四个 hook:`useShareMessagesView`(读取、30 秒轮询、变更与读的先后)、`useShareMessageActions`(发送 / 标已读 / 删除 / 选账号)、`useMentionComposer`(`@` 查询与补全)、`useChipDrop`(拖放接收) |
+| [src/renderer/components/share-messages/](../src/renderer/components/share-messages/) | 留言面板的各个部分,一个文件一个:`Composer`(输入框、`@` 按钮与发送)、`MentionList`(输入到一半的 `@` 下面的候选列表)、`IdentityChip` / `IdentityChooser`(「以 xx 留言」标签与选账号)、`MessageTabs`(未读 / 已读 / 已发送)、`MessageBoard`(一个标签页的卡片分批布局)、`TrayNotes`(属性托盘里的紧凑形态)、`ChipDropHint`(拖芯片进来时的虚线提示);四个 hook:`useShareMessagesView`(读取、5 秒轮询、窗口焦点/可见性恢复读取、变更与读的先后)、`useShareMessageActions`(发送 / 标已读 / 删除 / 选账号)、`useMentionComposer`(`@` 查询与补全)、`useChipDrop`(拖放接收) |
 | [src/renderer/components/ShareMessageNotes.tsx](../src/renderer/components/ShareMessageNotes.tsx) | 便签看板:一个文件一张卡片、便签折叠与「显示更多」、文件还在不在的查询(经 [share-listing-cache.ts](../src/renderer/services/share-listing-cache.ts),一个文件夹 30 秒内只读一次目录) |
 | [src/renderer/domain/share-mentions.ts](../src/renderer/domain/share-mentions.ts) | 纯渲染层域逻辑:`@` 的识别与边界、输入到一半的 `@` 查询(`mentionQueryAt` / `mentionCandidates`)、补全(`insertMention` 只在名字后面需要分隔时才补空格) |
 | [src/renderer/domain/share-credentials.ts](../src/renderer/domain/share-credentials.ts) | 纯渲染层域逻辑:用户名 / 密码的自动生成;本次运行里记住的密码(模块级 Map,不落盘) |
@@ -289,7 +289,7 @@ IPC 契约在 [ipc-types.ts](../src/shared/ipc-types.ts) 的 `IpcChannels` / `Wh
   - 工作台里对一条留言点「在列表中查看」、再选中那个文件,看到的就是这一节。
 - **只读账号只能看**:这个位置写不进去(主进程的写探测,结果复用一分钟)时面板没有输入框,只显示一句「只读」;发留言和删除留言的请求在主进程同样被拒。
 - **只读共享里的视图偏好**:在只读的共享位置里切换视图、改条目大小只对本次会话有效——文件夹的 `.whale/wsm.json` 写不进去,主进程按「位置只读」拒绝;这个每次都会发生的拒绝不是故障,不提示也不记日志(别的写盘失败仍然提示,见 [docs/05](./05-perspectives.md))。
-- **刷新**:面板打开期间每 30 秒重读一次(窗口可见时),收到 `SHARE_CHANGED_EVENT` 也重读——`.whale` 下的变化不上报目录事件([`dir-watcher.ts`](../src/main/dir-watcher.ts) 的 `WATCH_SKIP_DIRS`),所以别人的新留言最迟半分钟后出现;发出留言、标为已读或删除留言后用返回的结果直接刷新。改动(发留言 / 标已读 / 删除)带着它发起时的位置与文件:
+- **刷新**:面板打开期间每 5 秒重读一次(窗口可见时),窗口重新获得焦点或变为可见、收到 `SHARE_CHANGED_EVENT` 时也重读——`.whale` 下的变化不上报目录事件([`dir-watcher.ts`](../src/main/dir-watcher.ts) 的 `WATCH_SKIP_DIRS`),所以别人的新留言最迟约 5 秒后出现;发出留言、标为已读或删除留言后用返回的结果直接刷新。改动(发留言 / 标已读 / 删除)带着它发起时的位置与文件:
   - 面板换了位置或文件,旧改动的回答不写进新面板;几个改动同时在路上时只有最后一个的回答生效;
   - 被越过的回答、以及改动在路上时发起的读,都等最后一个改动落地后补读一次;
   - 读取失败显示 `errorMessage()` 原文,下一次读成功即清除。

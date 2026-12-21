@@ -12,6 +12,13 @@ Only the unreleased work and the current minor series (0.8.x) are kept here. Rel
 
 ## [Unreleased]
 
+### Fixed
+
+- **共享留言更及时地同步**:留言面板在窗口可见时每 5 秒重读一次(原 30 秒),窗口重新获得焦点或变为可见时也立即重读;其他共享用户的新留言不再需要退出并重新进入位置才能看到。
+  **Shared messages sync more promptly**: while visible, the message panel now rereads every 5 seconds instead of 30, and it also rereads immediately when the window regains focus or becomes visible. New messages from other share users no longer require leaving and reopening the location.
+- **首次进入新共享位置不再抢读标签库**:位置根登记的等待顺序覆盖“上一次登记已完成、父组件正准备登记新位置”的情况,子组件会先等本轮新根登记完成,再读取标签库,避免首进共享文件夹误报“无法加载此位置的标签库”。
+  **The tag library no longer races a newly-added share's root registration**: when the previous registration has finished and the parent is about to register a new location, child readers now wait for that new registration before reading, avoiding a spurious tag-library load error on first entry.
+
 ## [0.8.2] - 2026-12-21
 
 ### Added

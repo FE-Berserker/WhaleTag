@@ -19,7 +19,7 @@ import {
  * The share is read again this often while the panel is open: files written
  * under `.whale` raise no directory event (docs/22 §8).
  */
-export const SHARE_MESSAGES_POLL_MS = 30_000;
+export const SHARE_MESSAGES_POLL_MS = 5_000;
 
 export interface ErrorNote {
   /** A failed read clears away with the next good read; a failed change stays until the next change. */
@@ -77,6 +77,8 @@ export function useShareMessagesView({ location, file }: ShareMessagesViewOption
 
   useEffect(() => {
     let cancelled = false;
+    let reading = false;
+    let rereadAfterRead = false;
     const request = { locationPath: location.path, ...(file ? { file } : {}) };
     const read = (): void => {
       if (inFlight.current > 0) {
@@ -85,6 +87,14 @@ export function useShareMessagesView({ location, file }: ShareMessagesViewOption
         reread.current = true;
         return;
       }
+      if (reading) {
+        // Poll, focus and visibility events can arrive together. Keep one
+        // read in flight and make one fresh request after it, so an older,
+        // slower snapshot can never overwrite a newer answer.
+        rereadAfterRead = true;
+        return;
+      }
+      reading = true;
       const seen = mutation.current;
       const current = (): boolean => !cancelled && seen === mutation.current;
       void ipcApi
@@ -103,18 +113,30 @@ export function useShareMessagesView({ location, file }: ShareMessagesViewOption
         })
         .catch((e) => {
           if (current()) setError({ source: 'read', message: errorMessage(e) });
+        })
+        .finally(() => {
+          reading = false;
+          if (!cancelled && rereadAfterRead) {
+            rereadAfterRead = false;
+            read();
+          }
         });
     };
     read();
     readNow.current = read;
-    const timer = window.setInterval(() => {
+    const readWhenVisible = (): void => {
       if (document.visibilityState === 'visible') read();
-    }, SHARE_MESSAGES_POLL_MS);
+    };
+    const timer = window.setInterval(readWhenVisible, SHARE_MESSAGES_POLL_MS);
+    window.addEventListener('focus', readWhenVisible);
+    document.addEventListener('visibilitychange', readWhenVisible);
     window.addEventListener(SHARE_CHANGED_EVENT, read);
     return () => {
       cancelled = true;
       readNow.current = null;
       window.clearInterval(timer);
+      window.removeEventListener('focus', readWhenVisible);
+      document.removeEventListener('visibilitychange', readWhenVisible);
       window.removeEventListener(SHARE_CHANGED_EVENT, read);
     };
   }, [location.path, file]);
