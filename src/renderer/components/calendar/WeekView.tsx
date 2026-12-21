@@ -79,6 +79,7 @@ export function WeekView({
               entries={buckets.get(day.key) ?? EMPTY_ENTRIES}
               data={data}
               showEmptyHint={false}
+              showEntryTime={false}
               onOpenCalendarMenu={onOpenCalendarMenu}
               entryTimeLabel={entryTimeLabel}
               showLunar={showLunar}

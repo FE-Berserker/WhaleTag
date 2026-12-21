@@ -176,6 +176,7 @@
   "calendarCellAria": "{{date}} -- {{count}} 个文件",
   "moreActions": "更多操作",
   "noEntriesForDay": "无文件",
+  "noEntriesForMonth": "本月无文件",
   "viewDepth": "深度",
   "viewDepthHint": "1 = 仅当前目录;2-5 包含最多 N 层子目录",
   "recursiveEntriesTruncated": "仅显示前 {{limit}} 个文件,部分更深的子目录已被省略。",

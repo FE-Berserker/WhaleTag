@@ -1054,6 +1054,11 @@ async function main() {
       }
 
       await visit('Calendar view', 'calendar-view');
+      assert.equal(
+        await page.getByText('No entries', { exact: true }).count(),
+        0,
+        'Calendar day cells do not repeat the empty message'
+      );
       const ganttToggleControl = await selectView('Task view');
       await assertViewContainer('task-view', 'Task view');
       await page.getByTestId('task-toggle-gantt').click();

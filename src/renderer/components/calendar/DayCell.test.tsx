@@ -145,6 +145,7 @@ function renderCell(
   props: Partial<{
     showEmptyHint: boolean;
     entryTimeLabel: (e: DirEntry) => string | null;
+    showEntryTime: boolean;
   }> = {}
 ) {
   return render(
@@ -160,6 +161,7 @@ function renderCell(
                     entries={entries}
                     data={data}
                     showEmptyHint={props.showEmptyHint ?? false}
+                    showEntryTime={props.showEntryTime}
                     entryTimeLabel={props.entryTimeLabel}
                   />
                 </IOActionsContextProvider>
@@ -213,6 +215,20 @@ describe('DayCell (extracted, task-17)', () => {
     assert.ok(text.includes('10:30'), 'time label is rendered');
     const row = container.querySelector('[aria-label="calendarEntryAria|name=a.txt"]');
     assert.ok(row, 'entry row keeps its aria-label');
+  });
+
+  it('keeps time in the filename tooltip when a narrow day cell hides it inline', () => {
+    cleanup();
+    const a = entry('a-long-file-name.txt');
+    const { container } = renderCell(makeData([a]), [a], {
+      entryTimeLabel: () => '10:30',
+      showEntryTime: false,
+    });
+    assert.ok(!(container.textContent ?? '').includes('10:30'));
+    assert.ok(
+      container.querySelector('[title="a-long-file-name.txt · 10:30"]') !== null,
+      'full filename and time remain available on hover'
+    );
   });
 
   it('shows the empty hint only when showEmptyHint is set', () => {

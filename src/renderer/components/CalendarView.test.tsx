@@ -319,6 +319,27 @@ describe('CalendarView PA-1 #2: month view grid', () => {
     assert.ok(cells.length > 0, 'should render at least one day cell');
     assert.equal(cells.length % 7, 0, 'day cells must form complete weeks');
   });
+
+  it('uses one month-level empty message instead of repeating one in every day', () => {
+    cleanup();
+    const { container } = renderCalendar(makeData());
+    const text = container.textContent ?? '';
+    assert.ok(!text.includes('noEntriesForDay'), 'day cells stay visually quiet');
+    assert.equal(text.split('noEntriesForMonth').length - 1, 1);
+    assert.ok(
+      container.querySelector('[role="status"]') !== null,
+      'the single empty message is exposed as a status'
+    );
+  });
+
+  it('hides the month-level empty message when the current month has an entry', () => {
+    cleanup();
+    const { container } = renderCalendar(
+      makeData([entry('today.txt', new Date().toISOString())])
+    );
+    assert.ok(!(container.textContent ?? '').includes('noEntriesForMonth'));
+    assert.ok(!(container.textContent ?? '').includes('noEntriesForDay'));
+  });
 });
 
 // ---------------------------------------------------------------------

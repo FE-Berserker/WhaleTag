@@ -176,6 +176,7 @@
   "calendarCellAria": "{{date}} -- {{count}} 件",
   "moreActions": "その他の操作",
   "noEntriesForDay": "項目がありません",
+  "noEntriesForMonth": "今月の項目はありません",
   "viewDepth": "深さ",
   "viewDepthHint": "1 = 現在のフォルダーのみ。2-5 = サブフォルダーを N 階層まで含む",
   "recursiveEntriesTruncated": "最初の {{limit}} ファイルのみ表示しています。より深いサブフォルダーの一部は省略されました。",

@@ -177,6 +177,7 @@
   "calendarCellAria": "{{date}} -- {{count}} entries",
   "moreActions": "More actions",
   "noEntriesForDay": "No entries",
+  "noEntriesForMonth": "No entries this month",
   "viewDepth": "Depth",
   "viewDepthHint": "1 = current folder only; 2-5 includes subfolders up to N levels",
   "recursiveEntriesTruncated": "Showing the first {{limit}} files — some deeper subfolders were omitted.",

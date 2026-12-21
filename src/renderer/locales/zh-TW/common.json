@@ -176,6 +176,7 @@
   "calendarCellAria": "{{date}} -- {{count}} 個檔案",
   "moreActions": "更多動作",
   "noEntriesForDay": "無檔案",
+  "noEntriesForMonth": "本月無檔案",
   "viewDepth": "深度",
   "viewDepthHint": "1 = 僅目前資料夾;2-5 包含最多 N 層子資料夾",
   "recursiveEntriesTruncated": "僅顯示前 {{limit}} 個檔案,部分更深的子資料夾已被省略。",

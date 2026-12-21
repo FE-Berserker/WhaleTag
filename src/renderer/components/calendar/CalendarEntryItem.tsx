@@ -13,18 +13,21 @@ export function CalendarEntryItem({
   data,
   onOpenCalendarMenu,
   entryTimeLabel,
+  showTimeLabel = true,
 }: {
   entry: DirEntry;
   data: FileCellData;
   // Optional alongside DayCellProps: the month grid may host no domain menu.
   onOpenCalendarMenu?: (ctx: CalendarEntryContext) => void;
   entryTimeLabel?: (entry: DirEntry) => string | null;
+  showTimeLabel?: boolean;
 }) {
   const { entries, onOpen, onSelectRow, isSelected, thumbCache, t, selectedPaths, readOnly } =
     data;
   const selected = isSelected(entry);
   // H.24 P1-6: HH:MM only renders in modified grouping (undefined otherwise).
   const timeLabel = entryTimeLabel?.(entry) ?? null;
+  const fullEntryLabel = timeLabel ? `${entry.name} · ${timeLabel}` : entry.name;
 
   // H.24 P1-5: drag source — drag this entry (or, if it's selected, the whole
   // selection) onto another day cell to re-date it. Mirrors Row.tsx's item shape
@@ -117,11 +120,11 @@ export function CalendarEntryItem({
         variant="caption"
         noWrap
         sx={{ flex: 1, minWidth: 0 }}
-        title={entry.name}
+        title={fullEntryLabel}
       >
         {entry.name}
       </Typography>
-      {timeLabel ? (
+      {timeLabel && showTimeLabel ? (
         <Typography
           variant="caption"
           sx={{ flexShrink: 0, color: 'text.secondary', fontSize: '0.7rem' }}

@@ -31,6 +31,8 @@ export interface DayCellProps {
   entries: DirEntry[];
   data: FileCellData;
   showEmptyHint: boolean;
+  /** Narrow day cells prioritize the filename and keep time in its tooltip. */
+  showEntryTime?: boolean;
   // Optional here because the month grid (GridView) can render without a
   // domain-menu host; entry cells then simply have no calendar menu.
   onOpenCalendarMenu?: (ctx: CalendarEntryContext) => void;
@@ -47,6 +49,7 @@ export const DayCell = memo(function DayCell({
   entries,
   data,
   showEmptyHint,
+  showEntryTime = true,
   onOpenCalendarMenu,
   entryTimeLabel,
   showLunar,
@@ -229,6 +232,7 @@ export const DayCell = memo(function DayCell({
               data={data}
               onOpenCalendarMenu={onOpenCalendarMenu}
               entryTimeLabel={entryTimeLabel}
+              showTimeLabel={showEntryTime}
             />
           ))
         )}

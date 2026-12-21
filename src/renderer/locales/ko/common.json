@@ -176,6 +176,7 @@
   "calendarCellAria": "{{date}} -- {{count}}개 항목",
   "moreActions": "더 많은 작업",
   "noEntriesForDay": "항목 없음",
+  "noEntriesForMonth": "이번 달 항목 없음",
   "viewDepth": "깊이",
   "viewDepthHint": "1 = 현재 폴더만; 2-5 = N단계 하위 폴더까지 포함",
   "recursiveEntriesTruncated": "처음 {{limit}}개 파일만 표시됩니다 — 일부 깊은 하위 폴더는 생략되었습니다.",

@@ -14,6 +14,8 @@ Only the unreleased work and the current minor series (0.8.x) are kept here. Rel
 
 ### Fixed
 
+- **月 / 周日历去掉重复空态并优先显示文件名**:空白月份只在网格中央显示一条提示,不再逐日重复;条目行不再让时间挤占文件名,悬停仍可查看完整文件名与时间。
+  **Month and week calendars drop repeated empty labels and prioritize filenames**: an empty month now shows one centered message instead of one per day, and entry rows no longer sacrifice filename space to an inline time; the full filename and time remain available on hover.
 - **共享留言更及时地同步**:留言面板在窗口可见时每 5 秒重读一次(原 30 秒),窗口重新获得焦点或变为可见时也立即重读;其他共享用户的新留言不再需要退出并重新进入位置才能看到。
   **Shared messages sync more promptly**: while visible, the message panel now rereads every 5 seconds instead of 30, and it also rereads immediately when the window regains focus or becomes visible. New messages from other share users no longer require leaving and reopening the location.
 - **首次进入新共享位置不再抢读标签库**:位置根登记的等待顺序覆盖“上一次登记已完成、父组件正准备登记新位置”的情况,子组件会先等本轮新根登记完成,再读取标签库,避免首进共享文件夹误报“无法加载此位置的标签库”。
