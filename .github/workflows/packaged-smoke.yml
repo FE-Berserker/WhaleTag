@@ -11,7 +11,7 @@ permissions:
 jobs:
   windows-unpacked:
     runs-on: windows-latest
-    timeout-minutes: 30
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
@@ -29,6 +29,8 @@ jobs:
         run: npm run test:gui
       - name: Capture all perspectives and settings sections
         run: npm run test:visual:packaged
+      - name: Check file drops on every drop target
+        run: npm run test:gui:drop
       - name: Smoke Draw.io render/edit and host Save readback
         run: node scripts/packaged-drawio-smoke.js
       - name: Smoke Excalidraw edit/save and Mermaid preview/insert

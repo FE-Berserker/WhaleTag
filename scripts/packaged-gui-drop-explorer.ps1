@@ -3,13 +3,13 @@
 # drop). Called by packaged-gui-drop-check.js --explorer; usable on its own:
 #
 #   powershell -File scripts/packaged-gui-drop-explorer.ps1 `
-#     -Folder <dir> -File <name> -TargetX <px> -TargetY <px> -OwnerPid <pid>
+#     -Folder <dir> -File <name> -TargetX <px> -TargetY <px> -OwnerPid <pid>`
 #     [-HoldMs 600] [-Screenshot <png>] [-NoClose]
 #
-# Everything is in PHYSICAL screen pixels. The script verifies before it
-# presses anything that the point under the source belongs to Explorer and the
-# point under the target to -OwnerPid; otherwise it exits 3 without moving the
-# mouse. The last line on stdout is "DRAG " + one JSON object.
+# Everything is in PHYSICAL screen pixels. The owner window has to be visible
+# and to own the target point before anything is pressed; otherwise the script
+# exits 3 without moving the mouse. The last line on stdout is "DRAG " + one
+# JSON object.
 #
 # Exit codes: 0 dropped; 3 a precondition failed (nothing was dropped);
 #             4 no Explorer window appeared; 5 the file item was not found;
@@ -19,7 +19,9 @@
 #             7 USER-ACTIVE - somebody kept using the mouse or keyboard for a
 #               whole minute, so the drag was not started.
 #
-# The mouse is driven for about three seconds. Do not touch it meanwhile.
+# The mouse is driven for about three seconds, and only once it has been
+# untouched for three seconds. The one click the script makes outside the
+# drag lands on the title bar of the owner window, where it does nothing.
 param(
   [Parameter(Mandatory = $true)][string]$Folder,
   [Parameter(Mandatory = $true)][string]$File,
@@ -32,6 +34,9 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+# The DRAG line is read as UTF-8 by the caller; a window title may hold any
+# characters.
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 Add-Type -AssemblyName UIAutomationClient
 Add-Type -AssemblyName UIAutomationTypes
 Add-Type -TypeDefinition @'
@@ -51,8 +56,9 @@ public static class WhaleDropNative {
   [DllImport("user32.dll")] public static extern void mouse_event(uint flags, uint dx, uint dy, uint data, UIntPtr extra);
   [DllImport("user32.dll")] public static extern short GetAsyncKeyState(int key);
   [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr h);
+  [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
+  [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);
   [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int w, int ht, uint flags);
-  [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
   [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr h, uint msg, IntPtr w, IntPtr l);
   [DllImport("user32.dll")] public static extern IntPtr WindowFromPoint(POINT p);
   [DllImport("user32.dll")] public static extern IntPtr GetAncestor(IntPtr h, uint flags);
@@ -72,6 +78,8 @@ public static class WhaleDropNative {
     GetLastInputInfo(ref info);
     return GetTickCount() - info.dwTime;
   }
+  // handle, pid, title, rectangle and visibility of every top-level window
+  // of the class, tab separated.
   public static List<string> Windows(string wantedClass) {
     var list = new List<string>();
     EnumWindows((h, l) => {
@@ -79,7 +87,8 @@ public static class WhaleDropNative {
       if (cls.ToString() != wantedClass) return true;
       var title = new StringBuilder(512); GetWindowText(h, title, 512);
       uint pid; GetWindowThreadProcessId(h, out pid);
-      list.Add(h.ToInt64() + "|" + pid + "|" + title);
+      RECT r; GetWindowRect(h, out r);
+      list.Add(h.ToInt64() + "\t" + pid + "\t" + title + "\t" + r.Left + "," + r.Top + "," + r.Right + "," + r.Bottom + "\t" + (IsWindowVisible(h) ? "visible" : "hidden"));
       return true;
     }, IntPtr.Zero);
     return list;
@@ -99,44 +108,93 @@ function Finish([int]$Code, [hashtable]$Result) {
   exit $Code
 }
 
+# True once mouse and keyboard have been untouched for $IdleMs. Every input
+# counts, the synthesized one included, so a test of our own costs a new wait.
+function Wait-Idle([int]$IdleMs, [datetime]$Until) {
+  while ([WhaleDropNative]::IdleMs() -lt $IdleMs) {
+    if ((Get-Date) -gt $Until) { return $false }
+    Start-Sleep -Milliseconds 250
+  }
+  return $true
+}
+
 # Physical pixels everywhere, whatever the monitor's scaling is.
 try { [void][WhaleDropNative]::SetProcessDpiAwarenessContext([IntPtr](-4)) } catch {}
 try { [void][WhaleDropNative]::SetThreadDpiAwarenessContext([IntPtr](-4)) } catch {}
 
+$ownerPid = [uint32]$OwnerPid
+$deadline = (Get-Date).AddSeconds(60)
+
+# 1. The owner window: visible, restored, and owning the target point. The
+#    caller keeps it always on top meanwhile, so that whatever else is in
+#    front on the desktop cannot take the drop.
+$ownerWindow = $null
+foreach ($line in [WhaleDropNative]::Windows('Chrome_WidgetWin_1')) {
+  $parts = $line.Split("`t")
+  if ([int]$parts[1] -ne $ownerPid -or $parts[4] -ne 'visible') { continue }
+  $left, $top, $right, $bottom = [int[]]$parts[3].Split(',')
+  if ($TargetX -ge $left -and $TargetX -lt $right -and $TargetY -ge $top -and $TargetY -lt $bottom) {
+    $ownerWindow = @{ handle = [IntPtr]([long]$parts[0]); left = $left; top = $top; right = $right; bottom = $bottom; title = $parts[2] }
+    break
+  }
+}
+if (-not $ownerWindow) {
+  Finish 3 @{ ok = $false; error = "no visible top-level window of pid $ownerPid (class Chrome_WidgetWin_1) contains the point ($TargetX,$TargetY)"; windows = @([WhaleDropNative]::Windows('Chrome_WidgetWin_1') | Where-Object { $_.Split("`t")[1] -eq "$ownerPid" }) }
+}
+$ownerHandle = $ownerWindow.handle
+if ([WhaleDropNative]::IsIconic($ownerHandle)) { Finish 3 @{ ok = $false; error = 'the owner window is minimized' } }
+$pidAtTarget = [WhaleDropNative]::PidAt($TargetX, $TargetY)
+if ($pidAtTarget -ne $ownerPid) { Finish 3 @{ ok = $false; error = "the target point ($TargetX,$TargetY) belongs to pid $pidAtTarget, not $ownerPid" } }
+
 # 0. Can this session inject input at all? Find out with a one-pixel move and
-#    a press that is released at once, before anything else is touched.
+#    a press that is released at once, before anything else is touched. Both
+#    happen on the title bar of the owner window, where a click does nothing,
+#    and only while nobody else is at the mouse: a cursor that will not stay
+#    where it was put means somebody is moving it, not that input is blocked.
+$safeX = [int](($ownerWindow.left + $ownerWindow.right) / 2)
+$safeY = $ownerWindow.top + 12
 $original = [WhaleDropNative]::Cursor()
-try {
-  [void][WhaleDropNative]::SetCursorPos($original.X + 1, $original.Y)
+$attempts = 0
+$quietFailures = 0
+$inputOk = $false
+$inputError = ''
+while (-not $inputOk) {
+  if (-not (Wait-Idle 3000 $deadline)) {
+    Finish 7 @{ ok = $false; error = 'USER-ACTIVE: mouse or keyboard in use for a whole minute; drag not started'; cursor = $original }
+  }
+  $attempts += 1
+  $original = [WhaleDropNative]::Cursor()
+  $inputError = ''
+  $placed = [WhaleDropNative]::SetCursorPos($safeX, $safeY)
   Start-Sleep -Milliseconds 80
   $moved = [WhaleDropNative]::Cursor()
-  $cursorMoves = ($moved.X -eq ($original.X + 1)) -and ($moved.Y -eq $original.Y)
-  if (-not $cursorMoves) {
-    [void][WhaleDropNative]::SetCursorPos($original.X - 1, $original.Y)
-    Start-Sleep -Milliseconds 80
-    $moved = [WhaleDropNative]::Cursor()
-    $cursorMoves = ($moved.X -eq ($original.X - 1)) -and ($moved.Y -eq $original.Y)
-  }
   [void][WhaleDropNative]::SetCursorPos($original.X, $original.Y)
-} catch { $cursorMoves = $false }
-if (-not $cursorMoves) {
-  Finish 6 @{ ok = $false; error = 'INPUT-BLOCKED: SetCursorPos has no effect in this session; run the drag from an ordinary desktop terminal'; cursor = $original }
+  Start-Sleep -Milliseconds 60
+  $back = [WhaleDropNative]::Cursor()
+  if (-not $placed) { $inputError = 'SetCursorPos was refused in this session' }
+  elseif ($moved.X -ne $safeX -or $moved.Y -ne $safeY) { $inputError = 'the cursor does not follow SetCursorPos while nobody is at the mouse' }
+  else {
+    [void][WhaleDropNative]::SetCursorPos($safeX, $safeY)
+    Start-Sleep -Milliseconds 40
+    [WhaleDropNative]::mouse_event([WhaleDropNative]::LEFTDOWN, 0, 0, 0, [UIntPtr]::Zero)
+    Start-Sleep -Milliseconds 60
+    $pressed = [WhaleDropNative]::LeftButtonDown()
+    [WhaleDropNative]::mouse_event([WhaleDropNative]::LEFTUP, 0, 0, 0, [UIntPtr]::Zero)
+    if (-not $pressed) { $inputError = 'a synthesized button press does not register in this session' }
+    [void][WhaleDropNative]::SetCursorPos($original.X, $original.Y)
+  }
+  if ($inputError -eq '') { $inputOk = $true }
+  else {
+    # Quiet: the cursor rests exactly where it was put back, so nobody else
+    # has touched it and the failure is the session's, not theirs.
+    if ($back.X -eq $original.X -and $back.Y -eq $original.Y) { $quietFailures += 1 }
+    if ($quietFailures -ge 8 -or $inputError -like 'SetCursorPos was refused*') {
+      Finish 6 @{ ok = $false; error = "INPUT-BLOCKED: $inputError; run the drag from an ordinary desktop terminal"; cursor = $original; attempts = $attempts }
+    }
+    $original = $back
+  }
 }
-[WhaleDropNative]::mouse_event([WhaleDropNative]::LEFTDOWN, 0, 0, 0, [UIntPtr]::Zero)
-Start-Sleep -Milliseconds 60
-$pressed = [WhaleDropNative]::LeftButtonDown()
-[WhaleDropNative]::mouse_event([WhaleDropNative]::LEFTUP, 0, 0, 0, [UIntPtr]::Zero)
-if (-not $pressed) {
-  Finish 6 @{ ok = $false; error = 'INPUT-BLOCKED: a synthesized button press does not register in this session; run the drag from an ordinary desktop terminal'; cursor = $original }
-}
-
-$ownerPid = [uint32]$OwnerPid
-# 1. The owner window must be on screen, restored, and own the target point.
-#    The caller keeps it always on top meanwhile, so that whatever else is in
-#    front on the desktop cannot take the drop.
-$ownerWindows = @([WhaleDropNative]::Windows('Chrome_WidgetWin_1') | Where-Object { [int]($_.Split('|')[1]) -eq $ownerPid })
-if ($ownerWindows.Count -eq 0) { Finish 3 @{ ok = $false; error = "no top-level window of pid $ownerPid (class Chrome_WidgetWin_1)" } }
-$ownerHandle = [IntPtr]([long]($ownerWindows[0].Split('|')[0]))
+# The click may have landed on a window that was being moved aside: look again.
 if ([WhaleDropNative]::IsIconic($ownerHandle)) { Finish 3 @{ ok = $false; error = 'the owner window is minimized' } }
 $pidAtTarget = [WhaleDropNative]::PidAt($TargetX, $TargetY)
 if ($pidAtTarget -ne $ownerPid) { Finish 3 @{ ok = $false; error = "the target point ($TargetX,$TargetY) belongs to pid $pidAtTarget, not $ownerPid" } }
@@ -146,13 +204,13 @@ if ($pidAtTarget -ne $ownerPid) { Finish 3 @{ ok = $false; error = "the target p
 $leaf = Split-Path $Folder -Leaf
 Start-Process -FilePath (Join-Path $env:WINDIR 'explorer.exe') -ArgumentList ('"' + $Folder + '"')
 $explorerLine = $null
-$deadline = (Get-Date).AddSeconds(20)
-while (-not $explorerLine -and (Get-Date) -lt $deadline) {
+$explorerDeadline = (Get-Date).AddSeconds(20)
+while (-not $explorerLine -and (Get-Date) -lt $explorerDeadline) {
   Start-Sleep -Milliseconds 250
-  $explorerLine = [WhaleDropNative]::Windows('CabinetWClass') | Where-Object { $_.Split('|')[2] -like ('*' + $leaf + '*') } | Select-Object -First 1
+  $explorerLine = [WhaleDropNative]::Windows('CabinetWClass') | Where-Object { $_.Split("`t")[4] -eq 'visible' -and $_.Split("`t")[2] -like ('*' + $leaf + '*') } | Select-Object -First 1
 }
 if (-not $explorerLine) { Finish 4 @{ ok = $false; error = "no Explorer window titled *$leaf* appeared" } }
-$explorerParts = $explorerLine.Split('|')
+$explorerParts = $explorerLine.Split("`t")
 $explorerHandle = [IntPtr]([long]$explorerParts[0])
 $explorerPid = [int]$explorerParts[1]
 # New windows of the shell may reuse a window that was just closed.
@@ -182,17 +240,15 @@ if ($pidAtSource -ne $explorerPid) {
   Finish 3 @{ ok = $false; error = "the source point ($sourceX,$sourceY) belongs to pid $pidAtSource, not Explorer ($explorerPid)" }
 }
 
-# 3b. Wait until nobody has touched mouse or keyboard for three seconds: the
-#     drag moves the real cursor, and a click from the other side of the desk
-#     would drop the file somewhere else.
-$idleDeadline = (Get-Date).AddSeconds(60)
-while ([WhaleDropNative]::IdleMs() -lt 3000) {
-  if ((Get-Date) -gt $idleDeadline) {
-    if (-not $NoClose) { [void][WhaleDropNative]::PostMessage($explorerHandle, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero) }
-    Finish 7 @{ ok = $false; error = 'USER-ACTIVE: mouse or keyboard in use for a whole minute; drag not started' }
-  }
-  Start-Sleep -Milliseconds 250
+# 3b. Wait until nobody has touched mouse or keyboard for three seconds (the
+#     self-test above was the last input so far): the drag moves the real
+#     cursor, and a click from the other side of the desk would drop the file
+#     somewhere else.
+if (-not (Wait-Idle 3000 (Get-Date).AddSeconds(60))) {
+  if (-not $NoClose) { [void][WhaleDropNative]::PostMessage($explorerHandle, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero) }
+  Finish 7 @{ ok = $false; error = 'USER-ACTIVE: mouse or keyboard in use for a whole minute; drag not started' }
 }
+$original = [WhaleDropNative]::Cursor()
 
 # 4. The drag: press, creep past the drag threshold, travel, hold, release.
 $steps = 36

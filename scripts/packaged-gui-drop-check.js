@@ -91,8 +91,15 @@ async function shot(label) {
     outputDirectory,
     `${String(screenshotSequence).padStart(2, '0')}-${label}.png`
   );
-  await page.screenshot({ path: file, animations: 'disabled' });
-  return file;
+  try {
+    // A window that is minimized or covered the whole time renders no frame
+    // and the capture would wait forever; the checks must still get their
+    // turn.
+    await page.screenshot({ path: file, animations: 'disabled', timeout: 5000 });
+    return file;
+  } catch {
+    return null;
+  }
 }
 
 // Everything the page side reads, in one place so each scenario stays short.
@@ -765,6 +772,7 @@ async function scenarioExplorer() {
     code === 0 && result?.ok === true,
     result ?? { code, stderr: stderr.trim() }
   );
+  if (code !== 0 || result?.ok !== true) return;
   const toast = await read('toast');
   const screenshot = await shot('F-explorer-after');
   await settle();

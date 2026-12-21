@@ -528,3 +528,18 @@ const nodeRequire = /* createRequire() */ undefined;
 - 共置测试写完先跑 `npx tsc -p tsconfig.web.json --noEmit`,再算绿。
 
 **教训**:`transpile-only` 下测试通过只说明运行时对,类型是另一条门。模块命名空间既不是组件、也不是类型空间——两种取法固定成上面的写法,不要靠试。
+
+## 45. react-dnd 对指针下的整条目标链从内到外各调一次 `drop`(2026-12-21)
+
+✅ **症状**:往看板某一列上拖文件,主进程一次拖放收到**两遍** `fs:importExternal`,两遍的源文件与目标目录完全相同,只是一遍带着列的标签、一遍带着任务视角的周期标签;两边各自写同一个 `.whale` 侧车,最后留下哪个标签看先后。原来的单元测试与 GUI 回归全绿——`FileList` 与看板各自有测试,但两层是套在一起的,没有谁把它们套在一起测;GUI 回归只在页面内部合成点击,不做拖放。同一处还有第二个症状:指针明明悬停在列上,不透明的「拖放到此处以复制进当前文件夹」遮罩照样弹出来,盖住了列上"会盖上哪个标签"的高亮。
+
+**根因**:列表 / 网格的兜底目标 [useExternalFileDrop.ts](../src/renderer/components/file-list/useExternalFileDrop.ts) 的原生文件目标包裹着所有视角,看板列、矩阵象限与托盘、甘特收件箱与时间轴、日历格的原生文件目标都嵌在它里面。dnd-core 结束一次拖放(`node_modules/dnd-core/dist/actions/dragDrop/drop.js`)时把命中的目标链反转后**逐个**调用 `target.drop(monitor, targetId)`,每调完一个就派发一次 `DROP`(reducer 把 `didDrop` 置真)——不是只调最内层。内层列的 `drop` 调了 `importExternalFiles(...)`,紧接着外层兜底的 `drop` 又调了一次,两个 Promise 各自跑到主进程,互相不知道对方的存在,也没有先后保证。兜底目标的 `isFileOver` 原来用的是不带 `shallow` 的 `monitor.isOver()`,它对链上**所有**目标都为真,所以遮罩与列高亮同时出现。
+
+**守住它的代码**:
+
+- 兜底目标的 `drop` 第一句是 `if (monitor.didDrop()) return;`——最内层目标的 `drop` 执行时还没有 `DROP` 被派发,`didDrop()` 为假;轮到外层时内层那一次已经派发过,`didDrop()` 为真,与内层的处理器返回什么无关。兜底因此只处理真正落到自己身上的拖放(工具栏、切换行、属性托盘旁的空隙、列表 / 网格的空白处)。
+- `isFileOver: monitor.isOver({ shallow: true }) && monitor.canDrop()`:遮罩只在兜底目标自己就是最内层目标时出现。
+- [useExternalFileDrop.board.test.tsx](../src/renderer/components/file-list/useExternalFileDrop.board.test.tsx) 用真实的 `DndProvider` + `HTML5Backend` 把一个内层列目标套在兜底目标里,从 `dragStart` 一路推到 `drop`,断言 `importExternalFiles` 只被调用一次、带着列的标签,悬停在列上时兜底的 `isFileOver` 为假。
+- 真实拖放复核:`npm run test:gui:drop`([packaged-gui-drop-check.js](../scripts/packaged-gui-drop-check.js))用带真实文件路径的拖放事件逐个落点走一遍,每一步在主进程里数 `fs:importExternal` 的调用次数,再核对磁盘与侧车([docs/19](./19-code-audit.md) P3-38)。
+
+**教训**:react-dnd 的目标可以嵌套,一次拖放**整条链**都会收到 `drop`;外层兜底目标必须用 `monitor.didDrop()` 让位,只测一层的测试永远看不到这件事。拖放这类跨层的行为,要么把两层套在一起测,要么拿真实事件在成品里走一遍。
