@@ -12,6 +12,8 @@ Only the unreleased work and the current minor series (0.8.x) are kept here. Rel
 
 ## [Unreleased]
 
+## [0.8.2] - 2026-12-21
+
 ### Added
 
 - **列表列头的列分隔线**:列表视图每一列的右缘都有一条常驻的细分隔线,一眼能看出列宽可以拖;鼠标悬停在这一列上或正在拖动时它变成主题色。最右一列的分隔线只在悬停 / 拖动时出现。
@@ -65,6 +67,8 @@ Only the unreleased work and the current minor series (0.8.x) are kept here. Rel
 
 ### Fixed
 
+- **「添加网络位置」不再把脚本编译失败误报成连接被拒绝**:Windows PowerShell 5.1 同时导入 `System.IO.Compression` 的两个类型命名空间时,内嵌 C# 的 `FILETIME` 会成为不明确引用,连接脚本因此在真正访问共享之前就编译失败,界面却只显示「拒绝连接(-1)」。现在字段使用完整的 `System.Runtime.InteropServices.ComTypes.FILETIME` 类型名;列表或连接脚本异常时,主进程保留 PowerShell 的结构化错误详情,未知错误码会在通用提示后附上详情,不再吞掉真正的失败原因。
+  **"Add network location" no longer reports a script compilation failure as a rejected connection**: when Windows PowerShell 5.1 imports both `System.IO.Compression` type namespaces, the embedded C# `FILETIME` reference is ambiguous, so the connection script failed to compile before it ever touched the share while the UI only said "connection rejected (-1)". The field now uses the fully qualified `System.Runtime.InteropServices.ComTypes.FILETIME` type; main also preserves PowerShell's structured error details when listing or connection scripts fail, and the dialog appends those details to the generic message for unknown error codes instead of discarding the real cause.
 - **属性托盘的「打开」「删除」按钮有了无障碍名字**:两个图标按钮补上 `aria-label`,读屏不再只念出"按钮"。
   **The tray's Open and Delete buttons have accessible names**: both icon buttons carry an `aria-label`, so a screen reader no longer announces a bare "button".
 - **只移除权限时不再跟着链接走**:文件夹共享「应用」里只做移除的文件夹(取消共享的旧文件夹、收回某个账户授权的文件夹)如果此时是经 junction / 符号链接 / 挂载点到达的,原来会顺着链接在别处撤权;现在跳过它,并在结果里给出一条警告(共享本身照常生效)。
