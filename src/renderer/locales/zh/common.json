@@ -334,6 +334,8 @@
   "extensionDefaultForHint": "为有多种扩展支持的文件类型设置默认应用。",
   "noDefaultExtension": "自动（跟随注册表）",
   "dropToImport": "拖放到此处以复制进当前文件夹",
+  "importingItems_other": "正在导入… 已处理 {{processed}} / {{count}} 项",
+  "importingItemsFinalizing": "正在完成导入并更新列表…",
   "importedItems_other": "已复制 {{count}} 项到此处",
   "importFailed_other": "{{count}} 个文件都没有复制到此处：{{reason}}",
   "importPartial_other": "其余文件已复制，但有 {{count}} 个没有成功：{{reason}}",

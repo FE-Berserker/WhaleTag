@@ -334,6 +334,8 @@
   "extensionDefaultForHint": "複数の拡張機能を持つファイルタイプに既定のアプリケーションを設定します。",
   "noDefaultExtension": "自動 (レジストリに従う)",
   "dropToImport": "ドロップしてこのフォルダーにコピー",
+  "importingItems_other": "インポート中… {{processed}} / {{count}} 項目を処理済み",
+  "importingItemsFinalizing": "インポートを完了してリストを更新しています…",
   "importedItems_other": "{{count}} 個の項目をここにコピーしました",
   "importFailed_other": "{{count}} 個のファイルをここにコピーできませんでした：{{reason}}",
   "importPartial_other": "残りのファイルはコピーしましたが、{{count}} 個は失敗しました：{{reason}}",

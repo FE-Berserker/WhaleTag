@@ -40,13 +40,13 @@
 
 **应用数据目录不可触碰**:位置里恰好包含 `%APPDATA%\WhaleTag`(或其它平台等价目录)时,`allowed-roots.ts` 的 `setProtectedDirs([userData])`(启动时登记;同一目录按两种拼写各登记一次——native `realpath`(展开 8.3 短名与链接,文件夹共享解析路径后用它询问)与 JS `realpath`(保留短名原样,`assertWithinAllowedRoot` 用它询问),见 [docs/09](./09-known-issues.md) §39)让 `assertLexicallyWithinAllowedRoot` / `assertWithinAllowedRoot` 对其下任何路径抛 ``Refused: … is inside the app's own data folder, which no file channel may touch``——persist 存储、`known-roots.json`(位置来历)、`approved-command-templates.json`(命令审批)都不是"被注入的渲染层可改写的文件";指向它的 junction 同样被拒。把它共享到局域网(§14)同样被拒。
 
-写入侧还有一条同等重要的边界：`fs:move` / `fs:copy` 的源与目的地都过 `assertWithinAllowedRoot`（[fs-write.ts](../src/main/services/fs-write.ts)），与 `fs:rename` 对齐。`fs:importExternal` 的 `cp` 使用 `force: false`，避免覆盖 readdir 快照之后才出现的同名文件。
+写入侧还有一条同等重要的边界：`fs:move` / `fs:copy` 的源与目的地都过 `assertWithinAllowedRoot`（[fs-write.ts](../src/main/services/fs-write.ts)），与 `fs:rename` 对齐。`fs:importExternal` 的 `cp` 使用 `force: false`，避免覆盖 readdir 快照之后才出现的同名文件。批量标签写入 `sidecar:writeMany` 在提交任何目录之前先校验完整数组的每个 `filePath`（allowedRoots、位置根、只读）与元数据形状，再调用按父目录分组的聚合写；混入一个越界路径或非法元数据不会让排在其前的合法更新先落盘。
 
 `assertNotOwnSubtree(sourcePath, destPath)` 另拒"把文件夹搬进 / 复制进自己":`dest` 落在 `source` 子树内直接抛(`fs:rename` / `fs:move` / `fs:copy`,MCP 的 `whale_rename` / `whale_move` / `whale_copy` 共用同一检查)。否则会先建目标目录再搬源,留下一半副本或无限递归;`a` → `A` 这种同条目大小写改名仍交给"目标已存在"检查。
 
 **`.whale` 元数据目录对所有文件操作关闭**：[meta-dir.ts](../src/main/meta-dir.ts) 的 `hasMetaDirSegment` 在 [fs-write.ts](../src/main/services/fs-write.ts) 的每个写入口（create / delete / rename / move / copy / import / zip，源与目标两端）做纯词法检查，在 `assertWithinAllowedRoot` 之前运行。列表与搜索都不显示该目录：把文件搬进去等于让它消失（同名 `index.db` 还会翻转 MCP 的索引判断），改名或删除目录本身则连同整目录标签与修订备份的唯一副本一起丢。`fs.cp` 统一传 `verbatimSymlinks: true`：默认行为会把树内的相对链接解析成指向**旧树**的绝对路径，跨盘移动后旧树随即被删，链接就断了。
 
-**位置根本身不是条目**：[allowed-roots.ts](../src/main/allowed-roots.ts) 的 `assertNotLocationRoot` 拒绝把已配置的位置根当成待操作对象，IPC（`fs:delete` / `fs:rename` / `fs:move` / `fs:copy` / `sidecar:write`）与 MCP 工具共用这一检查——删除/移动/改名整块位置是界面从不提供的"整套工作区"动作，且根的 sidecar 会写到 `dirname(root)/.whale/`（边界外）。`fs:rename` 与 `fs:move` 对**目标端**同样拒绝：位置仍已配置但目录暂时不在（盘未挂载、上级目录在应用外改名）时，"目标已存在"预检看不到任何东西，不拒绝就会把条目放到工作区路径本身。`fs:zipDirectory` 保持豁免：它把归档放在源的兄弟目录，正是"打包整个位置"的正常语义（见 [fs-write.ts](../src/main/services/fs-write.ts) 注释）。
+**位置根本身不是条目**：[allowed-roots.ts](../src/main/allowed-roots.ts) 的 `assertNotLocationRoot` 拒绝把已配置的位置根当成待操作对象，IPC（`fs:delete` / `fs:rename` / `fs:move` / `fs:copy` / `sidecar:write` / `sidecar:writeMany`）与 MCP 工具共用这一检查——删除/移动/改名整块位置是界面从不提供的"整套工作区"动作，且根的 sidecar 会写到 `dirname(root)/.whale/`（边界外）。`fs:rename` 与 `fs:move` 对**目标端**同样拒绝：位置仍已配置但目录暂时不在（盘未挂载、上级目录在应用外改名）时，"目标已存在"预检看不到任何东西，不拒绝就会把条目放到工作区路径本身。`fs:zipDirectory` 保持豁免：它把归档放在源的兄弟目录，正是"打包整个位置"的正常语义（见 [fs-write.ts](../src/main/services/fs-write.ts) 注释）。
 
 详见 [docs/02-file-io.md §6](./02-file-io.md)。
 

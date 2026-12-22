@@ -5,6 +5,7 @@ import os from 'os';
 import { promises as fsp, existsSync } from 'fs';
 import {
   writeSidecar,
+  writeSidecars,
   readSidecar,
   readSidecars,
   readSidecarsDetailed,
@@ -172,6 +173,27 @@ describe('aggregated sidecar store (wsd.json)', () => {
       for (const n of names) {
         assert.deepEqual(map[n]?.tags, [n], `${n} survived concurrent writes`);
       }
+    } finally {
+      await fsp.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('writes a batch into one directory with single-write entry semantics', async () => {
+    const dir = await tmpDir();
+    try {
+      await writeSidecar(filePath(dir, 'existing.txt'), {
+        tags: ['old'],
+        color: '#f00',
+      });
+      await writeSidecars([
+        { filePath: filePath(dir, 'a.txt'), meta: { tags: ['todo'] } },
+        { filePath: filePath(dir, 'b.txt'), meta: { tags: ['todo'] } },
+        { filePath: filePath(dir, 'existing.txt'), meta: { tags: ['new'] } },
+      ]);
+      const map = await readSidecars(dir, ['a.txt', 'b.txt', 'existing.txt']);
+      assert.deepEqual(map['a.txt']?.tags, ['todo']);
+      assert.deepEqual(map['b.txt']?.tags, ['todo']);
+      assert.deepEqual(map['existing.txt'], { tags: ['new'] });
     } finally {
       await fsp.rm(dir, { recursive: true, force: true });
     }

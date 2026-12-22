@@ -153,6 +153,7 @@ describe('preload bridge — exposed shape', () => {
       'openNative',
       'zipEntries',
       'writeSidecar',
+      'writeSidecars',
       'readSidecarsDetailed',
       'getThumbnail',
       'loadFolderBackground',
@@ -214,6 +215,10 @@ describe('preload bridge — invoke channels', () => {
     await api.importExternalFiles([{ path: '/src/a.png' }], '/dest');
     await api.zipEntries(['/a.txt'], '/out.zip');
     await api.writeSidecar('/a.txt', { tags: ['x'] });
+    await api.writeSidecars([
+      { filePath: '/a.txt', meta: { tags: ['x'] } },
+      { filePath: '/b.txt', meta: { tags: ['x'] } },
+    ]);
     await api.persistWrite('wtag-persist', '{}');
 
     assert.deepEqual(
@@ -224,11 +229,18 @@ describe('preload bridge — invoke channels', () => {
         'fs:importExternal',
         'fs:zipEntries',
         'sidecar:write',
+        'sidecar:writeMany',
         'persist:write',
       ]
     );
     assert.deepEqual(invokes[2].args, [['/src/a.png'], '/dest']);
     assert.deepEqual(invokes[4].args, ['/a.txt', { tags: ['x'] }]);
+    assert.deepEqual(invokes[5].args, [
+      [
+        { filePath: '/a.txt', meta: { tags: ['x'] } },
+        { filePath: '/b.txt', meta: { tags: ['x'] } },
+      ],
+    ]);
   });
 
   it('maps command, MCP and revision calls to their channels', async () => {

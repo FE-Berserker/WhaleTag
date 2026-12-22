@@ -334,6 +334,8 @@
   "extensionDefaultForHint": "여러 확장이 있는 파일 형식의 기본 애플리케이션을 설정합니다.",
   "noDefaultExtension": "자동 (레지스트리 따름)",
   "dropToImport": "끌어 놓아 이 폴더에 복사",
+  "importingItems_other": "가져오는 중… {{processed}} / {{count}}개 항목 처리 완료",
+  "importingItemsFinalizing": "가져오기를 마치고 목록을 업데이트하는 중…",
   "importedItems_other": "{{count}}개 항목을 여기에 복사했습니다",
   "importFailed_other": "파일 {{count}}개를 여기에 복사할 수 없습니다: {{reason}}",
   "importPartial_other": "나머지 파일은 복사했지만 {{count}}개는 실패했습니다: {{reason}}",

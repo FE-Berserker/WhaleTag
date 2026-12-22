@@ -334,6 +334,8 @@
   "extensionDefaultForHint": "為有多種擴充功能支援的檔案類型設定預設應用程式。",
   "noDefaultExtension": "自動(跟隨註冊表)",
   "dropToImport": "拖曳到此處以複製進目前資料夾",
+  "importingItems_other": "正在匯入… 已處理 {{processed}} / {{count}} 項",
+  "importingItemsFinalizing": "正在完成匯入並更新清單…",
   "importedItems_other": "已複製 {{count}} 項到此處",
   "importFailed_other": "{{count}} 個檔案都沒有複製到此處：{{reason}}",
   "importPartial_other": "其餘檔案已複製，但有 {{count}} 個沒有成功：{{reason}}",

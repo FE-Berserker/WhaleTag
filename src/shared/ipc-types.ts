@@ -261,6 +261,11 @@ export interface IpcChannels {
     result: RecoverCorruptSidecarResult;
   };
   'sidecar:write': { args: [filePath: string, meta: SidecarMeta]; result: void };
+  /** Same entry semantics as sidecar:write, one atomic aggregate write per directory. */
+  'sidecar:writeMany': {
+    args: [updates: { filePath: string; meta: SidecarMeta }[]];
+    result: void;
+  };
   'folderMeta:read': { args: [dirPath: string]; result: FolderMeta };
   'folderMeta:write': { args: [dirPath: string, patch: Partial<FolderMeta>]; result: void };
   'tagLibrary:read': { args: [locationRoot: string]; result: Record<string, string> };
@@ -529,6 +534,8 @@ export interface WhaleApi {
   readSidecardsForPathsDetailed: IpcInvoke<'sidecar:readForPathsDetailed'>;
   recoverCorruptSidecar: IpcInvoke<'sidecar:recoverCorrupt'>;
   writeSidecar: IpcInvoke<'sidecar:write'>;
+  /** Batch form used by external import: avoids one wsd.json rewrite per file. */
+  writeSidecars: IpcInvoke<'sidecar:writeMany'>;
 
   // Folder metadata (`.whale/wsm.json`) — read returns {} if absent; write
   // merges the given keys (never clobbers untouched fields).

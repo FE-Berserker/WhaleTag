@@ -30,7 +30,7 @@ interface Recorder {
     destDir: string
   ) => Promise<{ copied: number; errors: string[]; importedPaths: string[] }>;
   importerCalls: Array<{ sources: string[]; destDir: string }>;
-  sidecarWriter: (filePath: string, tags: string[]) => Promise<void>;
+  sidecarWriter: (filePaths: string[], tags: string[]) => Promise<void>;
   sidecarCalls: Array<{ filePath: string; tags: string[] }>;
   sidecarImpl?: (filePath: string) => Promise<void>;
   importerResponse: { copied: number; errors: string[]; importedPaths: string[] };
@@ -41,9 +41,13 @@ function makeRecorder(): Recorder {
   const r: Recorder = {
     importerCalls: [],
     sidecarCalls: [],
-    sidecarWriter: (filePath, tags) => {
-      r.sidecarCalls.push({ filePath, tags });
-      return r.sidecarImpl ? r.sidecarImpl(filePath) : Promise.resolve();
+    sidecarWriter: (filePaths, tags) => {
+      for (const filePath of filePaths) r.sidecarCalls.push({ filePath, tags });
+      return r.sidecarImpl
+        ? Promise.all(filePaths.map((filePath) => r.sidecarImpl!(filePath))).then(
+            () => undefined
+          )
+        : Promise.resolve();
     },
     importerResponse: { copied: 0, errors: [], importedPaths: [] },
     onSuccessCalls: 0,
@@ -174,6 +178,45 @@ describe('importExternalCore', () => {
     });
   });
 
+  it('shows a small first batch quickly, then grows batches to limit directory rescans', async () => {
+    const sources = Array.from({ length: 100 }, (_, i) => `/os/${i}.md`);
+    const copySizes: number[] = [];
+    const progress: Array<{ processed: number; total: number }> = [];
+    const events: string[] = [];
+    const result = await importExternalCore({
+      sources,
+      destDir: '/work',
+      tagToApply: 'todo',
+      importer: async (batch) => {
+        copySizes.push(batch.length);
+        const importedPaths = batch.map((source) => source.replace('/os/', '/work/'));
+        events.push(`copy:${batch.length}`);
+        return { copied: batch.length, errors: [], importedPaths };
+      },
+      sidecarWriter: async (paths) => {
+        events.push(`tags:${paths[0]}`);
+      },
+      onBatchImported: (batch) => events.push(`visible:${batch.importedPaths[0]}`),
+      onProgress: (value) => progress.push(value),
+    });
+
+    assert.deepEqual(copySizes, [8, 16, 48, 28]);
+    assert.deepEqual(progress, [
+      { processed: 8, total: 100 },
+      { processed: 24, total: 100 },
+      { processed: 72, total: 100 },
+      { processed: 100, total: 100 },
+    ]);
+    assert.deepEqual(events.slice(0, 3), [
+      'copy:8',
+      'tags:/work/0.md',
+      'visible:/work/0.md',
+    ]);
+    assert.equal(result.copied, 100);
+    assert.equal(result.importedPaths.length, 100);
+    assert.deepEqual(result.tagWriteFailures, []);
+  });
+
   it('handles a Matrix quadrant tag verbatim (Eisenhower axis)', async () => {
     const r = makeRecorder();
     r.importerResponse = {
@@ -225,7 +268,8 @@ describe('importExternalCore', () => {
         sidecarWriter: r.sidecarWriter,
       });
 
-      assert.equal(r.sidecarCalls.length, 2);
+      // First the two-path batch, then the failure-only per-file fallback.
+      assert.equal(r.sidecarCalls.length, 4);
       assert.deepEqual(result, {
         ...r.importerResponse,
         tagWriteFailures: ['/work/bad.md'],

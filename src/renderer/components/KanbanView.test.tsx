@@ -269,6 +269,7 @@ function renderKanban(
   stages: WorkflowStage[] = DEFAULT_STAGES
 ) {
   const ioStub: IOActionsContextValue = {
+    importProgress: null,
     refreshTree: () => undefined,
     renameEntry: () => Promise.resolve(),
     moveEntry: () => Promise.resolve(),

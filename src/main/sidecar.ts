@@ -755,21 +755,47 @@ export async function writeSidecar(
   filePath: string,
   meta: SidecarMeta
 ): Promise<void> {
-  // Metadata is user-visible state stored inside the location — a read-only
-  // location accepts no tag/folder/description writes, from the UI or MCP.
-  assertWritable(filePath);
-  const dir = path.dirname(filePath);
-  const name = path.basename(filePath);
-  await withLock(dir, async () => {
-    const files = await loadFilesOrMigrate(dir);
-    const next = { ...files };
-    if (isSidecarEmpty(meta)) {
-      delete next[name];
-    } else {
-      setEntry(next, name, meta);
-    }
-    await persistWsd(dir, next);
-  });
+  return writeSidecars([{ filePath, meta }]);
+}
+
+/**
+ * Write several sidecar entries with one read-modify-write per directory.
+ * Importing a batch onto a task column used to issue one IPC + one complete
+ * wsd.json rewrite per file; the directory lock correctly serialized those
+ * writes, but also made the repeated disk work quadratic for a large batch.
+ * Grouping here preserves the same entry-replacement semantics and atomic
+ * persistWsd boundary while doing the shared directory work only once.
+ */
+export async function writeSidecars(
+  updates: readonly { filePath: string; meta: SidecarMeta }[]
+): Promise<void> {
+  const byDirectory = new Map<
+    string,
+    { name: string; meta: SidecarMeta }[]
+  >();
+  for (const { filePath, meta } of updates) {
+    // Keep the service-level read-only fence: MCP/tests can call this without
+    // going through the IPC handler's allowed-root checks.
+    assertWritable(filePath);
+    const dir = path.dirname(filePath);
+    const group = byDirectory.get(dir) ?? [];
+    group.push({ name: path.basename(filePath), meta });
+    byDirectory.set(dir, group);
+  }
+
+  // Independent directories are committed independently, matching the
+  // existing single-write API. All imported entries normally share one group.
+  for (const [dir, group] of byDirectory) {
+    await withLock(dir, async () => {
+      const files = await loadFilesOrMigrate(dir);
+      const next = { ...files };
+      for (const { name, meta } of group) {
+        if (isSidecarEmpty(meta)) delete next[name];
+        else setEntry(next, name, meta);
+      }
+      await persistWsd(dir, next);
+    });
+  }
 }
 
 /**

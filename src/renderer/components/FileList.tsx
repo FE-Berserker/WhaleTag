@@ -128,6 +128,7 @@ function FileList() {
     createFile,
     createTaggedEntry,
     importExternalFiles,
+    importProgress,
     openNative,
   } = useIOActionsContext();
   // H.24 R1: tagsByName / descByName / geoByName moved to DirectoryContentContext
@@ -567,6 +568,7 @@ function FileList() {
       <FolderBackground url={backgroundUrl} />
       <FileListBanners
         isFileOver={isFileOver}
+        importProgress={importProgress}
         sidecarIssues={sidecarIssues}
         readOnly={!!currentLocation?.isReadOnly}
         onNavigate={navigateTo}

@@ -285,6 +285,44 @@ describe('IPC boundary guards', () => {
     await read(many);
   });
 
+  it('sidecar:writeMany validates every path before writing any entry', async () => {
+    const write = rig.handlers.get('sidecar:writeMany')!;
+    const insideFile = path.join(root, 'a.txt');
+    const outsideFile = path.join(outside, 'a.txt');
+    await assert.rejects(
+      async () =>
+        write({}, [
+          { filePath: insideFile, meta: { tags: ['must-not-land'] } },
+          { filePath: outsideFile, meta: { tags: ['x'] } },
+        ]),
+      /Refused/
+    );
+    // Validation is all-before-write: the valid prefix was not committed.
+    await assert.rejects(fsp.access(path.join(root, '.whale', 'wsd.json')));
+
+    await assert.rejects(
+      async () =>
+        write({}, [
+          { filePath: insideFile, meta: { tags: ['must-not-land'] } },
+          { filePath: path.join(root, 'b.txt'), meta: null },
+        ]),
+      /Refused: sidecar update needs a file path and valid metadata/
+    );
+    await assert.rejects(fsp.access(path.join(root, '.whale', 'wsd.json')));
+
+    await write({}, [
+      { filePath: insideFile, meta: { tags: ['todo'] } },
+      { filePath: path.join(root, 'b.txt'), meta: { tags: ['todo'] } },
+    ]);
+    await fsp.access(path.join(root, '.whale', 'wsd.json'));
+
+    setReadOnlyRoots([root]);
+    await assert.rejects(
+      async () => write({}, [{ filePath: insideFile, meta: { tags: ['new'] } }]),
+      /read-only/
+    );
+  });
+
   const searchCases = [
     ['index:query', ['query']],
     ['index:advanced', [{}]],

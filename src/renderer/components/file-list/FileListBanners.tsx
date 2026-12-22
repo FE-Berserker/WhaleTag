@@ -1,4 +1,4 @@
-import { Alert, Box, Typography } from '@mui/material';
+import { Alert, Box, LinearProgress, Typography } from '@mui/material';
 import type { TFunction } from 'i18next';
 
 import {
@@ -8,10 +8,13 @@ import {
 import { SidecarIssuesAlert } from './SidecarIssuesAlert';
 import type { HandleRecoverSidecar } from './useSidecarRecovery';
 import type { SidecarIssue } from '../../../shared/ipc-types';
+import type { ImportExternalProgress } from '-/hooks/IOActionsContextProvider';
 
 export interface FileListBannersProps {
   /** An OS-file drag is over the list area. */
   isFileOver: boolean;
+  /** Current copied-entry progress across all active imports. */
+  importProgress?: ImportExternalProgress | null;
   sidecarIssues: SidecarIssue[];
   readOnly: boolean;
   onNavigate: (dirPath: string) => void;
@@ -30,6 +33,7 @@ export interface FileListBannersProps {
  */
 export default function FileListBanners({
   isFileOver,
+  importProgress = null,
   sidecarIssues,
   readOnly,
   onNavigate,
@@ -39,6 +43,14 @@ export default function FileListBanners({
   t,
   language,
 }: FileListBannersProps) {
+  const importProgressText = importProgress
+    ? importProgress.processed < importProgress.total
+      ? t('importingItems', {
+          count: importProgress.total,
+          processed: importProgress.processed,
+        })
+      : t('importingItemsFinalizing')
+    : '';
   return (
     <>
       {/* Overlay shown while dragging external files over the area. */}
@@ -63,6 +75,31 @@ export default function FileListBanners({
             {t('dropToImport')}
           </Typography>
         </Box>
+      ) : null}
+      {importProgress ? (
+        <Alert
+          severity="info"
+          sx={{ borderRadius: 0 }}
+          data-testid="import-progress"
+        >
+          <Box sx={{ width: '100%', minWidth: 0 }}>
+            <Typography variant="body2">
+              {importProgressText}
+            </Typography>
+            <LinearProgress
+              aria-label={importProgressText}
+              variant={
+                importProgress.processed > 0 ? 'determinate' : 'indeterminate'
+              }
+              value={
+                importProgress.total > 0
+                  ? (importProgress.processed / importProgress.total) * 100
+                  : 0
+              }
+              sx={{ mt: 1 }}
+            />
+          </Box>
+        </Alert>
       ) : null}
       <SidecarIssuesAlert
         issues={sidecarIssues}

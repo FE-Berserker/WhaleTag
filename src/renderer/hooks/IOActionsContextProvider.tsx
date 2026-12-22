@@ -3,6 +3,8 @@ import {
   useCallback,
   useContext,
   useMemo,
+  useRef,
+  useState,
   type ReactNode,
 } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -62,6 +64,8 @@ export async function refreshAfterIOAction(
 }
 
 export interface IOActionsContextValue {
+  /** Aggregate progress of all in-flight external imports; null while idle. */
+  importProgress: ImportExternalProgress | null;
   /**
    * Stable bridge supplied by the real provider for all consumers: re-reads
    * one folder in the directory tree, or every folder the tree has loaded
@@ -146,9 +150,9 @@ export function useIOActionsContext(): IOActionsContextValue {
  *   - A failed sidecar write keeps the import but is logged and collected
  *     into `tagWriteFailures`, so the provider can warn the user instead of
  *     pretending the tag was stamped.
- *   - `onSuccess` runs after the tag loop, so the caller can refresh the
- *     directory listing (kept outside this helper so the helper stays
- *     synchronous-flow without React context).
+ *   - `onBatchImported` runs after each chunk's copy and optional tag write,
+ *     so task views never show an entry in the wrong column temporarily.
+ *     `onSuccess` runs after the final chunk.
  */
 export interface ImportExternalCoreDeps<TSource = File> {
   sources: TSource[];
@@ -159,42 +163,94 @@ export interface ImportExternalCoreDeps<TSource = File> {
     sources: TSource[],
     destDir: string
   ) => Promise<{ copied: number; errors: string[]; importedPaths: string[] }>;
-  sidecarWriter: (filePath: string, tags: string[]) => Promise<void>;
-  onSuccess?: () => void;
+  /** Batch form: one call per imported chunk, with a per-file fallback on error. */
+  sidecarWriter: (filePaths: string[], tags: string[]) => Promise<void>;
+  /** Runs after a chunk is copied and its optional tag write has settled. */
+  onBatchImported?: (result: ImportExternalCopyResult) => void;
+  onProgress?: (progress: ImportExternalProgress) => void;
+  onSuccess?: (result: ImportExternalCopyResult) => void;
 }
 
-export interface ImportExternalCoreResult {
+export interface ImportExternalCopyResult {
   importedPaths: string[];
   copied: number;
   errors: string[];
+}
+
+export interface ImportExternalProgress {
+  /** Dropped entries whose copy attempt has finished, not bytes copied. */
+  processed: number;
+  total: number;
+}
+
+export interface ImportExternalCoreResult extends ImportExternalCopyResult {
   /** Paths whose sidecar tag write failed (the import itself succeeded). */
   tagWriteFailures: string[];
 }
 
+/** The first two four-way copy waves get a visible result out quickly. */
+export const IMPORT_EXTERNAL_BATCH_SIZE = 8;
+
 export async function importExternalCore<TSource = File>(
   deps: ImportExternalCoreDeps<TSource>
 ): Promise<ImportExternalCoreResult> {
-  const result = await deps.importer(deps.sources, deps.destDir);
+  const copiedResult: ImportExternalCopyResult = {
+    importedPaths: [],
+    copied: 0,
+    errors: [],
+  };
   const tagWriteFailures: string[] = [];
-  if (deps.tagToApply) {
-    const normalized = normalizeSmartTags([deps.tagToApply]);
-    for (const p of result.importedPaths ?? []) {
-      // Best-effort: a sidecar-write failure must not undo the
-      // successful import. The imported files stay; the tag simply
-      // doesn't get stamped on the broken one. The caller can re-apply
-      // tags later via the sidecar command.
+  const normalized = deps.tagToApply
+    ? normalizeSmartTags([deps.tagToApply])
+    : [];
+
+  for (let start = 0; start < deps.sources.length; ) {
+    // Every main-process import call takes a fresh directory snapshot for name
+    // dedup. Fixed eight-file chunks would rescan a large destination N/8
+    // times, so only the first chunk is pinned small; later chunks grow with
+    // the amount already processed (8, 16, 48, 144, …). This retains early
+    // feedback while making the number of IPC calls / directory scans grow
+    // logarithmically rather than linearly for a very large drop.
+    const batchSize = start === 0 ? IMPORT_EXTERNAL_BATCH_SIZE : start * 2;
+    const end = Math.min(start + batchSize, deps.sources.length);
+    const sources = deps.sources.slice(start, end);
+    const result = await deps.importer(sources, deps.destDir);
+    const importedPaths = result.importedPaths ?? [];
+    copiedResult.importedPaths.push(...importedPaths);
+    copiedResult.copied += result.copied;
+    copiedResult.errors.push(...result.errors);
+    deps.onProgress?.({
+      processed: end,
+      total: deps.sources.length,
+    });
+    if (normalized.length > 0 && importedPaths.length > 0) {
       try {
-        await deps.sidecarWriter(p, normalized);
+        await deps.sidecarWriter(importedPaths, normalized);
       } catch (error) {
-        // Never silent: collect the path so the provider can tell the
-        // user "N imported, M tag writes failed", and log for support.
-        tagWriteFailures.push(p);
-        console.warn('[IOActions] failed to write tags for', p, error);
+        // A batch failure must not discard the successful copies or prevent
+        // healthy entries from getting their tag. Retry each path once; this
+        // is the slow failure-only path, never the normal N-file write path.
+        console.warn(
+          '[IOActions] batch tag write failed; retrying individually',
+          error
+        );
+        for (const p of importedPaths) {
+          try {
+            await deps.sidecarWriter([p], normalized);
+          } catch (singleError) {
+            tagWriteFailures.push(p);
+            console.warn('[IOActions] failed to write tags for', p, singleError);
+          }
+        }
       }
     }
+    // Publish only after the chunk's tags have settled: a Kanban / Matrix
+    // entry then appears directly in its intended column, not via Triage.
+    deps.onBatchImported?.(result);
+    start = end;
   }
-  deps.onSuccess?.();
-  return { ...result, tagWriteFailures };
+  deps.onSuccess?.(copiedResult);
+  return { ...copiedResult, tagWriteFailures };
 }
 
 /** One message about how an import went, and how loudly it is shown. */
@@ -333,10 +389,31 @@ export function IOActionsContextProvider({
   const { refresh } = useDirectoryContentContext();
   const { refreshTree } = useDirectoryTreeRefresh();
   const { t } = useTranslation();
+  const [importProgress, setImportProgress] =
+    useState<ImportExternalProgress | null>(null);
+  const importSessions = useRef(new Map<number, ImportExternalProgress>());
+  const nextImportId = useRef(0);
   // Optional: bare-mounted in component tests → window.confirm fallback.
   const confirm = useConfirmOptional();
   const deleteToTrash = useSelector(
     (s: RootState) => s.settings?.deleteToTrash ?? true
+  );
+
+  // Several drop targets can technically be active at once. Keep independent
+  // session counts so one finishing cannot clear another's visible progress.
+  const updateImportProgress = useCallback(
+    (id: number, progress: ImportExternalProgress | null) => {
+      if (progress) importSessions.current.set(id, progress);
+      else importSessions.current.delete(id);
+      let processed = 0;
+      let total = 0;
+      for (const session of importSessions.current.values()) {
+        processed += session.processed;
+        total += session.total;
+      }
+      setImportProgress(total > 0 ? { processed, total } : null);
+    },
+    []
   );
 
   const runAndRefresh = useCallback(
@@ -532,46 +609,61 @@ export function IOActionsContextProvider({
       if (!files?.length) {
         return { importedPaths: [], copied: 0, errors: [] };
       }
-      return runImportWithNotices({
-        dropped: files.length,
-        notify: notifyApp,
-        t,
-        run: async () => {
-          if (currentLocation?.isReadOnly) {
-            throw new Error(t('readOnlyLocationDrop'));
-          }
-          const result = await importExternalCore({
-            sources: files,
-            destDir: currentDirectoryPath,
-            tagToApply: options?.tagToApply ?? null,
-            // importExternalCore keeps the import when a sidecar write fails
-            // (best-effort), but reports which paths failed so we can warn the
-            // user that the files landed without their tag.
-            sidecarWriter: (filePath, tags) =>
-              ipcApi.writeSidecar(filePath, { tags }),
-            // The File objects go straight to the preload, which resolves them
-            // to paths itself — this layer never sees or sends a source path.
-            importer: ipcApi.importExternalFiles,
-            onSuccess: () => {
-              // Imported entries are new tree rows too.
-              refreshTree(currentDirectoryPath);
-              void refresh();
-            },
-          });
-          if (result.tagWriteFailures.length > 0) {
-            notifyApp(
-              t('importTagWriteFailed', {
-                count: result.tagWriteFailures.length,
-                failed: result.tagWriteFailures.length,
-              }),
-              'warning'
-            );
-          }
-          return result;
-        },
-      });
+      const importId = ++nextImportId.current;
+      updateImportProgress(importId, { processed: 0, total: files.length });
+      try {
+        return await runImportWithNotices({
+          dropped: files.length,
+          notify: notifyApp,
+          t,
+          run: async () => {
+            if (currentLocation?.isReadOnly) {
+              throw new Error(t('readOnlyLocationDrop'));
+            }
+            const result = await importExternalCore({
+              sources: files,
+              destDir: currentDirectoryPath,
+              tagToApply: options?.tagToApply ?? null,
+              // One aggregate write per copied chunk. The core falls back to
+              // individual writes only to preserve partial success on failure.
+              sidecarWriter: (filePaths, tags) =>
+                ipcApi.writeSidecars(
+                  filePaths.map((filePath) => ({ filePath, meta: { tags } }))
+                ),
+              // File chunks still go straight to the preload, which resolves
+              // them with webUtils; this layer never builds a source path.
+              importer: ipcApi.importExternalFiles,
+              onProgress: (progress) => updateImportProgress(importId, progress),
+              onBatchImported: (batch) => {
+                if (batch.copied === 0) return;
+                refreshTree(currentDirectoryPath);
+                void refresh();
+              },
+            });
+            if (result.tagWriteFailures.length > 0) {
+              notifyApp(
+                t('importTagWriteFailed', {
+                  count: result.tagWriteFailures.length,
+                  failed: result.tagWriteFailures.length,
+                }),
+                'warning'
+              );
+            }
+            return result;
+          },
+        });
+      } finally {
+        updateImportProgress(importId, null);
+      }
     },
-    [currentDirectoryPath, currentLocation?.isReadOnly, refresh, refreshTree, t]
+    [
+      currentDirectoryPath,
+      currentLocation?.isReadOnly,
+      refresh,
+      refreshTree,
+      t,
+      updateImportProgress,
+    ]
   );
 
   const openNative = useCallback(
@@ -581,6 +673,7 @@ export function IOActionsContextProvider({
 
   const value = useMemo(
     () => ({
+      importProgress,
       refreshTree,
       renameEntry,
       moveEntry,
@@ -593,6 +686,7 @@ export function IOActionsContextProvider({
       openNative,
     }),
     [
+      importProgress,
       refreshTree,
       renameEntry,
       moveEntry,

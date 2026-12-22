@@ -188,6 +188,13 @@ before(async () => {
       writeSidecar: async (filePath: string, data: { tags: string[] }) => {
         sidecarWrites.push([filePath, data.tags]);
       },
+      writeSidecars: async (
+        updates: { filePath: string; meta: { tags: string[] } }[]
+      ) => {
+        for (const update of updates) {
+          sidecarWrites.push([update.filePath, update.meta.tags]);
+        }
+      },
     },
   });
 

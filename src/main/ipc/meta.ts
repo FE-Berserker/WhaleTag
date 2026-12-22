@@ -5,6 +5,7 @@ import {
   readSidecardsForPathsDetailed,
   recoverCorruptSidecar,
   writeSidecar,
+  writeSidecars,
 } from '../sidecar';
 import { readFolderMeta, writeFolderMeta } from '../folder-meta';
 import {
@@ -45,6 +46,14 @@ function assertEachWithinAllowedRoot(paths: string[]): void {
   for (const dir of dirs) assertWithinAllowedRoot(dir);
 }
 
+/** The write fence shared by the single and batch sidecar channels. */
+function assertSidecarWriteAllowed(filePath: string): void {
+  assertWithinAllowedRoot(filePath); // writes <dir>/.whale/
+  // A sidecar for a location ROOT would land one directory above the boundary.
+  assertNotLocationRoot(filePath);
+  assertWritable(filePath);
+}
+
 export function registerMetaHandlers(): void {
   // ---- Sidecar metadata (`.whale/<file>.json`) ----
   // H.24 R7: batch-read sidecars for a recursive scan (files spread across
@@ -76,15 +85,41 @@ export function registerMetaHandlers(): void {
   typedHandle(
     'sidecar:write',
     (_event, filePath: string, meta: SidecarMeta) => {
-      assertWithinAllowedRoot(filePath); // writes <dir>/.whale/
-      // A sidecar for a location ROOT would land in `dirname(root)/.whale/` —
-      // one directory above the boundary, outside every configured location.
-      // Folders/tags on a root itself are not a thing the UI offers either.
-      assertNotLocationRoot(filePath);
-      // Read-only locations accept no metadata writes either: tags, folders
-      // and descriptions all live in `<dir>/.whale/`, inside the location.
-      assertWritable(filePath);
+      assertSidecarWriteAllowed(filePath);
       return writeSidecar(filePath, meta);
+    }
+  );
+  typedHandle(
+    'sidecar:writeMany',
+    (
+      _event,
+      updates: { filePath: string; meta: SidecarMeta }[]
+    ) => {
+      if (!Array.isArray(updates)) {
+        throw new Error('Refused: sidecar updates must be an array');
+      }
+      // Validate the whole batch before the service commits any directory.
+      for (const update of updates) {
+        if (
+          !update ||
+          typeof update.filePath !== 'string' ||
+          !update.meta ||
+          typeof update.meta !== 'object' ||
+          Array.isArray(update.meta) ||
+          (update.meta.tags !== undefined &&
+            (!Array.isArray(update.meta.tags) ||
+              update.meta.tags.some((tag) => typeof tag !== 'string')))
+        ) {
+          throw new Error('Refused: sidecar update needs a file path and valid metadata');
+        }
+        for (const key of ['color', 'description', 'created', 'modified'] as const) {
+          if (update.meta[key] !== undefined && typeof update.meta[key] !== 'string') {
+            throw new Error(`Refused: sidecar ${key} must be a string`);
+          }
+        }
+        assertSidecarWriteAllowed(update.filePath);
+      }
+      return writeSidecars(updates);
     }
   );
 

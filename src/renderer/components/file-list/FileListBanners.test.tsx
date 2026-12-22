@@ -90,6 +90,9 @@ before(async () => {
       en: {
         translation: {
           dropToImport: 'Drop to import',
+          importingItems_one: 'Importing… {{processed}} / {{count}} item',
+          importingItems_other: 'Importing… {{processed}} / {{count}} items',
+          importingItemsFinalizing: 'Finishing the import…',
           recursiveEntriesTruncated:
             'Showing at most {{limit}} entries from subfolders',
           flatEntriesTruncated: 'Showing at most {{limit}} entries',
@@ -131,6 +134,40 @@ describe('FileListBanners', () => {
   it('shows the drop overlay while OS files are dragged over the list', () => {
     const { view } = renderBanners({ isFileOver: true });
     assert.ok(view.getByText('Drop to import'));
+  });
+
+  it('keeps a determinate import banner visible after the pointer leaves', () => {
+    const { view } = renderBanners({
+      importProgress: { processed: 8, total: 20 },
+    });
+    assert.ok(view.getByTestId('import-progress'));
+    assert.ok(view.getByText('Importing… 8 / 20 items'));
+    assert.equal(
+      view.getByRole('progressbar').getAttribute('aria-valuenow'),
+      '40'
+    );
+
+    view.rerender(
+      <I18nextProvider i18n={i18n}>
+        <FileListBanners
+          isFileOver={false}
+          importProgress={{ processed: 20, total: 20 }}
+          sidecarIssues={[]}
+          readOnly={false}
+          onNavigate={() => undefined}
+          onRecover={async () => undefined}
+          recursiveTruncated={false}
+          flatTruncated={false}
+          t={i18n.t}
+          language="en-US"
+        />
+      </I18nextProvider>
+    );
+    assert.ok(view.getByText('Finishing the import…'));
+    assert.equal(
+      view.getByRole('progressbar').getAttribute('aria-valuenow'),
+      '100'
+    );
   });
 
   it('formats the truncation limits in the interface language', () => {

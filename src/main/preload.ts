@@ -179,6 +179,8 @@ const whaleApi: WhaleApi = {
     invokeChannel('sidecar:recoverCorrupt', request),
   writeSidecar: (filePath: string, meta: SidecarMeta) =>
     invokeChannel('sidecar:write', filePath, meta),
+  writeSidecars: (updates: { filePath: string; meta: SidecarMeta }[]) =>
+    invokeChannel('sidecar:writeMany', updates),
 
   // Folder metadata
   readFolderMeta: (dirPath: string) =>
