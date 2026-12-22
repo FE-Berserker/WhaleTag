@@ -12,14 +12,14 @@ Only the unreleased work and the current minor series (0.8.x) are kept here. Rel
 
 ## [Unreleased]
 
+## [0.8.3] - 2026-12-22
+
 ### Fixed
 
+- **新增网络位置可以通过目录安全校验**:`share:connectShare` 在主进程取得准确 UNC 地址的原生确认并成功连接后,把该地址登记进位置来历并等待落盘;渲染层随后推送的位置根不再被 `fs:setAllowedRoots` 丢弃,首次列目录不会再误报 `path is outside any configured location`。取消原生确认不会发起 SMB 连接,`IPC$` 登录也不会被注册为位置。
+  **New network locations pass the directory security gate**: after native approval of the exact UNC address and a successful connection, `share:connectShare` records that address in main-process location provenance and waits for the write. The renderer's subsequent root push is therefore accepted by `fs:setAllowedRoots`, instead of the first directory listing failing with `path is outside any configured location`. Cancelling the native approval opens no SMB connection, and an `IPC$` sign-in is never registered as a location.
 - **月 / 周日历去掉重复空态并优先显示文件名**:空白月份只在网格中央显示一条提示,不再逐日重复;条目行不再让时间挤占文件名,悬停仍可查看完整文件名与时间。
   **Month and week calendars drop repeated empty labels and prioritize filenames**: an empty month now shows one centered message instead of one per day, and entry rows no longer sacrifice filename space to an inline time; the full filename and time remain available on hover.
-- **共享留言更及时地同步**:留言面板在窗口可见时每 5 秒重读一次(原 30 秒),窗口重新获得焦点或变为可见时也立即重读;其他共享用户的新留言不再需要退出并重新进入位置才能看到。
-  **Shared messages sync more promptly**: while visible, the message panel now rereads every 5 seconds instead of 30, and it also rereads immediately when the window regains focus or becomes visible. New messages from other share users no longer require leaving and reopening the location.
-- **首次进入新共享位置不再抢读标签库**:位置根登记的等待顺序覆盖“上一次登记已完成、父组件正准备登记新位置”的情况,子组件会先等本轮新根登记完成,再读取标签库,避免首进共享文件夹误报“无法加载此位置的标签库”。
-  **The tag library no longer races a newly-added share's root registration**: when the previous registration has finished and the parent is about to register a new location, child readers now wait for that new registration before reading, avoiding a spurious tag-library load error on first entry.
 
 ## [0.8.2] - 2026-12-21
 
@@ -76,6 +76,10 @@ Only the unreleased work and the current minor series (0.8.x) are kept here. Rel
 
 ### Fixed
 
+- **共享留言更及时地同步**:留言面板在窗口可见时每 5 秒重读一次(原 30 秒),窗口重新获得焦点或变为可见时也立即重读;其他共享用户的新留言不再需要退出并重新进入位置才能看到。
+  **Shared messages sync more promptly**: while visible, the message panel now rereads every 5 seconds instead of 30, and it also rereads immediately when the window regains focus or becomes visible. New messages from other share users no longer require leaving and reopening the location.
+- **首次进入新共享位置不再抢读标签库**:位置根登记的等待顺序覆盖“上一次登记已完成、父组件正准备登记新位置”的情况,子组件会先等本轮新根登记完成,再读取标签库,避免首进共享文件夹误报“无法加载此位置的标签库”。
+  **The tag library no longer races a newly-added share's root registration**: when the previous registration has finished and the parent is about to register a new location, child readers now wait for that new registration before reading, avoiding a spurious tag-library load error on first entry.
 - **「添加网络位置」不再把脚本编译失败误报成连接被拒绝**:Windows PowerShell 5.1 同时导入 `System.IO.Compression` 的两个类型命名空间时,内嵌 C# 的 `FILETIME` 会成为不明确引用,连接脚本因此在真正访问共享之前就编译失败,界面却只显示「拒绝连接(-1)」。现在字段使用完整的 `System.Runtime.InteropServices.ComTypes.FILETIME` 类型名;列表或连接脚本异常时,主进程保留 PowerShell 的结构化错误详情,未知错误码会在通用提示后附上详情,不再吞掉真正的失败原因。
   **"Add network location" no longer reports a script compilation failure as a rejected connection**: when Windows PowerShell 5.1 imports both `System.IO.Compression` type namespaces, the embedded C# `FILETIME` reference is ambiguous, so the connection script failed to compile before it ever touched the share while the UI only said "connection rejected (-1)". The field now uses the fully qualified `System.Runtime.InteropServices.ComTypes.FILETIME` type; main also preserves PowerShell's structured error details when listing or connection scripts fail, and the dialog appends those details to the generic message for unknown error codes instead of discarding the real cause.
 - **属性托盘的「打开」「删除」按钮有了无障碍名字**:两个图标按钮补上 `aria-label`,读屏不再只念出"按钮"。

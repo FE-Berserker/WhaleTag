@@ -36,11 +36,18 @@ const shareStub = {
 /** What the force confirmation asked, and the button the user pressed. */
 const dialogCalls: unknown[][] = [];
 let dialogAnswer = 0;
+const rememberedRoots: string[] = [];
+let knownRootsFlushes = 0;
+let connectImpl: ((...args: unknown[]) => unknown | Promise<unknown>) | null = null;
 
 const networkStub = {
   discoverSmbHosts: passthrough('discoverSmbHosts'),
   listRemoteShares: passthrough('listRemoteShares'),
-  connectShare: passthrough('connectShare'),
+  connectShare: (...args: unknown[]) => {
+    networkArgs.set('connectShare', [...(networkArgs.get('connectShare') ?? []), args]);
+    if (connectImpl) return connectImpl(...args);
+    return Promise.resolve({ echoed: args, method: 'connectShare' });
+  },
 };
 
 const messagesStub = {
@@ -70,6 +77,15 @@ const originalLoad = (Module as any)._load;
   if (request === '../win-share/share') return shareStub;
   if (request === '../win-share/network') return networkStub;
   if (request === '../win-share/messages') return messagesStub;
+  if (request === '../known-roots') {
+    return {
+      rememberPickedRoot: (root: string) => { rememberedRoots.push(root); },
+      flushKnownRootsWrites: () => {
+        knownRootsFlushes += 1;
+        return Promise.resolve();
+      },
+    };
+  }
   return originalLoad.apply(Module, [request, ...rest]);
 };
 
@@ -89,6 +105,9 @@ beforeEach(() => {
   networkArgs.clear();
   dialogCalls.length = 0;
   dialogAnswer = 0;
+  rememberedRoots.length = 0;
+  knownRootsFlushes = 0;
+  connectImpl = null;
 });
 
 function invoke(channel: string, args: unknown[] = []): Promise<unknown> {
@@ -200,19 +219,49 @@ describe('Windows folder sharing IPC', () => {
     assert.equal(typeof confirm, 'function');
   });
 
+  it('remembers a connected network location only after native approval', async () => {
+    const req = { host: 'OFFICE', share: 'Docs', userName: 'alice', password: 'pw' };
+    connectImpl = async () => ({ ok: true, remembered: false });
+    dialogAnswer = 1;
+    assert.deepEqual(await invoke('share:connectShare', [req]), { ok: false, code: 0, cancelled: true });
+    assert.equal(networkArgs.get('connectShare'), undefined, 'cancelling must not open the SMB connection');
+    assert.deepEqual(rememberedRoots, []);
+
+    dialogAnswer = 0;
+    dialogCalls.length = 0;
+    const result = await invoke('share:connectShare', [req]) as { ok?: boolean };
+    assert.equal(result.ok, true);
+    assert.deepEqual(rememberedRoots, ['\\\\OFFICE\\Docs']);
+    assert.equal(knownRootsFlushes, 1, 'provenance is durable before the renderer pushes roots');
+    assert.equal(dialogCalls.length, 1);
+    const options = dialogCalls[0][0] as { message?: string; detail?: string; defaultId?: number; cancelId?: number };
+    assert.match(options.message ?? '', /\\\\OFFICE\\Docs/);
+    assert.match(options.detail ?? '', /read and manage files/);
+    assert.equal(options.defaultId, 1);
+    assert.equal(options.cancelId, 1);
+  });
+
+  it('does not register or prompt for the IPC sign-in share', async () => {
+    connectImpl = async () => ({ ok: true });
+    await invoke('share:connectShare', [{ host: 'OFFICE', share: 'IPC$', userName: 'alice', password: 'pw' }]);
+    assert.equal(dialogCalls.length, 0);
+    assert.deepEqual(rememberedRoots, []);
+    assert.equal(knownRootsFlushes, 0);
+  });
+
   it('confirms a forced connect with the user and follows the answer', async () => {
     const req = { host: 'OFFICE', share: 'Docs', force: true };
     await invoke('share:connectShare', [req]);
     const confirm = argsOf('connectShare')[0][1] as (r: unknown) => Promise<boolean>;
-    assert.equal(dialogCalls.length, 0, 'nothing is asked until the connect is forced');
+    assert.equal(dialogCalls.length, 1, 'only the native location approval is asked before connecting');
     dialogAnswer = 0;
     assert.equal(await confirm(req), true);
     dialogAnswer = 1;
     assert.equal(await confirm(req), false);
-    assert.equal(dialogCalls.length, 2);
+    assert.equal(dialogCalls.length, 3);
     // No window for the sender (the stub answers null): the options go alone.
     assert.equal(dialogCalls[0].length, 1);
-    const options = dialogCalls[0][0] as Record<string, unknown>;
+    const options = dialogCalls[1][0] as Record<string, unknown>;
     assert.equal(options.type, 'warning');
     assert.equal(options.defaultId, 1, 'the safe button is the default');
     assert.equal(options.cancelId, 1, 'and the one Esc presses');

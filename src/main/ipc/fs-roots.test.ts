@@ -1,10 +1,11 @@
 import { afterEach, beforeEach, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { promises as fsp } from 'fs';
+import fs, { promises as fsp } from 'fs';
 import { createRequire } from 'module';
 import os from 'os';
 import path from 'path';
 import {
+  assertLexicallyWithinAllowedRoot,
   assertWithinAllowedRoot,
   getAllowedRoots,
   isConfiguredRoot,
@@ -221,6 +222,37 @@ describe('ipc/fs-roots', () => {
 
       assert.deepEqual(warnings, []);
       assert.equal(isConfiguredRoot(rootB), true);
+    });
+
+    it('accepts a UNC network location remembered by main after seeding', async () => {
+      const rig = buildRig();
+      rig.push([rootA]);
+      const unc = '\\\\DESKTOP-7RT9AA7\\齿轮箱团队共享文件夹';
+      const originalRealpath = fs.realpathSync;
+      // Prove that registration uses the offline spelling fallback rather than
+      // requiring the test machine to have that real server and share.
+      fs.realpathSync = ((target: fs.PathLike) => {
+        if (String(target).toLowerCase().startsWith(unc.toLowerCase())) {
+          throw Object.assign(new Error('offline test server'), { code: 'ENOENT' });
+        }
+        return originalRealpath(target);
+      }) as typeof fs.realpathSync;
+      let warnings: string[];
+      try {
+        rememberPickedRoot(unc);
+        warnings = captureWarnings(() => rig.push([rootA, unc]));
+      } finally {
+        fs.realpathSync = originalRealpath;
+      }
+
+      assert.deepEqual(warnings, []);
+      assert.equal(isConfiguredRoot(unc), true);
+      assert.doesNotThrow(() => assertLexicallyWithinAllowedRoot(unc));
+      await flushKnownRootsWrites();
+      const doc = JSON.parse(
+        await fsp.readFile(path.join(userData, 'known-roots.json'), 'utf8')
+      ) as { roots: string[] };
+      assert.ok(doc.roots.includes(unc));
     });
 
     it('keeps read-only marks to accepted locations only', () => {

@@ -15,7 +15,48 @@ import {
   getWinShareStatus,
   setWinShareKeepAwake,
 } from '../win-share/share';
+import { flushKnownRootsWrites, rememberPickedRoot } from '../known-roots';
+import { isValidHostName, isValidRemoteShareName, shareAddress } from '../../shared/win-share-rules';
 import type { ShareConnectRequest } from '../../shared/win-share-types';
+
+/** A real folder location, not the IPC$ share used only to list a server's shares. */
+function connectableNetworkLocation(req: ShareConnectRequest): string | null {
+  if (!req || typeof req !== 'object') return null;
+  const { host, share } = req;
+  if (
+    typeof host !== 'string' || !isValidHostName(host) ||
+    typeof share !== 'string' || !isValidRemoteShareName(share) ||
+    share.toLowerCase() === 'ipc$'
+  ) return null;
+  return shareAddress(host, share);
+}
+
+/**
+ * The location allow-list needs main-process proof of a user choice. The Add
+ * Network Location form is not that proof: a compromised renderer could call
+ * connectShare itself and otherwise expose any readable share. Approve the
+ * exact UNC address natively before opening the SMB connection, then remember
+ * that same address only after Windows accepts the credentials.
+ */
+async function confirmNetworkLocation(
+  address: string,
+  win: BrowserWindow | null
+): Promise<boolean> {
+  const options = {
+    type: 'question' as const,
+    buttons: ['Add location', 'Cancel'],
+    defaultId: 1,
+    cancelId: 1,
+    noLink: true,
+    title: 'Add network location?',
+    message: `Add ${address} as a location?`,
+    detail: 'WhaleTag will be able to read and manage files in this shared folder.',
+  };
+  const { response } = win
+    ? await dialog.showMessageBox(win, options)
+    : await dialog.showMessageBox(options);
+  return response === 0;
+}
 
 /**
  * Native prompt before the connections this computer holds to `req.host` as
@@ -66,9 +107,19 @@ export function registerWinShareHandlers(): void {
   typedHandle('share:getBoard', (_event, locationPath) => getShareBoard(locationPath));
   typedHandle('share:discoverHosts', () => discoverSmbHosts());
   typedHandle('share:listRemoteShares', (_event, host) => listRemoteShares(host));
-  typedHandle('share:connectShare', (event, req) =>
-    connectShare(req, (r) => confirmForceConnect(r, BrowserWindow.fromWebContents(event.sender)))
-  );
+  typedHandle('share:connectShare', async (event, req) => {
+    const win = BrowserWindow.fromWebContents(event.sender);
+    const location = connectableNetworkLocation(req);
+    if (location && !await confirmNetworkLocation(location, win)) {
+      return { ok: false as const, code: 0, cancelled: true as const };
+    }
+    const result = await connectShare(req, (r) => confirmForceConnect(r, win));
+    if (location && result.ok) {
+      rememberPickedRoot(location);
+      await flushKnownRootsWrites();
+    }
+    return result;
+  });
   typedHandle('share:getMessages', (_event, req) => getShareMessages(req));
   typedHandle('share:postMessage', (_event, req) => postShareMessage(req));
   typedHandle('share:readMessages', (_event, req) => readShareMessages(req));
