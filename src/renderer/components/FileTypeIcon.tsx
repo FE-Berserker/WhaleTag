@@ -54,6 +54,15 @@ import type { FileIconCategory } from '../domain/file-icon';
 
 type IconComponent = ComponentType<SvgIconProps>;
 
+/**
+ * Rendered glyph size (px) when the caller omits `size`, matching MUI's
+ * default `fontSize="medium"` SvgIcon (1.5rem = 24px at the base size). The
+ * brand image logos are raster/SVG assets with an intrinsic size of their own
+ * (the draw.io PNG is 192px), so an explicit default is required or a caller
+ * that omits `size` — the search-result rows — gets a full-size logo.
+ */
+const DEFAULT_ICON_SIZE = 24;
+
 /** Per-extension brand color (and optional icon) for 3D software proprietary
  *  formats that share the `model3d` category. This lets `.blend`, `.dwg`, `.max`,
  *  etc. be visually distinguished in the file list without adding a dozen new
@@ -176,6 +185,7 @@ export default function FileTypeIcon({
   const category = fileIconCategory(name);
   const ext = extOf(name);
   const brand = category === 'model3d' ? MODEL3D_BRAND[ext] : undefined;
+  const glyphSize = size ?? DEFAULT_ICON_SIZE;
 
   // Branded app icons for diagram formats: the generated thumbnails are too
   // faint at small sizes, so we show the Excalidraw / Draw.io logos directly.
@@ -185,7 +195,13 @@ export default function FileTypeIcon({
         component="img"
         src={excalidrawIcon}
         alt=""
-        sx={{ width: size, height: size, objectFit: 'contain' }}
+        sx={{
+          width: glyphSize,
+          height: glyphSize,
+          objectFit: 'contain',
+          flexShrink: 0,
+          display: 'block',
+        }}
       />
     );
   }
@@ -195,7 +211,13 @@ export default function FileTypeIcon({
         component="img"
         src={drawioIcon}
         alt=""
-        sx={{ width: size, height: size, objectFit: 'contain' }}
+        sx={{
+          width: glyphSize,
+          height: glyphSize,
+          objectFit: 'contain',
+          flexShrink: 0,
+          display: 'block',
+        }}
       />
     );
   }
@@ -206,7 +228,7 @@ export default function FileTypeIcon({
   return (
     <Icon
       sx={{
-        fontSize: size,
+        fontSize: glyphSize,
         color: resolved,
       }}
     />

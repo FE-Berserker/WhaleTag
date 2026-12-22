@@ -104,7 +104,7 @@ type ThumbKind = 'image' | 'svg' | 'video' | 'pdf' | 'font';
 
 文件夹图标保持 `FolderIcon`,不被 FileTypeIcon 接管。
 
-**drawio / excalidraw 不使用 MUI 图标**:直接显示品牌应用图标(`src/renderer/assets/drawio-icon.png`、`excalidraw-icon.svg`),原因见 §1(场景缩略图小尺寸看不清)。
+**drawio / excalidraw 不使用 MUI 图标**:直接显示品牌应用图标(`src/renderer/assets/drawio-icon.png`、`excalidraw-icon.svg`),原因见 §1(场景缩略图小尺寸看不清)。品牌图标是 `<img>`,调用方不传 `size` 时按 24 px 正方形渲染(与 MUI 默认 medium 图标一致)——PNG 原始尺寸 192 px,不能依赖其固有尺寸。
 
 ## 6. 缓存与生命周期
 

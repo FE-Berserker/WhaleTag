@@ -19,6 +19,8 @@ Only the unreleased work and the current minor series (0.8.x) are kept here. Rel
 
 ### Fixed
 
+- **搜索结果里的 draw.io / Excalidraw 图标不再异常放大**:文件名搜索与全文搜索结果行的品牌图标省略 `size` 时改为按 24 px 正方形渲染(与 MUI 默认 medium 图标一致),不再按 192 px 的 PNG 原始尺寸撑开整行。
+  **Draw.io / Excalidraw icons in search results are no longer oversized**: the brand logo images in filename and full-text search result rows now default to a 24 px square when callers omit `size`, matching MUI's default icon size instead of rendering the 192 px PNG at its intrinsic dimensions.
 - **MCP 可以安全删除网络共享里的条目**:`whale_delete_files` 新增可选 `permanent: true`。默认仍在无回收站的卷上返回 `TRASH_UNAVAILABLE` 且不删除;只有客户端显式请求永久模式、用户通过 MCP 审批,并在主进程列出实际条目的原生对话框中再次确认后,才不可恢复地删除。取消任一确认、或确认期间开启只读模式,都会保留文件。
   **MCP can safely delete entries on network shares**: `whale_delete_files` now accepts an optional `permanent: true`. The default still returns `TRASH_UNAVAILABLE` without deleting on volumes with no recycle bin. Irreversible deletion runs only when the client explicitly selects permanent mode, the user grants MCP approval, and the user confirms the actual named items in a second native main-process dialog. Cancelling either confirmation, or enabling read-only mode while it is open, keeps the files.
 
