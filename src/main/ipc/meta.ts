@@ -18,7 +18,9 @@ import {
   assertNotLocationRoot,
   assertWritable,
   assertWithinAllowedRoot,
+  getRawAllowedRoots,
 } from '../allowed-roots';
+import { syncIndexAfterWrite } from '../index-write-sync';
 import type { SidecarMeta, FolderMeta } from '../../shared/whale-meta';
 import type { RecoverCorruptSidecarRequest } from '../../shared/ipc-types';
 
@@ -54,6 +56,14 @@ function assertSidecarWriteAllowed(filePath: string): void {
   assertWritable(filePath);
 }
 
+/** Sidecar events are hidden from the watcher, so refresh their files here. */
+async function refreshSidecarIndex(filePaths: string[]): Promise<void> {
+  // The sidecar is already durable here. A derived-index failure is reported
+  // by syncIndexAfterWrite, but must not reject the successful metadata write
+  // and invite the renderer to retry it as though nothing had been saved.
+  await syncIndexAfterWrite(filePaths, getRawAllowedRoots());
+}
+
 export function registerMetaHandlers(): void {
   // ---- Sidecar metadata (`.whale/<file>.json`) ----
   // H.24 R7: batch-read sidecars for a recursive scan (files spread across
@@ -84,14 +94,15 @@ export function registerMetaHandlers(): void {
 
   typedHandle(
     'sidecar:write',
-    (_event, filePath: string, meta: SidecarMeta) => {
+    async (_event, filePath: string, meta: SidecarMeta) => {
       assertSidecarWriteAllowed(filePath);
-      return writeSidecar(filePath, meta);
+      await writeSidecar(filePath, meta);
+      await refreshSidecarIndex([filePath]);
     }
   );
   typedHandle(
     'sidecar:writeMany',
-    (
+    async (
       _event,
       updates: { filePath: string; meta: SidecarMeta }[]
     ) => {
@@ -119,7 +130,8 @@ export function registerMetaHandlers(): void {
         }
         assertSidecarWriteAllowed(update.filePath);
       }
-      return writeSidecars(updates);
+      await writeSidecars(updates);
+      await refreshSidecarIndex(updates.map((update) => update.filePath));
     }
   );
 

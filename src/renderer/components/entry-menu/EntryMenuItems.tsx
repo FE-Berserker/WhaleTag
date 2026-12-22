@@ -14,6 +14,7 @@ import OpenInNewIcon from '@mui/icons-material/OpenInNew';
 import LaunchIcon from '@mui/icons-material/Launch';
 import LabelOffOutlinedIcon from '@mui/icons-material/LabelOffOutlined';
 import ContentCopyIcon from '@mui/icons-material/ContentCopy';
+import ContentPasteIcon from '@mui/icons-material/ContentPaste';
 import DriveFileMoveIcon from '@mui/icons-material/DriveFileMove';
 import CreateNewFolderIcon from '@mui/icons-material/CreateNewFolder';
 import NoteAddIcon from '@mui/icons-material/NoteAdd';
@@ -39,6 +40,7 @@ import type { TagGroup } from '../../domain/tag-library';
 import type { ContextMenuPosition } from './types';
 import { isImageFile, isVideoFile } from '../../../shared/whale-meta';
 import InlineTagInput from '-/components/InlineTagInput';
+import { isSameOrDescendant } from '-/services/path-util';
 
 /**
  * The item list of `EntryContextMenu` — blank-area / bulk / single-entry
@@ -70,6 +72,7 @@ export interface EntryMenuItemsProps {
   showError: (msg: string) => void;
 
   // —— Blank-area handlers ——
+  currentDirectoryPath: string;
   setCreateKind: (k: 'folder' | 'file') => void;
   refresh: () => Promise<void>;
   refreshTree?: () => void;
@@ -102,7 +105,9 @@ export interface EntryMenuItemsProps {
   removeAllTags: (entry: DirEntry) => Promise<void> | void;
   onAddTag: (entry: DirEntry, tag: string) => void;
   onRemoveTag: (entry: DirEntry, tag: string) => void;
-  setCopyTarget: (entry: DirEntry) => void;
+  clipboardEntry: DirEntry | null;
+  copyToClipboard: (entry: DirEntry) => void;
+  pasteFromClipboard: (destDirPath: string) => Promise<void>;
   handleMove: (entry: DirEntry) => Promise<void> | void;
   setRenameTarget: (entry: DirEntry) => void;
   handleDelete: (entry: DirEntry) => Promise<void> | void;
@@ -143,6 +148,7 @@ export default function EntryMenuItems(props: EntryMenuItemsProps) {
     readOnly,
     tagsByName,
     showError,
+    currentDirectoryPath,
     setCreateKind,
     refresh,
     refreshTree,
@@ -168,7 +174,9 @@ export default function EntryMenuItems(props: EntryMenuItemsProps) {
     removeAllTags,
     onAddTag,
     onRemoveTag,
-    setCopyTarget,
+    clipboardEntry,
+    copyToClipboard,
+    pasteFromClipboard,
     handleMove,
     setRenameTarget,
     handleDelete,
@@ -185,6 +193,9 @@ export default function EntryMenuItems(props: EntryMenuItemsProps) {
     cancelCmdClose,
     scheduleCmdClose,
   } = props;
+  const isOwnFolderSubtree = (destination: string) =>
+    clipboardEntry?.isDirectory === true &&
+    isSameOrDescendant(clipboardEntry.path, destination);
 
   return (
     <>
@@ -241,6 +252,22 @@ export default function EntryMenuItems(props: EntryMenuItemsProps) {
               <ListItemText>{t('newDrawio')}</ListItemText>
             </MenuItem>
           ) : null}
+          <MenuItem
+            disabled={
+              readOnly ||
+              clipboardEntry === null ||
+              isOwnFolderSubtree(currentDirectoryPath)
+            }
+            onClick={() => {
+              void pasteFromClipboard(currentDirectoryPath);
+              onClose();
+            }}
+          >
+            <ListItemIcon>
+              <ContentPasteIcon fontSize="small" />
+            </ListItemIcon>
+            <ListItemText>{t('paste')}</ListItemText>
+          </MenuItem>
           <Divider />
           <MenuItem
             onClick={() => {
@@ -587,9 +614,8 @@ export default function EntryMenuItems(props: EntryMenuItemsProps) {
               </MenuItem>
               <Divider />
               <MenuItem
-                disabled={readOnly}
                 onClick={() => {
-                  setCopyTarget(entry);
+                  copyToClipboard(entry);
                   onClose();
                 }}
               >
@@ -598,6 +624,24 @@ export default function EntryMenuItems(props: EntryMenuItemsProps) {
                 </ListItemIcon>
                 <ListItemText>{t('copy')}</ListItemText>
               </MenuItem>
+              {entry.isDirectory ? (
+                <MenuItem
+                  disabled={
+                    readOnly ||
+                    clipboardEntry === null ||
+                    isOwnFolderSubtree(entry.path)
+                  }
+                  onClick={() => {
+                    void pasteFromClipboard(entry.path);
+                    onClose();
+                  }}
+                >
+                  <ListItemIcon>
+                    <ContentPasteIcon fontSize="small" />
+                  </ListItemIcon>
+                  <ListItemText>{t('paste')}</ListItemText>
+                </MenuItem>
+              ) : null}
               <MenuItem
                 disabled={readOnly}
                 onClick={() => {

@@ -51,6 +51,7 @@ export interface EntryContextMenuProps {
   showError: (msg: string) => void;
 
   // —— Blank-area handlers ——
+  currentDirectoryPath: string;
   setCreateKind: (k: 'folder' | 'file') => void;
   refresh: () => Promise<void>;
   /** Re-reads the directory tree's loaded folders; kept in step with
@@ -113,7 +114,9 @@ export interface EntryContextMenuProps {
    */
   onAddTag: (entry: DirEntry, tag: string) => void;
   onRemoveTag: (entry: DirEntry, tag: string) => void;
-  setCopyTarget: (entry: DirEntry) => void;
+  clipboardEntry: DirEntry | null;
+  copyToClipboard: (entry: DirEntry) => void;
+  pasteFromClipboard: (destDirPath: string) => Promise<void>;
   handleMove: (entry: DirEntry) => Promise<void> | void;
   setRenameTarget: (entry: DirEntry) => void;
   handleDelete: (entry: DirEntry) => Promise<void> | void;
@@ -162,6 +165,7 @@ export default function EntryContextMenu(props: EntryContextMenuProps) {
     tagsByName,
     thumbCacheClear,
     showError,
+    currentDirectoryPath,
     setCreateKind,
     refresh,
     refreshTree,
@@ -187,7 +191,9 @@ export default function EntryContextMenu(props: EntryContextMenuProps) {
     removeAllTags,
     onAddTag,
     onRemoveTag,
-    setCopyTarget,
+    clipboardEntry,
+    copyToClipboard,
+    pasteFromClipboard,
     handleMove,
     setRenameTarget,
     handleDelete,
@@ -308,6 +314,7 @@ export default function EntryContextMenu(props: EntryContextMenuProps) {
         readOnly={readOnly}
         tagsByName={tagsByName}
         showError={showError}
+        currentDirectoryPath={currentDirectoryPath}
         setCreateKind={setCreateKind}
         refresh={refresh}
         refreshTree={refreshTree}
@@ -333,7 +340,9 @@ export default function EntryContextMenu(props: EntryContextMenuProps) {
         removeAllTags={removeAllTags}
         onAddTag={onAddTag}
         onRemoveTag={onRemoveTag}
-        setCopyTarget={setCopyTarget}
+        clipboardEntry={clipboardEntry}
+        copyToClipboard={copyToClipboard}
+        pasteFromClipboard={pasteFromClipboard}
         handleMove={handleMove}
         setRenameTarget={setRenameTarget}
         handleDelete={handleDelete}

@@ -26,6 +26,9 @@ function tmpPathFor(filePath: string): string {
  * sweep. So memoizing per-target is safe.
  */
 const sweptTargets = new Set<string>();
+const sweptDirectories = new Set<string>();
+/** Live temps in this process must survive another target's directory sweep. */
+const activeTemps = new Set<string>();
 
 /** Serialize writes per canonical target; unrelated targets still run in parallel. */
 const pendingWrites = new Map<string, Promise<void>>();
@@ -40,16 +43,37 @@ const pendingWrites = new Map<string, Promise<void>>();
  * The caller serializes same-target writes, so every matching temp here is from
  * an earlier crash rather than another in-flight write in this process.
  */
-async function removeStaleTempsFor(filePath: string): Promise<void> {
+async function removeStaleTempsFor(
+  filePath: string,
+  scope: 'target' | 'directory'
+): Promise<void> {
   const key = canonicalPathKey(filePath);
-  if (sweptTargets.has(key)) return;
   const dir = path.dirname(filePath);
+  const directoryKey = canonicalPathKey(dir);
+  if (scope === 'directory' ? sweptDirectories.has(directoryKey) : sweptTargets.has(key)) {
+    return;
+  }
   const base = path.basename(filePath);
   try {
     const entries = await fsp.readdir(dir);
     await Promise.all(
       entries
         .filter((entry) => {
+          if (scope === 'directory') {
+            const match = /^(.*)\.(\d+)\.\d+\.tmp$/.exec(entry);
+            if (!match) return false;
+            const tempPath = path.join(dir, entry);
+            if (activeTemps.has(canonicalPathKey(tempPath))) return false;
+            const pid = Number(match[2]);
+            if (pid === process.pid) return true;
+            try {
+              process.kill(pid, 0);
+              return false; // A live app instance may still be writing this temp.
+            } catch (error) {
+              // EPERM also means a process exists; only ESRCH proves it is gone.
+              return (error as NodeJS.ErrnoException).code === 'ESRCH';
+            }
+          }
           if (!entry.startsWith(`${base}.`)) return false;
           // Match only `${target}.${pid}.${counter}.tmp`. A plain prefix +
           // suffix check would also treat `foo.jpg.123.1.tmp` as a stale temp
@@ -58,7 +82,8 @@ async function removeStaleTempsFor(filePath: string): Promise<void> {
         })
         .map((entry) => fsp.rm(path.join(dir, entry), { force: true }))
     );
-    sweptTargets.add(key);
+    if (scope === 'directory') sweptDirectories.add(directoryKey);
+    else sweptTargets.add(key);
   } catch {
     // Directory may not exist or be unreadable; ignore. The actual write will
     // surface any real permission problem.
@@ -85,24 +110,32 @@ export interface AtomicWriteOptions {
    * Windows ignores the mode; the option is a no-op there.
    */
   mode?: number;
+  /**
+   * High-cardinality cache directories (thumbnails) can sweep all dead temps
+   * once per session instead of rescanning the directory for every new target.
+   * Ordinary document writes retain the narrower target-only sweep.
+   */
+  sweepScope?: 'target' | 'directory';
 }
 
 async function atomicWriteNow(
   filePath: string,
   write: (fd: fsp.FileHandle) => Promise<void>,
-  mode?: number
+  options: AtomicWriteOptions
 ): Promise<void> {
   const tmp = tmpPathFor(filePath);
+  const tmpKey = canonicalPathKey(tmp);
+  activeTemps.add(tmpKey);
   let fd: fsp.FileHandle | undefined;
   try {
-    await removeStaleTempsFor(filePath);
-    fd = await fsp.open(tmp, 'w', mode);
+    await removeStaleTempsFor(filePath, options.sweepScope ?? 'target');
+    fd = await fsp.open(tmp, 'w', options.mode);
     await write(fd);
-    if (mode !== undefined) {
+    if (options.mode !== undefined) {
       // Harden the same open descriptor before publishing the temp file. A
       // chmod failure must abort the rename instead of silently exposing a
       // token document with permissions wider than the caller requested.
-      await fd.chmod(mode);
+      await fd.chmod(options.mode);
     }
     await fd.datasync();
     await fd.close();
@@ -114,6 +147,8 @@ async function atomicWriteNow(
     }
     await fsp.rm(tmp, { force: true }).catch(() => undefined);
     throw e;
+  } finally {
+    activeTemps.delete(tmpKey);
   }
 }
 
@@ -131,7 +166,7 @@ async function atomicWrite(
   const previous = pendingWrites.get(key) ?? Promise.resolve();
   const run = previous
     .catch(() => undefined)
-    .then(() => atomicWriteNow(filePath, write, options.mode));
+    .then(() => atomicWriteNow(filePath, write, options));
   pendingWrites.set(key, run);
   try {
     await run;

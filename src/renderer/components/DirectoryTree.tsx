@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useCallback, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useSelector } from 'react-redux';
 import { List as VirtualTreeList } from 'react-window';
@@ -144,18 +144,85 @@ export default function DirectoryTree({ embedded = false }: { embedded?: boolean
     showHiddenFiles,
   ]);
 
-  if (!currentLocation) return null;
-
   // Right-click on a row: the empty-area menu gives way to the entry menu.
-  const openEntryMenu = (
-    x: number,
-    y: number,
-    path: string,
-    isDirectory: boolean
-  ) => {
-    setEmptyCtxMenu(null);
-    setCtxMenu({ x, y, path, isDirectory });
-  };
+  const openEntryMenu = useCallback(
+    (x: number, y: number, path: string, isDirectory: boolean) => {
+      setEmptyCtxMenu(null);
+      setCtxMenu({ x, y, path, isDirectory });
+    },
+    [setCtxMenu, setEmptyCtxMenu]
+  );
+
+  // react-window shallow-compares this bag for every visible row. Keep both
+  // the bag and its renderer functions stable across unrelated tree chrome /
+  // menu renders; the previous inline object silently defeated that memo.
+  /* eslint-disable @typescript-eslint/no-explicit-any -- react-window v2 derives rowProps from the row component's full props but reserves index/style; this bag contains the remaining typed row props. */
+  const treeRowProps = useMemo(
+    () =>
+      ({
+        nodes: visibleNodes,
+        renderFolder: (n: TreeFolderNode) => (
+          <TreeFolderRow
+            key={n.path}
+            name={n.name}
+            path={n.path}
+            depth={n.depth}
+            isExpanded={expanded.has(n.path)}
+            isCurrent={normPath(n.path) === normPath(currentDirectoryPath)}
+            isLoading={
+              loading.has(n.path) && childrenByPath.get(n.path) === undefined
+            }
+            entries={childrenByPath.get(n.path)}
+            showFiles={showFiles}
+            showHiddenFiles={showHiddenFiles}
+            title={activeView ? t('dragIntoEditor') : undefined}
+            onOpen={() => navigateTo(n.path)}
+            onToggle={() => toggle(n.path)}
+            onContextMenu={(x, y) => openEntryMenu(x, y, n.path, true)}
+          />
+        ),
+        renderFile: (n: TreeFileNode) => (
+          <TreeFileRow
+            key={n.entry.path}
+            entry={n.entry}
+            depth={n.depth}
+            title={t('dragIntoEditor')}
+            onOpen={(entry) => {
+              void openEntryInTab(entry);
+            }}
+            onContextMenu={(x, y) =>
+              openEntryMenu(x, y, n.entry.path, false)
+            }
+          />
+        ),
+        renderError: (n: TreeErrorNode) => (
+          <TreeErrorRow
+            key={`error:${n.path}`}
+            node={n}
+            onRetry={reloadChildren}
+          />
+        ),
+      }) as any,
+    [
+      activeView,
+      childrenByPath,
+      currentDirectoryPath,
+      expanded,
+      loading,
+      navigateTo,
+      openEntryInTab,
+      openEntryMenu,
+      reloadChildren,
+      showFiles,
+      showHiddenFiles,
+      t,
+      toggle,
+      visibleNodes,
+    ]
+  );
+  /* eslint-enable @typescript-eslint/no-explicit-any */
+
+  if (!currentLocation) return null;
 
   return (
     <Box
@@ -205,68 +272,7 @@ export default function DirectoryTree({ embedded = false }: { embedded?: boolean
             rowCount={visibleNodes.length}
             rowHeight={TREE_ROW_HEIGHT}
             rowComponent={TreeRow}
-            // react-window v2's `rowProps` type is derived from the row
-            // component's full props and then demands the reserved `index`/
-            // `style` it actually injects itself — so the bag we pass (the
-            // remaining, non-reserved props) needs this cast. The contents
-            // are typed: nodes is TreeNode[], the renderers take the typed
-            // node variants.
-            rowProps={
-              /* eslint-disable @typescript-eslint/no-explicit-any -- react-window v2 derives `rowProps` from the row component's FULL props and then demands the reserved `index`/`style` it injects itself; the bag we pass is everything else (see the comment above) */
-              {
-                nodes: visibleNodes,
-                renderFolder: (n: TreeFolderNode) => (
-                  <TreeFolderRow
-                    key={n.path}
-                    name={n.name}
-                    path={n.path}
-                    depth={n.depth}
-                    isExpanded={expanded.has(n.path)}
-                    isCurrent={
-                      normPath(n.path) === normPath(currentDirectoryPath)
-                    }
-                    isLoading={
-                      loading.has(n.path) &&
-                      childrenByPath.get(n.path) === undefined
-                    }
-                    entries={childrenByPath.get(n.path)}
-                    showFiles={showFiles}
-                    showHiddenFiles={showHiddenFiles}
-                    // File rows always exist now (double-click to open), so the
-                    // "drag into editor" hint applies whenever an editor is open.
-                    title={activeView ? t('dragIntoEditor') : undefined}
-                    onOpen={() => {
-                      // The row toggles itself when it is collapsed.
-                      navigateTo(n.path);
-                    }}
-                    onToggle={() => toggle(n.path)}
-                    onContextMenu={(x, y) => openEntryMenu(x, y, n.path, true)}
-                  />
-                ),
-                renderFile: (n: TreeFileNode) => (
-                  <TreeFileRow
-                    key={n.entry.path}
-                    entry={n.entry}
-                    depth={n.depth}
-                    title={t('dragIntoEditor')}
-                    onOpen={(entry) => {
-                      void openEntryInTab(entry);
-                    }}
-                    onContextMenu={(x, y) =>
-                      openEntryMenu(x, y, n.entry.path, false)
-                    }
-                  />
-                ),
-                renderError: (n: TreeErrorNode) => (
-                  <TreeErrorRow
-                    key={`error:${n.path}`}
-                    node={n}
-                    onRetry={reloadChildren}
-                  />
-                ),
-              } as any
-              /* eslint-enable @typescript-eslint/no-explicit-any */
-            }
+            rowProps={treeRowProps}
             style={{ height: '100%' }}
           />
         ) : null}

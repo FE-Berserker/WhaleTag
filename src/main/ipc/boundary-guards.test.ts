@@ -10,7 +10,14 @@ import { clearPickedFiles, rememberPickedFile } from '../picked-sources';
 const require_ = createRequire(__filename);
 // `./typed` binds `ipcMain` at load: forget it too, or the handlers register
 // into a previous rig's stub.
-const MODULE_SPECS = ['./typed', './thumbnails', './search-index', './extensions', './meta'];
+const MODULE_SPECS = [
+  './typed',
+  './thumbnails',
+  './search-index',
+  './extensions',
+  './meta',
+  '../index-write-sync',
+];
 
 type Handler = (event: unknown, ...args: unknown[]) => Promise<unknown> | unknown;
 type CallLog = unknown[][];
@@ -320,6 +327,25 @@ describe('IPC boundary guards', () => {
     await assert.rejects(
       async () => write({}, [{ filePath: insideFile, meta: { tags: ['new'] } }]),
       /read-only/
+    );
+  });
+
+  it('sidecar:write refreshes an existing index after the metadata lands', async () => {
+    const file = path.join(root, 'a.txt');
+    await fsp.writeFile(file, 'a');
+    await fsp.mkdir(path.join(root, '.whale'), { recursive: true });
+    await fsp.writeFile(path.join(root, '.whale', 'index.db'), 'existing');
+    await rig.handlers.get('sidecar:write')!({}, file, { tags: ['todo'] });
+    const sidecar = JSON.parse(
+      await fsp.readFile(path.join(root, '.whale', 'wsd.json'), 'utf8')
+    ) as { files: Record<string, { tags: string[] }> };
+    assert.deepEqual(sidecar.files['a.txt']?.tags, ['todo']);
+    assert.ok(
+      rig.workerCalls.some(
+        (call) =>
+          call.channel === 'index:refreshPaths' &&
+          JSON.stringify(call.payload) === JSON.stringify({ rootPath: root, paths: ['a.txt'] })
+      )
     );
   });
 

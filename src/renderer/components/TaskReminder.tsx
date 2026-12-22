@@ -19,6 +19,7 @@ import { EMPTY_ARR, EMPTY_OBJ } from '-/constants';
 import { setTaskReminderStageIds } from '-/reducers/settings';
 import { ipcApi } from '-/services/ipc-api';
 import { waitForAllowedRoots } from '-/services/allowed-roots';
+import { queryExistingIndex } from '-/services/index-query';
 import { useCurrentLocationContext } from '-/hooks/CurrentLocationContextProvider';
 import { joinPath } from '-/services/path-util';
 import { tagDisplayLabel } from '-/services/tag-display';
@@ -119,19 +120,18 @@ export default function TaskReminder() {
     setOpen(false);
     void (async () => {
       try {
-        // Wait for Root's `setAllowedRoots` IPC to land before issuing the
-        // write-side `index:build` — otherwise the fail-closed empty-roots
-        // guard in main refuses it (Refused: no configured locations), the
-        // effect's deps don't change, and the reminder silently never runs.
-        // Safe no-op when Root has already finished registering.
+        // Child effects run before Root's root registration; wait for the
+        // fail-closed main-process guard to know this location.
         await waitForAllowedRoots();
-        // Always rebuild the index on startup so the reminder sees the latest
-        // sidecar tags (including files in subdirectories). Sidecar writes do not
-        // currently incrementally update the SQLite index, so a stale index would
-        // make the reminder list inconsistent with reality.
-        await ipcApi.buildLocationIndex(root);
         if (cancelled) return;
-        const entries = await ipcApi.advancedIndex(root, buildPendingQuery(pendingTags));
+        // Sidecar IPC writes now refresh their touched index rows directly.
+        // A passive startup reminder therefore only queries the existing
+        // index instead of recursively walking the whole location.
+        const entries = await queryExistingIndex(
+          root,
+          buildPendingQuery(pendingTags),
+          ipcApi
+        );
         if (cancelled) return;
         const g = groupPending(entries, pendingTags);
         if (g.length > 0) {

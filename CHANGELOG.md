@@ -14,6 +14,12 @@ Only the unreleased work and the current minor series (0.8.x) are kept here. Rel
 
 ### Changed
 
+- **大目录与任务视角减少无效渲染和 DOM**:文件 / 网格查找与拖拽解析改用路径索引,拖拽载荷只在拖动开始时构造;Matrix 未打标托盘与 Gantt 收件箱接入横向虚拟化,日历单元格跳过无关 data-bag 更新;知识图谱碰撞检测改为空间哈希,不再逐轮两两比较全部节点。
+  **Less wasted rendering and DOM work for large directories and task views**: file/grid lookup and drag resolution now use path indexes, and drag payloads are built only when dragging starts. The Matrix untagged tray and Gantt inbox use horizontal virtualization, calendar cells skip unrelated data-bag updates, and knowledge-graph collision detection uses a spatial hash instead of comparing every node pair on every iteration.
+- **标签写入与待办检查避免全量索引重建**:sidecar 批量写入后按位置定向刷新已触碰路径;待办提醒直接查询已有索引,只有从未建过索引的位置才首次构建。sidecar 已成功落盘时,派生索引刷新失败不会再把写入本身反报为失败。
+  **Tag writes and reminder checks avoid full index rebuilds**: batch sidecar writes now refresh only touched paths per location. Reminders query an existing index directly and build only on first use in a never-indexed location. Once a sidecar is durably written, a derived-index refresh failure no longer reports the metadata write itself as failed.
+- **文件 / 文件夹右键改为标准复制粘贴**:「复制」只记录应用内源条目,不再弹出副本命名窗口;在目标文件夹或当前目录空白处右键「粘贴」执行复制。同目录粘贴与同名冲突自动使用副本名和递增编号,绝不覆盖现有条目;剪贴板在粘贴后保留,便于重复粘贴。
+  **Standard copy/paste for file and folder context menus**: Copy now records the source in an app-local clipboard instead of opening a duplicate-name prompt. Paste into a target folder or the current directory's blank area performs the copy. Same-directory pastes and name clashes automatically receive a copy suffix and an incrementing number, never overwriting existing entries; the clipboard remains available for repeated pastes.
 - **共享留言支持按参与者删除**:A 删除发给 B 的留言后只在 A 的列表隐藏,B 仍能看到;仍在共享名单中的作者与所有被 @ 的接收者都删除后,才永久移除共享留言文件并清理身份标记。最后一步失败会由后续可写读取自动重试;切换账号、刷新或重启不会串删除状态,接收者现在也能删除自己收到的留言。
   **Shared messages are deleted per participant**: when A deletes a message sent to B, it disappears only from A's list and remains visible to B. The shared message file and identity markers are permanently removed only after the author and every mentioned recipient still in the share have deleted it. A failed final removal is retried by a later writable read. Switching accounts, refreshing or restarting does not mix deletion states, and recipients can now delete messages they received.
 

@@ -5,13 +5,12 @@ import type { IOActionsContextValue } from '-/hooks/IOActionsContextProvider';
 import type { ShowNotice } from './useFileListNotice';
 
 export interface UseFileListDialogsOptions {
-  /** The two IO actions the confirm handlers call. */
-  io: Pick<IOActionsContextValue, 'renameEntry' | 'copyEntry'>;
+  io: Pick<IOActionsContextValue, 'renameEntry'>;
   showNotice: ShowNotice;
 }
 
 /**
- * State and confirm handlers of the rename / copy / create-with-tag /
+ * State and confirm handlers of the rename / create-with-tag /
  * package dialogs plus the H.23 P1-4 inline rename (P2 FileList split —
  * moved verbatim out of `FileList.tsx`).
  *
@@ -24,10 +23,9 @@ export function useFileListDialogs({
   io,
   showNotice,
 }: UseFileListDialogsOptions) {
-  const { renameEntry, copyEntry } = io;
+  const { renameEntry } = io;
 
   const [renameTarget, setRenameTarget] = useState<DirEntry | null>(null);
-  const [copyTarget, setCopyTarget] = useState<DirEntry | null>(null);
   const [packageOpen, setPackageOpen] = useState(false);
   const [createKind, setCreateKind] = useState<'folder' | 'file' | null>(null);
   // Perspective-aware creation: Kanban column / Calendar day cell pre-selects a tag.
@@ -76,22 +74,9 @@ export function useFileListDialogs({
     [renameEntry, showNotice]
   );
 
-  const handleCopyConfirm = async (newName: string) => {
-    const target = copyTarget;
-    setCopyTarget(null);
-    if (!target) return;
-    try {
-      await copyEntry(target.path, newName);
-    } catch (e) {
-      showNotice(e instanceof Error ? e.message : String(e));
-    }
-  };
-
   return {
     renameTarget,
     setRenameTarget,
-    copyTarget,
-    setCopyTarget,
     packageOpen,
     setPackageOpen,
     createKind,
@@ -103,6 +88,5 @@ export function useFileListDialogs({
     startInlineRename,
     cancelInlineRename,
     commitInlineRename,
-    handleCopyConfirm,
   };
 }

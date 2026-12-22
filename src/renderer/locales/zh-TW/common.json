@@ -300,6 +300,7 @@
   "dontSave": "不儲存",
   "noRowToRename": "沒有可重新命名的項目 — 請先點選檔案或按 ↑↓ 選取一列。",
   "copy": "複製",
+  "paste": "貼上",
   "move": "移動",
   "delete": "刪除",
   "confirmDelete": "刪除「{{name}}」?此操作無法復原。",

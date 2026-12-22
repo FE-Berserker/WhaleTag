@@ -17,7 +17,7 @@ import type { TFunction } from 'i18next';
 
 import type { DirEntry } from '../../../shared/ipc-types';
 import type { FileCellData } from '-/components/file-cell';
-import EntryCard from '-/components/EntryCard';
+import EntryCardStrip from '-/components/EntryCardStrip';
 
 import { useTriageBreathingHint, useTriageDrop } from './useGanttTriage';
 
@@ -51,7 +51,7 @@ export default function GanttTriage({
         data-testid="gantt-triage"
         sx={{
           flexShrink: 0,
-          maxHeight: 160,
+          maxHeight: 200,
           display: 'flex',
           flexDirection: 'column',
           borderTop: 1,
@@ -101,19 +101,7 @@ export default function GanttTriage({
           ) : null}
           <Chip label={triage.length} size="small" variant="outlined" />
         </Box>
-        <Box
-          sx={{
-            flex: 1,
-            minHeight: 0,
-            overflowX: 'auto',
-            overflowY: 'hidden',
-            display: 'flex',
-            gap: 1,
-            px: 1,
-            pb: 1,
-            alignItems: 'flex-start',
-          }}
-        >
+        <Box sx={{ flex: 1, minHeight: 0, px: 1, pb: 1 }}>
           {triage.length === 0 ? (
             <Typography
               variant="caption"
@@ -123,15 +111,11 @@ export default function GanttTriage({
               {t('ganttTriageEmpty')}
             </Typography>
           ) : (
-            triage.map((entry) => (
-              <Box key={entry.path} sx={{ width: 220, flexShrink: 0 }}>
-                <EntryCard
-                  entry={entry}
-                  data={data}
-                  renderContextMenu={openEntryMenu}
-                />
-              </Box>
-            ))
+            <EntryCardStrip
+              entries={triage}
+              data={data}
+              renderContextMenu={openEntryMenu}
+            />
           )}
         </Box>
       </Box>

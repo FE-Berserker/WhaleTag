@@ -78,6 +78,7 @@ function baseProps(): Omit<
     tagsByName: new Map(),
     thumbCacheClear: () => {},
     showError: () => {},
+    currentDirectoryPath: '/root',
     setCreateKind: () => {},
     refresh: async () => {},
     revealCurrentDir: async () => {},
@@ -98,7 +99,9 @@ function baseProps(): Omit<
     removeAllTags: () => {},
     onAddTag: () => {},
     onRemoveTag: () => {},
-    setCopyTarget: () => {},
+    clipboardEntry: null,
+    copyToClipboard: () => {},
+    pasteFromClipboard: async () => {},
     handleMove: async () => {},
     setRenameTarget: () => {},
     handleDelete: async () => {},
@@ -468,5 +471,114 @@ describe('EntryContextMenu #4: Commands flyout', () => {
     await new Promise((resolve) => setTimeout(resolve, 0));
     assert.deepEqual(errors, ['decode failed']);
     assert.equal(clears, 0);
+  });
+
+  it('Copy records the entry without opening a naming dialog, even in read-only mode', async () => {
+    cleanup();
+    const copied: DirEntry[] = [];
+    const file = entry('a.txt');
+    const { findByText, queryByRole } = renderMenu(
+      { x: 0, y: 0, entry: file },
+      {},
+      {
+        overrides: {
+          readOnly: true,
+          copyToClipboard: (item) => copied.push(item),
+        },
+      }
+    );
+    fireEvent.click(await findByText('copy'));
+    assert.deepEqual(copied, [file]);
+    assert.ok(queryByRole('dialog') === null, 'Copy must not open a prompt');
+  });
+
+  it('Paste on a folder targets that folder', async () => {
+    cleanup();
+    const destinations: string[] = [];
+    const folder = entry('folder', { isFile: false, isDirectory: true });
+    const { findByText } = renderMenu(
+      { x: 0, y: 0, entry: folder },
+      {},
+      {
+        overrides: {
+          clipboardEntry: entry('a.txt'),
+          pasteFromClipboard: async (path) => {
+            destinations.push(path);
+          },
+        },
+      }
+    );
+    fireEvent.click(await findByText('paste'));
+    assert.deepEqual(destinations, ['/root/folder']);
+  });
+
+  it('Paste on blank space targets the current directory', async () => {
+    cleanup();
+    const destinations: string[] = [];
+    const { findByText } = renderMenu(
+      { x: 0, y: 0, entry: null },
+      {},
+      {
+        overrides: {
+          currentDirectoryPath: '/current',
+          clipboardEntry: entry('a.txt'),
+          pasteFromClipboard: async (path) => {
+            destinations.push(path);
+          },
+        },
+      }
+    );
+    fireEvent.click(await findByText('paste'));
+    assert.deepEqual(destinations, ['/current']);
+  });
+
+  it('disables Paste without a clipboard entry or in a read-only destination', async () => {
+    cleanup();
+    const folder = entry('folder', { isFile: false, isDirectory: true });
+    const noClipboard = renderMenu({ x: 0, y: 0, entry: folder });
+    assert.equal(
+      (await noClipboard.findByText('paste'))
+        .closest('[role="menuitem"]')
+        ?.getAttribute('aria-disabled'),
+      'true'
+    );
+
+    cleanup();
+    const readOnly = renderMenu(
+      { x: 0, y: 0, entry: null },
+      {},
+      { overrides: { readOnly: true, clipboardEntry: entry('a.txt') } }
+    );
+    assert.equal(
+      (await readOnly.findByText('paste'))
+        .closest('[role="menuitem"]')
+        ?.getAttribute('aria-disabled'),
+      'true'
+    );
+  });
+
+  it('disables Paste into the copied folder itself or one of its descendants', async () => {
+    cleanup();
+    const source = entry('folder', {
+      path: '/root/folder',
+      isFile: false,
+      isDirectory: true,
+    });
+    const destination = entry('child', {
+      path: '/root/folder/child',
+      isFile: false,
+      isDirectory: true,
+    });
+    const { findByText } = renderMenu(
+      { x: 0, y: 0, entry: destination },
+      {},
+      { overrides: { clipboardEntry: source } }
+    );
+    assert.equal(
+      (await findByText('paste'))
+        .closest('[role="menuitem"]')
+        ?.getAttribute('aria-disabled'),
+      'true'
+    );
   });
 });

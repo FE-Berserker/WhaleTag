@@ -12,9 +12,7 @@ import type { FileCellData } from './file-cell';
 /**
  * Virtualized vertical stack of `<EntryCard>`s, used by the Kanban columns and
  * the Matrix quadrants — the two places where a single stage/quadrant can hold
- * hundreds of cards. The horizontal trays (Matrix `UntaggedTray`, Gantt Triage)
- * are thin capped strips that already scroll horizontally, so they stay on the
- * plain `entries.map` path.
+ * hundreds of cards. Horizontal trays use the one-row Grid in EntryCardStrip.
  *
  * P0-4② (perf audit): the memo on `<EntryCard>` (P0-4①) already stops unrelated
  * re-renders from rebuilding the cards; this component additionally caps how

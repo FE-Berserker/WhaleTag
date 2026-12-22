@@ -30,6 +30,7 @@ import { useFileListCellData } from './file-list/useFileListCellData';
 import { useFileListSettings } from './file-list/useFileListSettings';
 import { useFileListNotice } from './file-list/useFileListNotice';
 import { useFileListDialogs } from './file-list/useFileListDialogs';
+import { useFileListClipboard } from './file-list/useFileListClipboard';
 import { useSidecarRecovery } from './file-list/useSidecarRecovery';
 import { useVisibleEntries } from './file-list/useVisibleEntries';
 import { useFileListOpenEntry } from './file-list/useFileListOpenEntry';
@@ -214,8 +215,6 @@ function FileList() {
   const {
     renameTarget,
     setRenameTarget,
-    copyTarget,
-    setCopyTarget,
     packageOpen,
     setPackageOpen,
     createKind,
@@ -227,8 +226,13 @@ function FileList() {
     startInlineRename,
     cancelInlineRename,
     commitInlineRename,
-    handleCopyConfirm,
-  } = useFileListDialogs({ io: { renameEntry, copyEntry }, showNotice });
+  } = useFileListDialogs({ io: { renameEntry }, showNotice });
+  const { clipboardEntry, copyToClipboard, pasteFromClipboard } =
+    useFileListClipboard({
+      io: { copyEntry },
+      copySuffix: t('copySuffix'),
+      showNotice,
+    });
   const handleRecoverSidecar = useSidecarRecovery({ refresh, showNotice, t });
   // Context menu: entry === null means a right-click on blank space.
   const [ctxMenu, setCtxMenu] = useState<{
@@ -508,7 +512,7 @@ function FileList() {
       onCreateTagged,
       onMoreFileActions: handleMoreFileActions,
     },
-    setters: { onCopy: setCopyTarget, onRename: setRenameTarget },
+    setters: { onCopy: copyToClipboard, onRename: setRenameTarget },
     lookups: { resolveEntry, entryIndex },
     layout: {
       columnWidths,
@@ -715,15 +719,12 @@ function FileList() {
       <FileListDialogs
         t={t}
         renameTarget={renameTarget}
-        copyTarget={copyTarget}
         createKind={createKind}
         createWithTag={createWithTag}
         packageOpen={packageOpen}
         packageDefaultName={basename(currentDirectoryPath) || 'archive'}
         onRenameConfirm={handleRenameConfirm}
         onRenameClose={() => setRenameTarget(null)}
-        onCopyConfirm={handleCopyConfirm}
-        onCopyClose={() => setCopyTarget(null)}
         onCreateConfirm={handleCreateConfirm}
         onCreateClose={() => setCreateKind(null)}
         onCreateWithTagConfirm={commands.handleCreateTagged}
@@ -749,7 +750,9 @@ function FileList() {
         showNotice={showNotice}
         setCreateKind={setCreateKind}
         setPackageOpen={setPackageOpen}
-        setCopyTarget={setCopyTarget}
+        clipboardEntry={clipboardEntry}
+        copyToClipboard={copyToClipboard}
+        pasteFromClipboard={pasteFromClipboard}
         setRenameTarget={setRenameTarget}
         refresh={refresh}
         visible={visible}

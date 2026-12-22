@@ -361,6 +361,25 @@ describe('GanttView #2: Triage', () => {
     );
   });
 
+  it('virtualizes a large Triage tray instead of mounting every card', () => {
+    const entries = Array.from({ length: 120 }, (_, i) =>
+      entry(`triage-${String(i).padStart(3, '0')}.txt`)
+    );
+    const { container } = renderGantt(makeData(entries, new Map()));
+    const triage = container.querySelector('[data-testid="gantt-triage"]');
+    assert.ok(triage, 'Triage should render');
+    const mounted = triage.querySelectorAll('[data-entry-path]');
+    assert.ok(mounted.length > 0, 'the first visible cards are mounted');
+    assert.ok(
+      mounted.length < 20,
+      `expected a viewport-sized window, mounted ${mounted.length} / ${entries.length}`
+    );
+    assert.ok(
+      triage.querySelector('[data-entry-path="/root/triage-119.txt"]') === null,
+      'far-offscreen cards stay unmounted'
+    );
+  });
+
   it('shows the read-only lock icon in Triage when readOnly', () => {
     const entries = [entry('a.txt')];
     const tags = new Map<string, string[]>([['/root/a.txt', []]]);

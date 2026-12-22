@@ -59,6 +59,7 @@
 - 行 / 多选 / 空白 / 目录树节点 / 位置条目 — 各自适用的子集
 - 「在资源管理器中打开」 = `shell.showItemInFolder` / macOS `open -R <path>`(Win10+ 会高亮 + 选中文件)
 - 「Open With…」子菜单列出所有匹配扩展 + 系统应用
+- 「复制 / 粘贴」= 应用内文件 / 文件夹剪贴板:[useFileListClipboard.ts](../src/renderer/components/file-list/useFileListClipboard.ts) 的「复制」只记录源条目,不写 OS 剪贴板、不弹命名框;随后在目标文件夹或当前目录空白处右键「粘贴」才执行 `fs:copy`。目标目录先经 `fs:listDirectory` 读取,同目录粘贴或目标同名时自动使用 `copySuffix` 与 `nextAvailableName` 生成空闲名,不覆盖已有条目;粘贴后源条目保留在应用内剪贴板,可重复粘贴。复制在只读位置仍可用,粘贴受目标位置只读闸约束;源已消失、目标是源文件夹自身子树、目标越界或发生重名竞态时,主进程错误原样上报且不覆盖数据。
 - 「复制路径」 = `navigator.clipboard.writeText(entry.path)`(OS-native 绝对路径;粘贴到 Finder / 资源管理器 / 终端均可) —— 主列表 [EntryContextMenu](../src/renderer/components/EntryContextMenu.tsx) 单文件分支与目录树 [DirectoryTree](../src/renderer/components/DirectoryTree.tsx) 的节点右键菜单（实现在 [directory-tree/](../src/renderer/components/directory-tree/) 的 `TreeMenus.tsx` 与 `useDirectoryTreeActions.ts`）都提供;目录树的菜单额外挂本地 Snackbar(底部左侧)反馈成功 / 失败,使用 i18n key `copyPathDone` / `clipboardUnavailable`
 
 ## 5. 目录导航历史

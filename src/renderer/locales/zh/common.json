@@ -300,6 +300,7 @@
   "dontSave": "不保存",
   "noRowToRename": "无可重命名的行 — 请先点击文件或按 ↑↓ 选中一行。",
   "copy": "复制",
+  "paste": "粘贴",
   "move": "移动",
   "delete": "删除",
   "confirmDelete": "删除「{{name}}」?此操作不可撤销。",

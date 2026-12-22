@@ -1,9 +1,12 @@
-import { useMemo } from 'react';
 import { Box, Typography } from '@mui/material';
 import { useDrag } from 'react-dnd';
-import { DND_TYPE_FILE, type FileDragItem } from '-/services/dnd';
+import { DND_TYPE_FILE } from '-/services/dnd';
 import type { DirEntry } from '../../../shared/ipc-types';
-import { lookupEntryIndex, type FileCellData } from '-/components/file-cell';
+import {
+  buildFileDragItem,
+  lookupEntryIndex,
+  type FileCellData,
+} from '-/components/file-cell';
 import ThumbIcon from '-/components/ThumbIcon';
 import type { CalendarEntryContext } from '-/components/CalendarEntryMenu';
 import { ENTRY_THUMB } from './constants';
@@ -22,8 +25,7 @@ export function CalendarEntryItem({
   entryTimeLabel?: (entry: DirEntry) => string | null;
   showTimeLabel?: boolean;
 }) {
-  const { entries, onOpen, onSelectRow, isSelected, thumbCache, t, selectedPaths, readOnly } =
-    data;
+  const { onOpen, onSelectRow, isSelected, thumbCache, t, selectedPaths, readOnly } = data;
   const selected = isSelected(entry);
   // H.24 P1-6: HH:MM only renders in modified grouping (undefined otherwise).
   const timeLabel = entryTimeLabel?.(entry) ?? null;
@@ -32,29 +34,16 @@ export function CalendarEntryItem({
   // H.24 P1-5: drag source — drag this entry (or, if it's selected, the whole
   // selection) onto another day cell to re-date it. Mirrors Row.tsx's item shape
   // so the DayCell drop target (and FileList folder-drop) accept it identically.
-  const dragItem = useMemo<FileDragItem>(() => {
-    if (selectedPaths?.has(entry.path)) {
-      const paths: string[] = [];
-      const names: string[] = [];
-      for (const e of entries) {
-        if (selectedPaths.has(e.path)) {
-          paths.push(e.path);
-          names.push(e.name);
-        }
-      }
-      return { paths, names };
-    }
-    return { paths: [entry.path], names: [entry.name] };
-  }, [selectedPaths, entries, entry.path, entry.name]);
-
   const [{ isDragging }, dragRef] = useDrag(
     () => ({
       type: DND_TYPE_FILE,
-      item: dragItem,
+      // Read the live selection only when the drag starts; memoizing on the
+      // in-place Set would retain a stale multi-file payload.
+      item: () => buildFileDragItem(entry, selectedPaths),
       collect: (monitor) => ({ isDragging: monitor.isDragging() }),
       canDrag: () => !readOnly,
     }),
-    [dragItem, readOnly]
+    [entry, selectedPaths, readOnly]
   );
 
   // Single-click selects (consistent with list/grid/gallery); double-click

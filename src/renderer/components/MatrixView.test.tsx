@@ -316,6 +316,24 @@ describe('MatrixView #1: structure', () => {
       'empty hint should replace the card strip'
     );
   });
+
+  it('virtualizes a large untagged tray instead of mounting every card', () => {
+    cleanup();
+    const entries = Array.from({ length: 120 }, (_, i) =>
+      entry(`untagged-${String(i).padStart(3, '0')}.txt`)
+    );
+    const { container } = renderMatrix(makeData(entries, new Map()));
+    const mounted = container.querySelectorAll('[data-entry-path]');
+    assert.ok(mounted.length > 0, 'the first visible cards are mounted');
+    assert.ok(
+      mounted.length < 20,
+      `expected a viewport-sized window, mounted ${mounted.length} / ${entries.length}`
+    );
+    assert.ok(
+      container.querySelector('[data-entry-path="/root/untagged-119.txt"]') === null,
+      'far-offscreen cards stay unmounted'
+    );
+  });
 });
 
 // ---------------------------------------------------------------------

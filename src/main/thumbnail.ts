@@ -263,7 +263,7 @@ async function doGenerateThumbnail(filePath: string): Promise<void> {
     }
 
     await fsp.mkdir(path.dirname(target), { recursive: true });
-    await atomicWriteBytes(target, buf);
+    await atomicWriteBytes(target, buf, { sweepScope: 'directory' });
     generatedFrom.set(filePath, { mtimeMs: srcMtime, size: srcSize });
     if (generatedFrom.size > GENERATED_FROM_MAX) {
       const oldest = generatedFrom.keys().next().value;

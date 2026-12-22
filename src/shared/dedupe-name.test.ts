@@ -36,4 +36,10 @@ describe('nextAvailableName', () => {
       'archive.tar (1).gz'
     );
   });
+
+  it('optionally folds case for Windows and macOS name collisions', () => {
+    const taken = new Set(['A.TXT', 'A (1).TXT']);
+    assert.equal(nextAvailableName('a.txt', taken, true), 'a (2).txt');
+    assert.equal(nextAvailableName('a.txt', taken), 'a.txt');
+  });
 });

@@ -1,16 +1,20 @@
-import { memo, useMemo, useRef } from 'react';
+import { memo, useRef } from 'react';
 import { useDrag, useDrop } from 'react-dnd';
 import { Box, Card, Typography } from '@mui/material';
 
 import type { DirEntry } from '../../shared/ipc-types';
 import {
   DND_TYPE_FILE,
-  type FileDragItem,
   DND_TYPE_TAG,
   type TagDragItem,
 } from '-/services/dnd';
 import { stripTagsFromName } from '-/services/tags';
-import { lookupEntryIndex, type FileCellData } from '-/components/file-cell';
+import {
+  buildFileDragItem,
+  lookupEntry,
+  lookupEntryIndex,
+  type FileCellData,
+} from '-/components/file-cell';
 import ThumbIcon from '-/components/ThumbIcon';
 import EntryTagChips from '-/components/EntryTagChips';
 import { EMPTY_ARR } from '-/constants';
@@ -72,51 +76,36 @@ function EntryCardBase({
     onDropTag,
   } = data;
 
-  // H.25 P1-1: prefer the parent's `selectedPaths` Set (O(1) lookup, stable
-  // identity across renders) over recomputing `entries.filter(isSelected)`
-  // per card every render — that was the O(N²) hot spot on large boards
-  // (every visible card walks the whole entry list). The Set is the same one
-  // Row uses for its dragItem memo; both views now share one source of truth.
+  // Prefer the parent's selected-path Set for O(1) membership checks. The
+  // complete payload is deliberately NOT built here: doing so once per visible
+  // selected card made every render walk the whole directory.
   const selected = data.selectedPaths?.has(entry.path) ?? isSelected(entry);
-  const dragItem = useMemo<FileDragItem>(() => {
-    if (!selected) return { paths: [entry.path], names: [entry.name] };
-    if (data.selectedPaths) {
-      // O(visible) walk, but the Set membership check itself is O(1); the
-      // pre-P0 filter+map allocated two arrays per card every render.
-      const paths: string[] = [];
-      const names: string[] = [];
-      for (const e of data.entries) {
-        if (data.selectedPaths.has(e.path)) {
-          paths.push(e.path);
-          names.push(e.name);
-        }
-      }
-      return { paths, names };
-    }
-    // Fallback (pre-P0-4): no `selectedPaths` was wired — keep the old
-    // behavior so callers that omit it don't regress.
-    const sel = data.entries.filter(isSelected);
-    return {
-      paths: sel.map((e) => e.path),
-      names: sel.map((e) => e.name),
-    };
-  }, [
-    data.selectedPaths,
-    data.entries,
-    entry.path,
-    entry.name,
-    selected,
-    isSelected,
-  ]);
+  const resolveEntry =
+    data.resolveEntry ?? ((path: string) => lookupEntry(data, path));
 
+  // Standalone/legacy card hosts expose entries + isSelected instead of the
+  // FileList Set. Build their Set only for an actual drag gesture, preserving
+  // multi-select behavior without paying a directory walk on every render.
+  const selectedPathsForDrag = (): ReadonlySet<string> => {
+    if (data.selectedPaths) return data.selectedPaths;
+    const dragged = selected
+      ? data.entries.filter((candidate) => isSelected(candidate))
+      : [entry];
+    return new Set(dragged.map((candidate) => candidate.path));
+  };
+
+  // Resolve the selection lazily when dragging starts. Besides removing the
+  // render-time directory walk, this observes FileList's in-place Set updates
+  // instead of caching a stale payload. The host resolver is Map-backed; the
+  // lookupEntry fallback is only for standalone/legacy hosts.
   const [{ isDragging }, dragRef] = useDrag(
     () => ({
       type: DND_TYPE_FILE,
-      item: dragItem,
+      item: () => buildFileDragItem(entry, selectedPathsForDrag(), resolveEntry),
       canDrag: () => !readOnly,
       collect: (monitor) => ({ isDragging: monitor.isDragging() }),
     }),
-    [dragItem, readOnly]
+    [entry, data, resolveEntry, readOnly, selected, isSelected]
   );
 
   // Tag-drop target on the card itself. Mirrors the list/grid row pattern

@@ -117,6 +117,31 @@ describe('view render discipline', () => {
     );
   });
 
+  it('EntryCard builds its drag payload only when dragging starts', () => {
+    const source = read('EntryCard.tsx');
+    assert.match(
+      source,
+      /item:\s*\(\)\s*=>\s*buildFileDragItem\(/,
+      'react-dnd must invoke the shared lazy payload factory'
+    );
+    assert.doesNotMatch(
+      source,
+      /const\s+dragItem\s*=\s*useMemo/,
+      'a render-time payload walks the directory once per selected card'
+    );
+  });
+
+  it('DirectoryTree gives react-window a memoised row-props bag', () => {
+    const source = read('DirectoryTree.tsx');
+    assert.match(source, /const\s+treeRowProps\s*=\s*useMemo\(/);
+    assert.match(source, /rowProps=\{treeRowProps\}/);
+    assert.doesNotMatch(
+      source,
+      /rowProps=\{\s*\{/,
+      'an inline bag re-renders every visible row on unrelated updates'
+    );
+  });
+
   it('the list date format reaches the grid and the properties tray', () => {
     // P2-7: Row already honoured `listDateFormat`; the grid cell and the tray's
     // "modified" row emitted absolute time regardless of the setting. The

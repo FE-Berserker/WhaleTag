@@ -40,10 +40,72 @@ export interface DayCellProps {
   showLunar?: boolean;
 }
 
-// P2-6: memoized. A month grid renders up to 42 cells and the week timeline
-// 168; the parent re-renders on every cursor/selection/thumbnail tick. With
-// stable inputs (`day` from the `calendarDays` memo, `entries` from the bucket
-// map — or the shared `EMPTY_ENTRIES`) an unchanged cell now skips entirely.
+const DATA_KEYS = [
+  't',
+  'readOnly',
+  'onCreateTagged',
+  'entries',
+  'resolveEntry',
+  'entryIndex',
+  'onSetEntryDateTag',
+  'onSetEntryDateTags',
+  'onOpen',
+  'onSelectRow',
+] as const;
+
+function sameEntries(a: DirEntry[], b: DirEntry[]): boolean {
+  return a === b || (a.length === b.length && a.every((entry, i) => entry === b[i]));
+}
+
+/**
+ * Compare only the data this cell and its entry rows actually consume. The
+ * parent rebuilds the FileCellData bag for unrelated tag/filter state; default
+ * memo comparison would then re-render every day even when its visible rows,
+ * handlers and drop behavior are unchanged. Selection ticks re-render the
+ * cells because the selected-path Set is mutated in place.
+ */
+export function dayCellPropsEqual(prev: DayCellProps, next: DayCellProps): boolean {
+  if (
+    prev.day.key !== next.day.key ||
+    prev.day.inCurrentMonth !== next.day.inCurrentMonth ||
+    prev.day.date.getTime() !== next.day.date.getTime() ||
+    prev.showEmptyHint !== next.showEmptyHint ||
+    prev.showEntryTime !== next.showEntryTime ||
+    prev.onOpenCalendarMenu !== next.onOpenCalendarMenu ||
+    prev.entryTimeLabel !== next.entryTimeLabel ||
+    prev.showLunar !== next.showLunar ||
+    !sameEntries(prev.entries, next.entries)
+  ) {
+    return false;
+  }
+
+  const a = prev.data;
+  const b = next.data;
+  if (a === b) return true;
+  for (const key of DATA_KEYS) {
+    if (a[key] !== b[key]) return false;
+  }
+
+  // selectedPaths is a live Set mutated in place. isSelected is recreated on
+  // each selection tick, but both the old and new closures read that same Set;
+  // calling both cannot reconstruct the previous selected bit. Re-render the
+  // visible day cells on a selection tick instead of returning stale styling.
+  if (a.isSelected !== b.isSelected || a.selectedPaths !== b.selectedPaths) {
+    return false;
+  }
+
+  if (a.thumbCache !== b.thumbCache) {
+    for (const entry of prev.entries) {
+      const key = `${entry.path}|${entry.modified}`;
+      if (a.thumbCache.get(key) !== b.thumbCache.get(key)) return false;
+    }
+  }
+  return true;
+}
+
+// P2-6: memoized with domain-aware comparison. A month grid renders up to 42
+// cells and the week timeline 168; unrelated parent data-bag rebuilds no longer
+// invalidate every cell, while selection/thumbnail/handler changes still do.
 export const DayCell = memo(function DayCell({
   day,
   entries,
@@ -261,4 +323,4 @@ export const DayCell = memo(function DayCell({
       </Menu>
     </Box>
   );
-});
+}, dayCellPropsEqual);

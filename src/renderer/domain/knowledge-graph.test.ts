@@ -4,6 +4,8 @@ import {
   buildGraph,
   layoutGraph,
   nodeSize,
+  resolveCollisions,
+  type CollisionStats,
   type MindMapEntry,
   type MindMapGraph,
   type MindMapDirectoryNode,
@@ -470,6 +472,41 @@ describe('layoutGraph', () => {
       path: '/root/long',
     });
     assert.ok(sz.w <= 200, `long directory name width ${sz.w} should be capped at 200`);
+  });
+  it('uses spatial candidates instead of scanning every pair in a sparse graph', () => {
+    const nodes = Array.from({ length: 400 }, (_, i) => ({
+      id: `file:/root/f${i}.txt`,
+      kind: 'file' as const,
+      name: `f${i}.txt`,
+      path: `/root/f${i}.txt`,
+      ext: 'txt',
+    }));
+    const pos = new Map(
+      nodes.map((node, i) => [
+        node.id,
+        { x: (i % 20) * 500, y: Math.floor(i / 20) * 500 },
+      ])
+    );
+    const stats: CollisionStats = { pairChecks: -1 };
+    resolveCollisions(pos, nodes, { stats });
+    assert.equal(stats.pairChecks, 0, 'distant nodes need no AABB pair checks');
+  });
+
+  it('finds overlaps across a spatial-cell boundary', () => {
+    const nodes = [0, 1].map((i) => ({
+      id: `file:/root/f${i}.txt`,
+      kind: 'file' as const,
+      name: `f${i}.txt`,
+      path: `/root/f${i}.txt`,
+      ext: 'txt',
+    }));
+    const width = nodeSize(nodes[0]).w + 16;
+    const pos = new Map([
+      [nodes[0].id, { x: width - 0.1, y: 50 }],
+      [nodes[1].id, { x: width + 0.1, y: 50 }],
+    ]);
+    resolveCollisions(pos, nodes);
+    assertNoOverlap({ nodes, edges: [] }, pos);
   });
 });
 

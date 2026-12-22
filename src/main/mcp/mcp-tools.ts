@@ -56,6 +56,11 @@ import { requestLocationAddition } from './mcp-location-requests';
 import { createSmartTagCatalog } from './mcp-smart-tag-catalog';
 import { flushKnownRootsWrites, rememberPickedRoot } from '../known-roots';
 import { canonicalPathKey, foldPath, isSameOrDescendantPath } from '../path-fold';
+import {
+  fileIndexExists,
+  syncIndexAfterWrite as refreshIndexAfterWrite,
+  type IndexWriteSync,
+} from '../index-write-sync';
 
 /**
  * Tool surface exposed to external AI clients over the local MCP server
@@ -268,10 +273,6 @@ const NO_FULLTEXT_INDEX =
   'this location has no full-text index yet. Call whale_build_fulltext with ' +
   'this rootPath first';
 
-function fileIndexExists(rootPath: string): boolean {
-  return existsSync(path.join(rootPath, '.whale', 'index.db'));
-}
-
 /**
  * The on-disk-cased absolute form of `target`. Index rows are stored under
  * the exact spelling the indexer saw (`files.path` is a case-sensitive
@@ -413,46 +414,6 @@ function settleNote(
   };
 }
 
-/** One location's file/tag index state after a write tool ran. */
-type IndexSync = {
-  rootPath: string;
-  status: 'refreshed' | 'error';
-  /** How many changed paths were re-checked. */
-  paths: number;
-  error?: string;
-};
-
-/**
- * `root`-relative forward-slash path of `target`, or null when outside.
- *
- * The indexer stores a file under the spelling the full walk used: that walk
- * never descends into a linked FOLDER, so rows behind such a link live under
- * the real folder, while a linked FILE is recorded under the link's own name.
- * So the folder part of the target is resolved and the final name is kept as
- * given. A target that is already gone (delete, move) still has its folder.
- */
-function relativeUnder(root: string, target: string): string | null {
-  const real = (p: string): string => {
-    try {
-      return realpathSync.native(p);
-    } catch {
-      return p;
-    }
-  };
-  const resolvedTarget = path.join(real(path.dirname(target)), path.basename(target));
-  for (const [r, t] of [
-    [real(root), resolvedTarget],
-    [root, target],
-  ]) {
-    if (!isSameOrDescendantPath(r, t)) continue;
-    const rel = path.relative(r, t);
-    if (rel && !rel.startsWith('..') && !path.isAbsolute(rel)) {
-      return rel.split(path.sep).join('/');
-    }
-  }
-  return null;
-}
-
 /**
  * Bring the file/tag index back in line with what a write tool just changed,
  * before the tool answers. The dir-watcher would get there on its own ~2 s
@@ -468,35 +429,12 @@ function relativeUnder(root: string, target: string): string | null {
  * `touched` must be on-disk-cased (see {@link casedPath}) and captured
  * before a move/delete removes the source.
  */
-async function syncIndexAfterWrite(touched: readonly string[]): Promise<IndexSync[]> {
-  const out: IndexSync[] = [];
-  if (touched.length === 0) return out;
-  for (const rootPath of rawRoots) {
-    if (!fileIndexExists(rootPath)) continue;
-    const rels: string[] = [];
-    for (const p of touched) {
-      const rel = relativeUnder(rootPath, p);
-      if (rel) rels.push(rel);
-    }
-    if (rels.length === 0) continue;
-    try {
-      await request('index:refreshPaths', { rootPath, paths: rels });
-      out.push({ rootPath, status: 'refreshed', paths: rels.length });
-    } catch (e) {
-      console.warn(`[mcp] file/tag index refresh after a write failed for ${rootPath}:`, e);
-      out.push({
-        rootPath,
-        status: 'error',
-        paths: rels.length,
-        error: e instanceof Error ? e.message : String(e),
-      });
-    }
-  }
-  return out;
+async function syncIndexAfterWrite(touched: readonly string[]): Promise<IndexWriteSync[]> {
+  return refreshIndexAfterWrite(touched, rawRoots);
 }
 
 /** `indexSync` only when there is something to report. */
-function withIndexSync(sync: IndexSync[]): { indexSync?: IndexSync[] } {
+function withIndexSync(sync: IndexWriteSync[]): { indexSync?: IndexWriteSync[] } {
   return sync.length > 0 ? { indexSync: sync } : {};
 }
 

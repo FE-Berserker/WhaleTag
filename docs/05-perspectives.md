@@ -19,7 +19,7 @@
 | `mapique` | active | MapiqueView | Leaflet 地图 + 右侧详情托盘 |
 | `folderviz` | active | FolderVizView | 4 图:tree / radial / treemap / sunburst(复用 Provider 递归结果,前端重建嵌套树);图表数据、图表选项、工具栏、节点右键菜单与各个 hook 在 [folder-viz/](../src/renderer/components/folder-viz/) 下,`FolderVizView.tsx` 只做数据投影、编排与组装(293 行) |
 | `tagcloud` | active | TagCloudView | echarts-wordcloud,字号按文件数 sqrt;字号自适应跟随**当前**图表容器(回调 ref + `ResizeObserver`,加载 / 空态 / matrix 互换时重新挂到新元素),prefs 每次变化只写一次(200ms 防抖),切位置 / 卸载时立即 flush;数据、两套 option、偏好、字号、图片动作、事件、工具栏与右键菜单在 [tag-cloud/](../src/renderer/components/tag-cloud/) 下,`TagCloudView.tsx` 只做编排与组装(270 行) |
-| `knowledge-graph` | active | KnowledgeGraphView | xyflow（react-flow v12）标签↔文件二部图；导出 save / save-as / copy；被拖动节点的位置按 location 持久化到 `whale.kg.<id>`，其余节点继续跟随自动布局；拖拽只重算节点位置，不重跑力导向布局 |
+| `knowledge-graph` | active | KnowledgeGraphView | xyflow（react-flow v12）标签↔文件二部图；导出 save / save-as / copy；被拖动节点的位置按 location 持久化到 `whale.kg.<id>`，其余节点继续跟随自动布局；拖拽只重算节点位置，不重跑力导向布局；自动布局用空间哈希只比较邻近节点的碰撞，避免逐轮全量两两检测 |
 | `workbench` | active(条件) | [ShareBoard](../src/renderer/components/ShareBoard.tsx) | 位置级工作台:位置参与 Windows 文件夹共享时才提供([docs/22 §6](./22-win-share.md)),不是文件视角 |
 | `mindmap` | **legacy** | (无对应视图) | 旧 `ViewMode = 'mindmap'` 迁移为 `knowledge-graph` |
 | `kanban` / `matrix` | **legacy 字面量** | (无对应视图) | 通过 `migrateViewMode` 映射为 `task` |
@@ -47,7 +47,8 @@
 
 - 列头右键:新建文件夹 / 文件(自动打该阶段标签) + 管理阶段(打开 `WorkflowManagerDialog`)
 - 卡片右键:`KanbanEntryMenu` 领域菜单(移动阶段 / 优先级 / 期间 / 编辑标签 / 打开 / 删除 / 更多文件操作)
-- 多选拖拽:一组选中一起移动到目标阶段(由 `EntryCard.dragItem.paths` 携带所有选中 path)
+- 多选拖拽:一组选中一起移动到目标阶段(拖拽开始才构造携带所有选中 path 的载荷)
+- 列体用 `EntryCardStack` 纵向虚拟化;Matrix 未打标托盘与 Gantt 收件箱用 `EntryCardStrip` 横向虚拟化,只挂载视口附近卡片
 - 拖 `period:` chip 到卡片 → 弹 `PeriodTagDialog`
 - 无阶段空态（`kanbanNoStages`）在**所有 hooks 之后**渲染，避免删光最后一个 stage 时 hooks 数变化；空态下 `WorkflowManagerDialog` 保持挂载，可就地补回阶段。
 

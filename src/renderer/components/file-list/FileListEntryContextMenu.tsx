@@ -37,7 +37,9 @@ export interface FileListEntryContextMenuProps {
   ) => void;
   setCreateKind: (kind: 'folder' | 'file' | null) => void;
   setPackageOpen: (open: boolean) => void;
-  setCopyTarget: (entry: DirEntry | null) => void;
+  clipboardEntry: DirEntry | null;
+  copyToClipboard: (entry: DirEntry) => void;
+  pasteFromClipboard: (destDirPath: string) => Promise<void>;
   setRenameTarget: (entry: DirEntry | null) => void;
   refresh: () => Promise<void>;
   visible: DirEntry[];
@@ -60,7 +62,9 @@ export default function FileListEntryContextMenu({
   showNotice,
   setCreateKind,
   setPackageOpen,
-  setCopyTarget,
+  clipboardEntry,
+  copyToClipboard,
+  pasteFromClipboard,
   setRenameTarget,
   refresh,
   visible,
@@ -92,6 +96,7 @@ export default function FileListEntryContextMenu({
       thumbCacheClear={() => thumbCache.current.clear()}
       showError={(msg) => showNotice(msg)}
       setCreateKind={setCreateKind}
+      currentDirectoryPath={currentDirectoryPath}
       refresh={refresh}
       // Manual refresh covers the tree's loaded folders as well, so one
       // click re-reads both panes instead of leaving the tree a beat behind.
@@ -173,7 +178,9 @@ export default function FileListEntryContextMenu({
       // DirectoryTree (tree folders) — both stay out of scope here.
       onAddTag={onAddTag}
       onRemoveTag={onRemoveTag}
-      setCopyTarget={setCopyTarget}
+      clipboardEntry={clipboardEntry}
+      copyToClipboard={copyToClipboard}
+      pasteFromClipboard={pasteFromClipboard}
       handleMove={commands.handleMove}
       setRenameTarget={setRenameTarget}
       handleDelete={commands.handleDelete}

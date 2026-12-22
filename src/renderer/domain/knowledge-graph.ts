@@ -228,31 +228,84 @@ export function nodeSize(node: MindMapNode): { w: number; h: number } {
   return { w: Math.min(200, Math.max(64, w)), h: 22 + 4 }; // padding 3+3 + content + shadow
 }
 
+export interface CollisionStats {
+  /** AABB checks actually performed (diagnostics / complexity regression tests). */
+  pairChecks: number;
+}
+
 /**
- * Push apart any pair of overlapping node boxes along their shallowest axis,
- * iterating until stable (or `iterations` is hit). Mutates `pos`. Deterministic:
- * fixed traversal order and no randomness, so the same input always settles the
- * same way. O(n²·iterations) — fine for a directory's worth of nodes.
+ * Push apart overlapping node boxes along their shallowest axis. A spatial
+ * hash limits the inner loop to neighbouring boxes instead of checking every
+ * pair on every iteration. Cells are sized from the largest box + gap, so the
+ * 3×3 neighbourhood is a conservative broad phase: no overlapping pair can
+ * be skipped. Moved nodes are re-indexed immediately; any movement triggers
+ * another pass, therefore a no-movement pass still proves global separation.
+ * Candidate ids stay in node order, keeping the result deterministic.
  */
 export function resolveCollisions(
   pos: Map<string, XY>,
   nodes: readonly MindMapNode[],
-  options: { iterations?: number; gap?: number } = {}
+  options: { iterations?: number; gap?: number; stats?: CollisionStats } = {}
 ): void {
   const iterations = options.iterations ?? 150;
   const gap = options.gap ?? 16;
-  const size = new Map(nodes.map((n) => [n.id, nodeSize(n)]));
+  if (options.stats) options.stats.pairChecks = 0;
+  const points = nodes.map((n) => pos.get(n.id));
+  const sizes = nodes.map((n) => nodeSize(n));
+  let cellWidth = 1;
+  let cellHeight = 1;
+  for (const size of sizes) {
+    cellWidth = Math.max(cellWidth, size.w + gap);
+    cellHeight = Math.max(cellHeight, size.h + gap);
+  }
+
+  const cells = nodes.map(() => '');
+  const buckets = new Map<string, Set<number>>();
+  const cellKey = (p: XY): string =>
+    `${Math.floor(p.x / cellWidth)},${Math.floor(p.y / cellHeight)}`;
+  const reindex = (index: number): void => {
+    const point = points[index];
+    if (!point) return;
+    const next = cellKey(point);
+    const prior = cells[index];
+    if (prior === next) return;
+    if (prior) {
+      const bucket = buckets.get(prior);
+      bucket?.delete(index);
+      if (bucket?.size === 0) buckets.delete(prior);
+    }
+    cells[index] = next;
+    let bucket = buckets.get(next);
+    if (!bucket) {
+      bucket = new Set<number>();
+      buckets.set(next, bucket);
+    }
+    bucket.add(index);
+  };
+  for (let i = 0; i < nodes.length; i++) reindex(i);
 
   for (let it = 0; it < iterations; it++) {
     let moved = false;
     for (let i = 0; i < nodes.length; i++) {
-      const a = pos.get(nodes[i].id);
-      const sa = size.get(nodes[i].id);
+      const a = points[i];
+      const sa = sizes[i];
       if (!a || !sa) continue;
-      for (let j = i + 1; j < nodes.length; j++) {
-        const b = pos.get(nodes[j].id);
-        const sb = size.get(nodes[j].id);
+      const cx = Math.floor(a.x / cellWidth);
+      const cy = Math.floor(a.y / cellHeight);
+      const candidates = new Set<number>();
+      for (let yy = cy - 1; yy <= cy + 1; yy++) {
+        for (let xx = cx - 1; xx <= cx + 1; xx++) {
+          for (const j of buckets.get(`${xx},${yy}`) ?? []) {
+            if (j > i) candidates.add(j);
+          }
+        }
+      }
+      const ordered = [...candidates].sort((left, right) => left - right);
+      for (const j of ordered) {
+        const b = points[j];
+        const sb = sizes[j];
         if (!b || !sb) continue;
+        if (options.stats) options.stats.pairChecks += 1;
         const dx = b.x - a.x;
         const dy = b.y - a.y;
         const ox = (sa.w + sb.w) / 2 + gap - Math.abs(dx);
@@ -268,6 +321,8 @@ export function resolveCollisions(
           a.y -= push;
           b.y += push;
         }
+        reindex(i);
+        reindex(j);
       }
     }
     if (!moved) break;

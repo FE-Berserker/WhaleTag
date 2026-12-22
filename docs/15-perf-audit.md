@@ -22,7 +22,7 @@
 [mapique/MapiqueMap.tsx](../src/renderer/components/mapique/MapiqueMap.tsx) 抽 `React.memo<GeoMarker>`(组件在 [mapique/GeoMarker.tsx](../src/renderer/components/mapique/GeoMarker.tsx)),传原始 `state` 字面量(非整 `selected` Set);`selectRow`([mapique/useTraySelection.ts](../src/renderer/components/mapique/useTraySelection.ts))与 marker 点击([mapique/useMarkerHandlers.ts](../src/renderer/components/mapique/useMarkerHandlers.ts))改读 `useMapiqueData` 的 `visibleTrayEntriesRef` + `allTrayEntriesRef` + `trayIndexByPathRef`——闭包捕获的 `visibleTrayEntries` 在 `distance` 排序下每次 `moveend` 都换身份,会让所有 marker memo 失效(顺带 `findIndex` O(n)→O(1))。
 
 ### P0-4. Kanban/Matrix/Gantt 卡片 memo + 虚拟化 ✅
-① `EntryCard = memo(EntryCardBase)`,3 个 prop 全 ref-stable;`renderContextMenu` 各视图 `useCallback`(选择仍生效:`isSelected` 挂 `selectedTick`)。② 新增 [EntryCardStack.tsx](../src/renderer/components/EntryCardStack.tsx):react-window v2 `List` + `useDynamicRowHeight`,接 Kanban 列体 + Matrix 象限体。**坑**:row 不能 `memo`(v2 要函数);row 包 flex-column 让卡片 `mb:1` 算进测量高;横向 tray 不虚拟化;DnD 不受影响(drop target 是包裹 Box)。
+① `EntryCard = memo(EntryCardBase)`,拖拽载荷延迟到 drag start 构造,选中集合经 `entryIndex` O(1) 解析,不再让每张选中卡片遍历整个目录。② [EntryCardStack.tsx](../src/renderer/components/EntryCardStack.tsx) 用 react-window v2 `List` + `useDynamicRowHeight` 接 Kanban 列体与 Matrix 象限体;[EntryCardStrip.tsx](../src/renderer/components/EntryCardStrip.tsx) 用单行 `Grid` 接 Matrix 未打标托盘与 Gantt 收件箱,固定 220px 卡宽 / 148px 行高。**坑**:row / cell 不能 `memo`(v2 要函数);纵向 row 包 flex-column 让卡片 `mb:1` 算进测量高;DnD 不受影响(drop target 是包裹 Box)。
 
 ---
 

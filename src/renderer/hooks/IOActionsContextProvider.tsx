@@ -78,7 +78,11 @@ export interface IOActionsContextValue {
     destDirPath: string,
     options?: IOActionOptions
   ) => Promise<void>;
-  copyEntry: (sourcePath: string, newName: string) => Promise<void>;
+  copyEntry: (
+    sourcePath: string,
+    newName: string,
+    destDirPath?: string
+  ) => Promise<void>;
   /**
    * Delete an entry. Resolves with how it ended: `'trash'` when it went to the
    * OS Recycle Bin, `'permanent'` when it was removed for good — because the
@@ -458,10 +462,10 @@ export function IOActionsContextProvider({
   );
 
   const copyEntry = useCallback(
-    (sourcePath: string, newName: string) =>
+    (sourcePath: string, newName: string, destDirPath = currentDirectoryPath) =>
       runAndRefresh(async () => {
-        await ipcApi.copy(sourcePath, joinPath(currentDirectoryPath, newName));
-        refreshTree(currentDirectoryPath);
+        await ipcApi.copy(sourcePath, joinPath(destDirPath, newName));
+        refreshTree(destDirPath);
       }),
     [currentDirectoryPath, runAndRefresh, refreshTree]
   );

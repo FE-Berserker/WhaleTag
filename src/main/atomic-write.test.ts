@@ -184,4 +184,33 @@ describe('atomic write helpers', () => {
       await fsp.rm(dir, { recursive: true, force: true });
     }
   });
+
+  it('sweeps a thumbnail cache directory only once per session', async () => {
+    const dir = await tmpDir();
+    try {
+      const first = path.join(dir, 'first.jpg');
+      const second = path.join(dir, 'second.jpg');
+      const stale = [
+        `${first}.${process.pid}.900001.tmp`,
+        `${second}.${process.pid}.900002.tmp`,
+      ];
+      await Promise.all(stale.map((file) => fsp.writeFile(file, 'stale')));
+      await atomicWriteBytes(first, Buffer.from('first'), { sweepScope: 'directory' });
+      assert.deepEqual(
+        (await fsp.readdir(dir)).filter((name) => name.endsWith('.tmp')),
+        [],
+        'one directory sweep removes dead temps for every thumbnail target'
+      );
+
+      const leftForNextSession = `${second}.${process.pid}.900003.tmp`;
+      await fsp.writeFile(leftForNextSession, 'stale');
+      await atomicWriteBytes(second, Buffer.from('second'), { sweepScope: 'directory' });
+      assert.ok(
+        (await fsp.readdir(dir)).includes(path.basename(leftForNextSession)),
+        'the second write reuses the directory sweep instead of rescanning'
+      );
+    } finally {
+      await fsp.rm(dir, { recursive: true, force: true });
+    }
+  });
 });

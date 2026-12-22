@@ -25,6 +25,7 @@ import type { DirEntry } from '../../../shared/ipc-types';
 import type { FileCellData } from '../file-cell';
 import { NO_FOCUS } from '../focus-store';
 import type { CalendarDay } from '../../domain/calendar';
+import type { DayCellProps } from './DayCell';
 import { CurrentLocationContext } from '../../hooks/CurrentLocationContextProvider';
 import {
   DirectoryContentContext,
@@ -71,6 +72,7 @@ const DIR_CONTENT_STUB = {
 };
 
 let DayCell: typeof import('./DayCell').DayCell;
+let dayCellPropsEqual: typeof import('./DayCell').dayCellPropsEqual;
 let IOActionsContextProvider: typeof import('../../hooks/IOActionsContextProvider').IOActionsContextProvider;
 
 /** i18n stub: returns the key (or key|opts format), matching CalendarView.test. */
@@ -185,8 +187,63 @@ before(async () => {
   // the whole test process.
   globalJsdom();
   // Load MUI-backed modules only after document exists.
-  ({ DayCell } = await import('./DayCell'));
+  ({ DayCell, dayCellPropsEqual } = await import('./DayCell'));
   ({ IOActionsContextProvider } = await import('../../hooks/IOActionsContextProvider'));
+});
+
+describe('DayCell memo comparison', () => {
+  const a = entry('a.txt');
+  const base: DayCellProps = {
+    day: DAY,
+    entries: [a],
+    data: makeData([a]),
+    showEmptyHint: false,
+  };
+
+  it('ignores unrelated data-bag changes but refreshes consumed handlers', () => {
+    assert.ok(dayCellPropsEqual(base, { ...base, data: { ...base.data, activeTag: 'misc' } }));
+    assert.equal(
+      dayCellPropsEqual(base, { ...base, data: { ...base.data, onOpen: () => {} } }),
+      false
+    );
+  });
+
+  it('invalidates selection ticks, including an in-place Set mutation, and thumbnails', () => {
+    const selected = new Set<string>();
+    const previous = {
+      ...base,
+      data: {
+        ...base.data,
+        selectedPaths: selected,
+        isSelected: (e: typeof a) => selected.has(e.path),
+      },
+    };
+    selected.add(a.path);
+    assert.equal(
+      dayCellPropsEqual(previous, {
+        ...previous,
+        data: {
+          ...previous.data,
+          isSelected: (e: typeof a) => selected.has(e.path),
+        },
+      }),
+      false
+    );
+    const unrelated = new Set(['/root/other.txt']);
+    assert.equal(
+      dayCellPropsEqual(base, {
+        ...base,
+        data: {
+          ...base.data,
+          selectedPaths: unrelated,
+          isSelected: (e) => unrelated.has(e.path),
+        },
+      }),
+      false
+    );
+    const thumbCache = new Map([[`${a.path}|${a.modified}`, 'data:image/jpeg;base64,x']]);
+    assert.equal(dayCellPropsEqual(base, { ...base, data: { ...base.data, thumbCache } }), false);
+  });
 });
 
 // The right-click tests open a MUI Menu (portal + transition). Unmount after

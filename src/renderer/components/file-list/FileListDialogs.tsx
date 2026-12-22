@@ -2,15 +2,9 @@ import type { TFunction } from 'i18next';
 
 import type { DirEntry } from '../../../shared/ipc-types';
 import PromptDialog from '-/components/PromptDialog';
-import { splitNameExt } from '-/services/tags';
-
-function copyDefaultName(name: string, suffix: string): string {
-  const { base, ext } = splitNameExt(name);
-  return `${base} ${suffix}${ext || ''}`;
-}
 
 /**
- * The five name prompts `FileList` owns (rename / copy / create / create with
+ * The four name prompts `FileList` owns (rename / create / create with
  * tag / package), extracted as a presentational block during the P2 FileList
  * split. All state and the confirm handlers stay in `FileList`; this component
  * only renders the dialogs.
@@ -18,7 +12,6 @@ function copyDefaultName(name: string, suffix: string): string {
 export interface FileListDialogsProps {
   t: TFunction;
   renameTarget: DirEntry | null;
-  copyTarget: DirEntry | null;
   createKind: 'folder' | 'file' | null;
   createWithTag: { kind: 'folder' | 'file'; tag: string } | null;
   packageOpen: boolean;
@@ -26,8 +19,6 @@ export interface FileListDialogsProps {
   packageDefaultName: string;
   onRenameConfirm: (name: string) => void | Promise<void>;
   onRenameClose: () => void;
-  onCopyConfirm: (name: string) => void | Promise<void>;
-  onCopyClose: () => void;
   onCreateConfirm: (name: string) => void | Promise<void>;
   onCreateClose: () => void;
   onCreateWithTagConfirm: (name: string) => void | Promise<void>;
@@ -39,15 +30,12 @@ export interface FileListDialogsProps {
 export default function FileListDialogs({
   t,
   renameTarget,
-  copyTarget,
   createKind,
   createWithTag,
   packageOpen,
   packageDefaultName,
   onRenameConfirm,
   onRenameClose,
-  onCopyConfirm,
-  onCopyClose,
   onCreateConfirm,
   onCreateClose,
   onCreateWithTagConfirm,
@@ -64,17 +52,6 @@ export default function FileListDialogs({
         defaultValue={renameTarget?.name ?? ''}
         onConfirm={onRenameConfirm}
         onClose={onRenameClose}
-      />
-
-      <PromptDialog
-        open={copyTarget !== null}
-        title={t('copy')}
-        label={t('name')}
-        defaultValue={
-          copyTarget ? copyDefaultName(copyTarget.name, t('copySuffix')) : ''
-        }
-        onConfirm={onCopyConfirm}
-        onClose={onCopyClose}
       />
 
       <PromptDialog

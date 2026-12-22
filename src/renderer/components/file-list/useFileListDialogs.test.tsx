@@ -1,7 +1,7 @@
 /**
  * Co-located tests for the dialog state + confirm handlers extracted from
  * `FileList.tsx` into `file-list/useFileListDialogs.ts` (P2 FileList split):
- * the rename / copy / create-with-tag / package targets, the H.23 P1-4 inline
+ * the rename / create-with-tag / package targets, the H.23 P1-4 inline
  * rename, and the rule that a failed write is surfaced, never thrown.
  */
 import globalJsdom from 'global-jsdom';
@@ -36,7 +36,7 @@ function entry(name: string): DirEntry {
 const A = entry('a.txt');
 const B = entry('b.txt');
 
-const writes: Array<['rename' | 'copy', string, string]> = [];
+const writes: Array<['rename', string, string]> = [];
 const notices: Array<[string, string | undefined]> = [];
 let ioError: Error | null = null;
 
@@ -45,10 +45,6 @@ function Probe({ seen }: { seen: { current: FileListDialogs | null } }) {
     io: {
       renameEntry: async (path, newName) => {
         writes.push(['rename', path, newName]);
-        if (ioError) throw ioError;
-      },
-      copyEntry: async (path, newName) => {
-        writes.push(['copy', path, newName]);
         if (ioError) throw ioError;
       },
     },
@@ -84,7 +80,6 @@ describe('useFileListDialogs', () => {
     const { current } = mount();
     const dialogs = current();
     assert.equal(dialogs.renameTarget, null);
-    assert.equal(dialogs.copyTarget, null);
     assert.equal(dialogs.packageOpen, false);
     assert.equal(dialogs.createKind, null);
     assert.equal(dialogs.createWithTag, null);
@@ -120,26 +115,6 @@ describe('useFileListDialogs', () => {
     });
     assert.deepEqual(notices, [['disk full', undefined]]);
     assert.equal(current().renameTarget, null);
-  });
-
-  it('copies the dialog target', async () => {
-    const { current } = mount();
-    act(() => current().setCopyTarget(B));
-    await act(async () => {
-      await current().handleCopyConfirm('copy of b.txt');
-    });
-    assert.deepEqual(writes, [['copy', B.path, 'copy of b.txt']]);
-    assert.equal(current().copyTarget, null);
-  });
-
-  it('surfaces a failed copy', async () => {
-    ioError = new Error('read-only');
-    const { current } = mount();
-    act(() => current().setCopyTarget(B));
-    await act(async () => {
-      await current().handleCopyConfirm('copy of b.txt');
-    });
-    assert.deepEqual(notices, [['read-only', undefined]]);
   });
 
   it('enters and leaves inline-rename mode without writing', () => {

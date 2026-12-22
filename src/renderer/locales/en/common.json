@@ -303,6 +303,7 @@
   "dontSave": "Don't save",
   "noRowToRename": "No row to rename — click a file or press ↑↓ to focus one.",
   "copy": "Copy",
+  "paste": "Paste",
   "move": "Move",
   "delete": "Delete",
   "confirmDelete": "Delete \"{{name}}\"? This cannot be undone.",

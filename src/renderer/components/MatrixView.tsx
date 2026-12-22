@@ -22,8 +22,8 @@ import { QUADRANT_VALUES, quadrantFunctionalityOfTag, smartTagI18nKey } from '..
 import { bucketEntries, UNTAGGED_COLUMN } from '../domain/kanban';
 import { DND_TYPE_FILE, type FileDragItem } from '-/services/dnd';
 import type { FileCellData } from '-/components/file-cell';
-import EntryCard from '-/components/EntryCard';
 import EntryCardStack from '-/components/EntryCardStack';
+import EntryCardStrip from '-/components/EntryCardStrip';
 import { noTransitionMenuSlots } from './MenuNoTransition';
 import MatrixEntryMenu from './MatrixEntryMenu';
 import { useIOActionsContext } from '-/hooks/IOActionsContextProvider';
@@ -459,7 +459,7 @@ function UntaggedTray({
       ref={dropRef}
       sx={{
         flexShrink: 0,
-        maxHeight: 160,
+        maxHeight: 200,
         display: 'flex',
         flexDirection: 'column',
         borderRadius: 1,
@@ -489,19 +489,7 @@ function UntaggedTray({
         <Chip label={entries.length} size="small" variant="outlined" />
       </Box>
       {/* Horizontal tray of cards so it stays a thin strip. */}
-      <Box
-        sx={{
-          flex: 1,
-          minHeight: 0,
-          overflowX: 'auto',
-          overflowY: 'hidden',
-          display: 'flex',
-          gap: 1,
-          px: 1,
-          pb: 1,
-          alignItems: 'flex-start',
-        }}
-      >
+      <Box sx={{ flex: 1, minHeight: 0, px: 1, pb: 1 }}>
         {entries.length === 0 ? (
           <Typography
             variant="caption"
@@ -511,19 +499,12 @@ function UntaggedTray({
             {t('matrixUntaggedEmpty')}
           </Typography>
         ) : (
-          entries.map((entry) => (
-            <Box key={entry.path} sx={{ width: 220, flexShrink: 0 }}>
-              <EntryCard
-                entry={entry}
-                data={data}
-                // H.28 P0-1: same domain menu injection as the quadrant
-                // body — card right-click opens MatrixEntryMenu. `onOpenEntryMenu`
-                // is already a stable useCallback from the parent (P0-4), so it
-                // doubles as the card's renderContextMenu without a wrapper.
-                renderContextMenu={onOpenEntryMenu}
-              />
-            </Box>
-          ))
+          <EntryCardStrip
+            entries={entries}
+            data={data}
+            // Same domain menu injection as the quadrant body.
+            renderContextMenu={onOpenEntryMenu}
+          />
         )}
       </Box>
     </Box>
