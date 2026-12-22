@@ -40,6 +40,11 @@ const workerRequests: { op: string; arg: unknown }[] = [];
  * fall through to the defaults below.
  */
 const workerReplies = new Map<string, unknown>();
+const nativeDeletePrompts: unknown[] = [];
+const nativeDeleteParents: unknown[] = [];
+const browserWindows: Array<{ isDestroyed: () => boolean }> = [];
+let nativeDeleteResponse = 0;
+let nativeDeletePromptHook: (() => void | Promise<void>) | null = null;
 
 const electronStub: any = {
   app: {
@@ -48,6 +53,15 @@ const electronStub: any = {
     isPackaged: true,
   },
   ipcMain: { handle: () => undefined, on: () => undefined },
+  dialog: {
+    showMessageBox: async (...args: unknown[]) => {
+      const options = args.length === 2 ? args[1] : args[0];
+      nativeDeletePrompts.push(options);
+      nativeDeleteParents.push(args.length === 2 ? args[0] : null);
+      await nativeDeletePromptHook?.();
+      return { response: nativeDeleteResponse };
+    },
+  },
   shell: {
     // `whale_delete_files` trashes through Electron's shell API; the harness
     // simulates it with rm so the tool's own bookkeeping is what gets tested.
@@ -118,7 +132,7 @@ const electronStub: any = {
       return worker;
     },
   },
-  BrowserWindow: { getAllWindows: () => [] },
+  BrowserWindow: { getAllWindows: () => browserWindows },
 };
 
 const originalLoad = (Module as any)._load;
@@ -1402,6 +1416,7 @@ describe('mcp tool surface (file operations and approval allow path)', () => {
     const target = path.join(dir, 'trash-me.txt');
     await fs.promises.writeFile(target, 'bye', 'utf8');
     const approvalsBefore = shownApprovals.length;
+    const nativeBefore = nativeDeletePrompts.length;
     const { client } = await connectClient();
     const res = await client.callTool({
       name: 'whale_delete_files',
@@ -1413,6 +1428,7 @@ describe('mcp tool surface (file operations and approval allow path)', () => {
     assert.equal(shownApprovals.length, approvalsBefore + 1, 'deletion always asks');
     assert.equal(shownApprovals.at(-1)?.tool, 'whale_delete_files');
     assert.deepEqual(shownApprovals.at(-1)?.details, [target]);
+    assert.equal(nativeDeletePrompts.length, nativeBefore, 'trash deletion never asks to delete permanently');
     await client.close();
   });
 
@@ -1426,6 +1442,7 @@ describe('mcp tool surface (file operations and approval allow path)', () => {
       const target = path.join(dir, 'on-stick.txt');
       await fs.promises.writeFile(target, 'stay', 'utf8');
       setDriveTypeQueryForTests(async () => 2); // removable
+      const nativeBefore = nativeDeletePrompts.length;
       const { client } = await connectClient();
       try {
         const res = await client.callTool({
@@ -1435,6 +1452,7 @@ describe('mcp tool surface (file operations and approval allow path)', () => {
         assert.equal(res.isError, true);
         assert.match(textOf(res), /TRASH_UNAVAILABLE/);
         assert.equal(await fs.promises.readFile(target, 'utf8'), 'stay');
+        assert.equal(nativeDeletePrompts.length, nativeBefore, 'no implicit permanent-delete fallback');
       } finally {
         setDriveTypeQueryForTests(async () => 3);
         await client.close();
@@ -1442,10 +1460,162 @@ describe('mcp tool surface (file operations and approval allow path)', () => {
     }
   );
 
+  it(
+    'permanently deletes on a network volume only after explicit mode and native confirmation',
+    { skip: process.platform !== 'win32' },
+    async () => {
+      const dir = await fs.promises.mkdtemp(path.join(ROOT, 'delete-network-'));
+      const target = path.join(dir, 'old.iso');
+      await fs.promises.writeFile(target, 'remove', 'utf8');
+      setDriveTypeQueryForTests(async () => 4); // mapped network drive
+      const approvalsBefore = shownApprovals.length;
+      const nativeBefore = nativeDeletePrompts.length;
+      const { client } = await connectClient();
+      try {
+        const refused = await client.callTool({
+          name: 'whale_delete_files',
+          arguments: { paths: [target] },
+        });
+        assert.equal(refused.isError, true);
+        assert.match(textOf(refused), /TRASH_UNAVAILABLE/);
+        assert.equal(await fs.promises.readFile(target, 'utf8'), 'remove');
+        assert.equal(nativeDeletePrompts.length, nativeBefore, 'the default never hard-deletes');
+        const res = await client.callTool({
+          name: 'whale_delete_files',
+          arguments: { paths: [target], permanent: true },
+        });
+        assert.notEqual(res.isError, true, textOf(res));
+        const result = jsonOf<{ deleted: number; permanent: boolean; errors: unknown[] }>(res);
+        assert.equal(result.deleted, 1);
+        assert.equal(result.permanent, true);
+        assert.deepEqual(result.errors, []);
+        assert.equal(fs.existsSync(target), false);
+        assert.equal(shownApprovals.length, approvalsBefore + 2);
+        assert.match(shownApprovals.at(-1)?.summary ?? '', /Permanently delete .*cannot be undone/);
+        assert.equal(nativeDeletePrompts.length, nativeBefore + 1);
+        assert.equal(nativeDeleteParents.at(-1), null, 'no app window means a parentless native prompt');
+        const prompt = nativeDeletePrompts.at(-1) as { message: string; detail: string };
+        assert.match(prompt.message, /permanently.*cannot be undone/i);
+        assert.match(prompt.detail, /NOT go to the Recycle Bin/);
+      } finally {
+        setDriveTypeQueryForTests(async () => 3);
+        await client.close();
+      }
+    }
+  );
+
+  it('keeps the file when native permanent-delete confirmation is cancelled', async () => {
+    const dir = await fs.promises.mkdtemp(path.join(ROOT, 'delete-permanent-denied-'));
+    const target = path.join(dir, 'keep.iso');
+    await fs.promises.writeFile(target, 'stay', 'utf8');
+    const nativeBefore = nativeDeletePrompts.length;
+    nativeDeleteResponse = 1;
+    const { client } = await connectClient();
+    try {
+      const res = await client.callTool({
+        name: 'whale_delete_files',
+        arguments: { paths: [target], permanent: true },
+      });
+      assert.equal(res.isError, true);
+      assert.match(textOf(res), /DELETE_CANCELLED/);
+      assert.equal(await fs.promises.readFile(target, 'utf8'), 'stay');
+      assert.equal(nativeDeletePrompts.length, nativeBefore + 1);
+    } finally {
+      nativeDeleteResponse = 0;
+      await client.close();
+    }
+  });
+
+  it('re-checks read-only mode after the native permanent-delete prompt', async () => {
+    const dir = await fs.promises.mkdtemp(path.join(ROOT, 'delete-permanent-readonly-'));
+    const target = path.join(dir, 'keep.iso');
+    await fs.promises.writeFile(target, 'stay', 'utf8');
+    const nativeBefore = nativeDeletePrompts.length;
+    nativeDeletePromptHook = async () => {
+      await config.setMcpReadOnly(true);
+    };
+    const { client } = await connectClient();
+    try {
+      const res = await client.callTool({
+        name: 'whale_delete_files',
+        arguments: { paths: [target], permanent: true },
+      });
+      assert.equal(res.isError, true);
+      assert.match(textOf(res), /read-only mode/);
+      assert.equal(await fs.promises.readFile(target, 'utf8'), 'stay');
+      assert.equal(nativeDeletePrompts.length, nativeBefore + 1);
+    } finally {
+      nativeDeletePromptHook = null;
+      await config.setMcpReadOnly(false);
+      await client.close();
+    }
+  });
+
+  it('stops the remaining permanent deletes when read-only changes mid-batch', async () => {
+    const dir = await fs.promises.mkdtemp(path.join(ROOT, 'delete-permanent-midbatch-'));
+    const first = path.join(dir, 'first.iso');
+    const second = path.join(dir, 'second.iso');
+    await fs.promises.writeFile(first, 'first', 'utf8');
+    await fs.promises.writeFile(second, 'second', 'utf8');
+    const writeModule = await import('../services/fs-write');
+    const originalDelete = writeModule.deletePath;
+    let calls = 0;
+    writeModule.deletePath = async (...args) => {
+      await originalDelete(...args);
+      calls += 1;
+      if (calls === 1) await config.setMcpReadOnly(true);
+    };
+    const { client } = await connectClient();
+    try {
+      const res = await client.callTool({
+        name: 'whale_delete_files',
+        arguments: { paths: [first, second], permanent: true },
+      });
+      const result = jsonOf<{ deleted: number; errors: { path: string; error: string }[] }>(res);
+      assert.equal(result.deleted, 1);
+      assert.equal(fs.existsSync(first), false);
+      assert.equal(await fs.promises.readFile(second, 'utf8'), 'second');
+      assert.equal(result.errors.length, 1);
+      assert.match(result.errors[0].error, /read-only mode/);
+    } finally {
+      writeModule.deletePath = originalDelete;
+      await config.setMcpReadOnly(false);
+      await client.close();
+    }
+  });
+
+  it('sanitizes native permanent-delete names and skips destroyed parent windows', async () => {
+    const dir = await fs.promises.mkdtemp(path.join(ROOT, 'delete-permanent-display-'));
+    const target = path.join(dir, 'misleading\u202Ename.iso');
+    await fs.promises.writeFile(target, 'bye', 'utf8');
+    const destroyed = { isDestroyed: () => true };
+    const live = { isDestroyed: () => false };
+    browserWindows.push(destroyed, live);
+    const nativeBefore = nativeDeletePrompts.length;
+    const { client } = await connectClient();
+    try {
+      const res = await client.callTool({
+        name: 'whale_delete_files',
+        arguments: { paths: [target], permanent: true },
+      });
+      assert.notEqual(res.isError, true, textOf(res));
+      assert.equal(nativeDeleteParents.at(-1), live);
+      const prompt = nativeDeletePrompts.at(-1) as { message: string; detail: string };
+      assert.ok(!prompt.message.includes('\u202E'));
+      assert.ok(!prompt.detail.includes('\u202E'));
+      assert.match(prompt.message, /\uFFFD/);
+      assert.equal(nativeDeletePrompts.length, nativeBefore + 1);
+    } finally {
+      browserWindows.length = 0;
+      await client.close();
+    }
+  });
+
   it('keeps the file when the user denies a deletion', async () => {
     const dir = await fs.promises.mkdtemp(path.join(ROOT, 'delete-denied-'));
     const target = path.join(dir, 'keep-me.txt');
     await fs.promises.writeFile(target, 'stay', 'utf8');
+    const nativeBefore = nativeDeletePrompts.length;
     approval.bindApprovalTransport({
       broadcast: (req) => {
         queueMicrotask(() => approval.resolveApproval(req.reqId, false));
@@ -1465,6 +1635,14 @@ describe('mcp tool surface (file operations and approval allow path)', () => {
         'stay',
         'a denied delete keeps the file'
       );
+      const permanent = await client.callTool({
+        name: 'whale_delete_files',
+        arguments: { paths: [target], permanent: true },
+      });
+      assert.equal(permanent.isError, true);
+      assert.match(textOf(permanent), /the user denied this operation/);
+      assert.equal(nativeDeletePrompts.length, nativeBefore, 'MCP denial skips the native prompt');
+      assert.equal(await fs.promises.readFile(target, 'utf8'), 'stay');
     } finally {
       bindAutoApprovingSurface();
       await client.close();

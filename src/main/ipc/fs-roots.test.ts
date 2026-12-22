@@ -15,6 +15,7 @@ import {
 } from '../allowed-roots';
 import {
   __resetKnownRootsForTest,
+  acceptRootsFromRenderer,
   flushKnownRootsWrites,
   initKnownRoots,
   rememberPickedRoot,
@@ -38,6 +39,9 @@ const TYPED_MODULE = './typed';
 const SAVED_CACHE = new Map<string, NodeJS.Module | undefined>();
 
 type Handler = (event: unknown, ...args: unknown[]) => unknown;
+
+let networkLocationAnswer = 1;
+const networkLocationPrompts: string[] = [];
 
 interface RootsRig {
   handlers: Map<string, Handler>;
@@ -87,6 +91,14 @@ function buildRig(): RootsRig {
     ipcMain: {
       handle: (channel: string, handler: Handler) => {
         rig.handlers.set(channel, handler);
+      },
+    },
+    BrowserWindow: { fromWebContents: () => null },
+    dialog: {
+      showMessageBoxSync: (...args: unknown[]) => {
+        const options = args[0] as { message?: string };
+        networkLocationPrompts.push(options.message ?? '');
+        return networkLocationAnswer;
       },
     },
   });
@@ -148,6 +160,8 @@ describe('ipc/fs-roots', () => {
     rootA = await tmpdir();
     rootB = await tmpdir();
     stranger = await tmpdir();
+    networkLocationAnswer = 1;
+    networkLocationPrompts.length = 0;
     initKnownRoots(userData);
     setAllowedRoots([]);
     setReadOnlyRoots([]);
@@ -177,6 +191,46 @@ describe('ipc/fs-roots', () => {
   });
 
   describe('fs:setAllowedRoots', () => {
+    function stubUncRoot(unc: string, reachable: () => boolean = () => true): () => void {
+      const mutableFs = fs as unknown as {
+        realpathSync: typeof fs.realpathSync;
+        lstatSync: typeof fs.lstatSync;
+        statSync: typeof fs.statSync;
+      };
+      const originalRealpath = mutableFs.realpathSync;
+      const originalLstat = mutableFs.lstatSync;
+      const originalStat = mutableFs.statSync;
+      const isUnc = (target: fs.PathLike): boolean =>
+        String(target).toLowerCase().startsWith(unc.toLowerCase());
+      const offline = () => Object.assign(new Error('offline test server'), { code: 'ENOENT' });
+      mutableFs.realpathSync = ((target: fs.PathLike) => {
+        if (isUnc(target)) {
+          if (!reachable()) throw offline();
+          return unc;
+        }
+        return originalRealpath(target);
+      }) as typeof fs.realpathSync;
+      mutableFs.lstatSync = ((target: fs.PathLike) => {
+        if (isUnc(target)) {
+          if (!reachable()) throw offline();
+          return { isSymbolicLink: () => false, isDirectory: () => true } as fs.Stats;
+        }
+        return originalLstat(target);
+      }) as typeof fs.lstatSync;
+      mutableFs.statSync = ((target: fs.PathLike) => {
+        if (isUnc(target)) {
+          if (!reachable()) throw offline();
+          return { dev: 1, ino: 0 } as fs.Stats;
+        }
+        return originalStat(target);
+      }) as typeof fs.statSync;
+      return () => {
+        mutableFs.realpathSync = originalRealpath;
+        mutableFs.lstatSync = originalLstat;
+        mutableFs.statSync = originalStat;
+      };
+    }
+
     it('seeds the location record from the first push and registers every absolute root', async () => {
       const rig = buildRig();
       const relative = path.join('relative', 'dir');
@@ -224,7 +278,7 @@ describe('ipc/fs-roots', () => {
       assert.equal(isConfiguredRoot(rootB), true);
     });
 
-    it('accepts a UNC network location remembered by main after seeding', async () => {
+    it('accepts a UNC network location remembered by main after seeding', { skip: process.platform !== 'win32' }, async () => {
       const rig = buildRig();
       rig.push([rootA]);
       const unc = '\\\\DESKTOP-7RT9AA7\\齿轮箱团队共享文件夹';
@@ -253,6 +307,105 @@ describe('ipc/fs-roots', () => {
         await fsp.readFile(path.join(userData, 'known-roots.json'), 'utf8')
       ) as { roots: string[] };
       assert.ok(doc.roots.includes(unc));
+    });
+
+    it('keeps a UNC root accepted when realpath changes between remember and push', { skip: process.platform !== 'win32' }, (t) => {
+      const rig = buildRig();
+      rig.push([rootA]);
+      const unc = '\\\\DESKTOP-7RT9AA7\\齿轮箱团队共享文件夹';
+      let reachable = false;
+      t.after(stubUncRoot(unc, () => reachable));
+      // A successful SMB connection does not guarantee that the first realpath
+      // is available. The later push/list must recognise the same UNC root.
+      rememberPickedRoot(unc);
+      reachable = true;
+      const warnings = captureWarnings(() => rig.push([rootA, unc]));
+      assert.doesNotThrow(() => assertWithinAllowedRoot(unc));
+
+      assert.deepEqual(warnings, []);
+      assert.deepEqual(networkLocationPrompts, [], 'an already remembered root needs no second approval');
+    });
+
+    it('accepts an existing persisted UNC root after native approval', { skip: process.platform !== 'win32' }, async (t) => {
+      // Simulate a previous install with its local-root seed already written.
+      acceptRootsFromRenderer([rootA]);
+      const rig = buildRig();
+      const unc = '\\\\DESKTOP-7RT9AA7\\齿轮箱团队共享文件夹';
+      t.after(stubUncRoot(unc));
+
+      networkLocationAnswer = 0;
+      const warnings = captureWarnings(() => rig.push([rootA, unc]));
+      assert.deepEqual(warnings, []);
+      assert.equal(isConfiguredRoot(unc), true);
+      assert.equal(networkLocationPrompts.length, 1);
+      assert.ok(networkLocationPrompts[0]?.includes(unc));
+      await flushKnownRootsWrites();
+      const doc = JSON.parse(
+        await fsp.readFile(path.join(userData, 'known-roots.json'), 'utf8')
+      ) as { roots: string[] };
+      assert.ok(doc.roots.includes(unc));
+    });
+
+    it('does not repeatedly prompt after restored UNC approval is declined', { skip: process.platform !== 'win32' }, (t) => {
+      acceptRootsFromRenderer([rootA]);
+      const rig = buildRig();
+      const unc = '\\\\DESKTOP-7RT9AA7\\齿轮箱团队共享文件夹';
+      t.after(stubUncRoot(unc));
+
+      networkLocationAnswer = 1;
+      const first = captureWarnings(() => rig.push([rootA, unc]));
+      const second = captureWarnings(() => rig.push([rootA, unc]));
+
+      assert.equal(isConfiguredRoot(unc), false);
+      assert.equal(first.length, 1);
+      assert.equal(second.length, 1);
+      assert.equal(networkLocationPrompts.length, 1);
+
+      rig.push([rootA]);
+      captureWarnings(() => rig.push([rootA, unc]));
+      assert.equal(networkLocationPrompts.length, 1, 'renderer removal/re-add cannot reset the one-shot prompt');
+
+      // The explicit network-location dialog remains available: its main-side
+      // connect handler remembers the root before the renderer pushes it again.
+      rememberPickedRoot(unc);
+      captureWarnings(() => rig.push([rootA, unc]));
+      assert.equal(networkLocationPrompts.length, 1);
+    });
+
+    it('does not offer unknown UNC roots after the first root sync', { skip: process.platform !== 'win32' }, () => {
+      const rig = buildRig();
+      rig.push([rootA]);
+      const unc = '\\\\DESKTOP-7RT9AA7\\齿轮箱团队共享文件夹';
+      networkLocationAnswer = 0;
+      const warnings = captureWarnings(() => rig.push([rootA, unc]));
+      assert.equal(warnings.length, 1);
+      assert.deepEqual(networkLocationPrompts, []);
+      assert.deepEqual(rig.watched.at(-1), [rootA]);
+    });
+
+    it('does not silently seed an unapproved UNC root on the first push', { skip: process.platform !== 'win32' }, async () => {
+      const rig = buildRig();
+      const unc = '\\\\DESKTOP-7RT9AA7\\齿轮箱团队共享文件夹';
+      networkLocationAnswer = 1;
+      const warnings = captureWarnings(() => rig.push([rootA, unc]));
+      assert.equal(warnings.length, 1);
+      assert.equal(networkLocationPrompts.length, 1);
+      assert.deepEqual(rig.watched.at(-1), [rootA]);
+      await flushKnownRootsWrites();
+      const doc = JSON.parse(
+        await fsp.readFile(path.join(userData, 'known-roots.json'), 'utf8')
+      ) as { roots: string[] };
+      assert.deepEqual(doc.roots, [rootA]);
+    });
+
+    it('never offers the IPC$ sign-in share as a restored location', { skip: process.platform !== 'win32' }, () => {
+      const rig = buildRig();
+      const ipc = '\\\\DESKTOP-7RT9AA7\\IPC$';
+      networkLocationAnswer = 0;
+      const warnings = captureWarnings(() => rig.push([rootA, ipc]));
+      assert.equal(warnings.length, 1);
+      assert.deepEqual(networkLocationPrompts, []);
+      assert.deepEqual(rig.watched.at(-1), [rootA]);
     });
 
     it('keeps read-only marks to accepted locations only', () => {

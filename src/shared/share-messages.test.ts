@@ -156,20 +156,20 @@ describe('share messages: ids and deleting', () => {
     }
   });
 
-  it('lets an account delete its own message, and only there', () => {
-    const message = { author: 'Alice' };
+  it('lets the author and every recipient delete it from their own view', () => {
+    const message = { author: 'Alice', mentions: ['bob', 'Carol'] };
     const member = { identity: 'alice', ownShare: false, canWrite: true };
     assert.equal(canDeleteShareMessage(message, member), true, 'the case of the name does not matter');
-    assert.equal(canDeleteShareMessage({ author: 'bob' }, member), false);
-    assert.equal(canDeleteShareMessage({ author: 'bob' }, { ...member, identity: null }), false);
+    assert.equal(canDeleteShareMessage(message, { ...member, identity: 'BOB' }), true);
+    assert.equal(canDeleteShareMessage(message, { ...member, identity: 'carol' }), true);
+    assert.equal(canDeleteShareMessage(message, { ...member, identity: 'dave' }), false);
+    assert.equal(canDeleteShareMessage(message, { ...member, identity: null }), false);
     assert.equal(canDeleteShareMessage(message, { ...member, canWrite: false }), false);
-    assert.equal(canDeleteShareMessage(message, { ...member, ownShare: false, identity: 'ALICE' }), true);
   });
 
-  it('lets whoever shares the folder delete anybody\'s message', () => {
+  it('does not let the sharing side delete a conversation it is not part of', () => {
     const owner = { identity: 'alice', ownShare: true, canWrite: true };
-    assert.equal(canDeleteShareMessage({ author: 'bob' }, owner), true);
-    assert.equal(canDeleteShareMessage({ author: 'kim' }, owner), true);
-    assert.equal(canDeleteShareMessage({ author: 'bob' }, { ...owner, canWrite: false }), false);
+    assert.equal(canDeleteShareMessage({ author: 'bob', mentions: ['alice'] }, owner), true);
+    assert.equal(canDeleteShareMessage({ author: 'bob', mentions: ['kim'] }, owner), false);
   });
 });

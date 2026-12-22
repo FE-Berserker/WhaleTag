@@ -243,7 +243,7 @@ export function assertWithinAllowedRoot(target: string): void {
   assertLexicallyWithinAllowedRoot(target);
   // foldPath: case-fold on case-insensitive FS (win/mac), exact on Linux —
   // see path-fold.ts. Folding on ext4 would let /photos slip under /Photos.
-  const norm = foldPath(resolveGuardPath(target));
+  const norm = foldForRootCompare(resolveGuardPath(target));
   for (const root of allowedRoots) {
     const rootPrefix = root.endsWith(path.sep) ? root : root + path.sep;
     if (norm === root || norm.startsWith(rootPrefix)) {
@@ -256,6 +256,16 @@ export function assertWithinAllowedRoot(target: string): void {
   throw new Error(
     `Refused: path is outside any configured location (${target})`
   );
+}
+
+/**
+ * Fold a resolved or offline path with identical UNC-root semantics. In
+ * particular, realpathSync('\\\\host\\share') has no trailing separator while
+ * path.resolve('\\\\host\\share') has one; comparing those two spellings used
+ * to reject the root itself even when it was present in allowedRoots.
+ */
+function foldForRootCompare(raw: string): string {
+  return foldPath(path.resolve(raw));
 }
 
 /** True when `target` is `root` or lies below one of `roots` (already folded). */
@@ -395,9 +405,9 @@ export function isConfiguredRoot(target: string): boolean {
   if (!isLexicallyInsideRoots(target)) return false;
   let norm: string;
   try {
-    norm = foldPath(resolveGuardPath(target));
+    norm = foldForRootCompare(resolveGuardPath(target));
   } catch {
-    norm = foldPath(path.resolve(target));
+    norm = foldForRootCompare(target);
   }
   return allowedRoots.has(norm);
 }
@@ -443,9 +453,9 @@ export function setReadOnlyRoots(roots: string[]): void {
   dirRealCache.clear();
   for (const r of roots ?? []) {
     try {
-      readOnlyRoots.add(foldPath(realpathSync(r)));
+      readOnlyRoots.add(foldForRootCompare(realpathSync(r)));
     } catch {
-      readOnlyRoots.add(foldPath(path.resolve(r)));
+      readOnlyRoots.add(foldForRootCompare(r));
     }
   }
 }
@@ -467,9 +477,9 @@ export function isReadOnlyPath(target: string): boolean {
   if (!isLexicallyInsideRoots(target, readOnlyRoots)) return false;
   let norm: string;
   try {
-    norm = foldPath(resolveGuardPath(target));
+    norm = foldForRootCompare(resolveGuardPath(target));
   } catch {
-    norm = foldPath(path.resolve(target));
+    norm = foldForRootCompare(target);
   }
   return landsInReadOnlyRoot(norm);
 }
@@ -512,9 +522,9 @@ export function assertWritableResolved(target: string): void {
   if (readOnlyRoots.size === 0) return;
   let norm: string;
   try {
-    norm = foldPath(resolveGuardPath(target));
+    norm = foldForRootCompare(resolveGuardPath(target));
   } catch {
-    norm = foldPath(path.resolve(target));
+    norm = foldForRootCompare(target);
   }
   if (landsInReadOnlyRoot(norm)) {
     throw new Error(
@@ -530,10 +540,10 @@ export function setAllowedRoots(roots: string[]): void {
   dirRealCache.clear();
   for (const r of roots ?? []) {
     try {
-      allowedRoots.add(foldPath(realpathSync(r)));
+      allowedRoots.add(foldForRootCompare(realpathSync(r)));
     } catch {
       // Fall back to resolved path if the location is temporarily unreachable.
-      allowedRoots.add(foldPath(path.resolve(r)));
+      allowedRoots.add(foldForRootCompare(r));
     }
   }
   for (const l of rootsListeners) {

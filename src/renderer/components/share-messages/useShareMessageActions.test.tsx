@@ -116,7 +116,7 @@ before(async () => {
       en: {
         translation: {
           msgDelete: 'Delete note',
-          msgDeleteConfirm: 'The note goes for everybody on the share, for good.',
+          msgDeleteConfirm: 'Hidden only for you; permanently deleted when every participant deletes it.',
           delete: 'Delete',
         },
       },
@@ -210,7 +210,7 @@ describe('useShareMessageActions', () => {
     assert.equal(confirmations.length, 1);
     const asked = confirmations[0];
     assert.equal(asked.title, 'Delete note');
-    assert.equal(asked.message, 'The note goes for everybody on the share, for good.');
+    assert.equal(asked.message, 'Hidden only for you; permanently deleted when every participant deletes it.');
     assert.equal(asked.confirmLabel, 'Delete');
     assert.equal(asked.danger, true);
     cleanup();

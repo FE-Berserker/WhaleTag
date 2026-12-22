@@ -117,23 +117,29 @@ export interface ShareIdentityRequest {
 /** What an account is on a share, as far as deleting a message goes. */
 export interface ShareDeleter {
   identity: string | null;
-  /** This computer shares the folder: its account may delete anybody's message. */
+  /** Whether this computer shares the folder. It does not bypass participation. */
   ownShare: boolean;
   canWrite: boolean;
 }
 
+/** Author and recipients, case-folded: the people whose deletes retire a message. */
+export function shareMessageParticipantKeys(
+  message: Pick<ShareMessage, 'author' | 'mentions'>
+): string[] {
+  return [...new Set([message.author, ...message.mentions].map((name) => name.toLowerCase()))];
+}
+
 /**
- * Whether an account may delete a message: its own on any share, and
- * anybody's where this computer shares the folder — never anything where it
- * may only read.
+ * Whether an account may delete a message from its own view. Senders and
+ * recipients may do so; the shared file survives until every participant has
+ * deleted it. Read-only accounts cannot create that shared deletion marker.
  */
 export function canDeleteShareMessage(
-  message: Pick<ShareMessage, 'author'>,
+  message: Pick<ShareMessage, 'author' | 'mentions'>,
   account: ShareDeleter
 ): boolean {
-  if (!account.canWrite) return false;
-  if (account.ownShare) return true;
-  return account.identity !== null && message.author.toLowerCase() === account.identity.toLowerCase();
+  if (!account.canWrite || account.identity === null) return false;
+  return shareMessageParticipantKeys(message).includes(account.identity.toLowerCase());
 }
 
 /**

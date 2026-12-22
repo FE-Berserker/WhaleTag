@@ -1,6 +1,7 @@
 import path from 'path';
 import { existsSync, lstatSync, realpathSync } from 'fs';
 import { realpath, stat } from 'fs/promises';
+import { BrowserWindow } from 'electron';
 import { z } from 'zod';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 
@@ -40,12 +41,17 @@ import {
   copyEntry,
   createDirectory,
   createTextFile,
+  assertDeletable,
   deletePath,
   zipEntries,
 } from '../services/fs-write';
+import { confirmPermanentDelete } from '../permanent-delete';
+import { visibleApprovalText } from '../visible-text';
+import { DELETE_CANCELLED } from '../../shared/trash';
 import { normalizeSmartTags } from '../../shared/smart-tags';
 import { loadMcpConfig } from './mcp-config';
 import { requestApproval } from './mcp-approval';
+import { isMcpApprovalWindow } from './mcp-approval-window';
 import { requestLocationAddition } from './mcp-location-requests';
 import { createSmartTagCatalog } from './mcp-smart-tag-catalog';
 import { flushKnownRootsWrites, rememberPickedRoot } from '../known-roots';
@@ -187,23 +193,6 @@ function canonicalRootKey(raw: string): string {
 function existingLocationRoot(rootPath: string): string | undefined {
   const key = canonicalRootKey(rootPath);
   return rawRoots.find((root) => canonicalRootKey(root) === key);
-}
-
-/** Keep untrusted MCP names from spoofing approval-dialog text direction. */
-function visibleApprovalText(raw: string): string {
-  let visible = '';
-  for (const char of raw) {
-    const code = char.codePointAt(0) ?? 0;
-    const unsafe =
-      code <= 0x1f ||
-      (code >= 0x7f && code <= 0x9f) ||
-      code === 0x200e ||
-      code === 0x200f ||
-      (code >= 0x202a && code <= 0x202e) ||
-      (code >= 0x2066 && code <= 0x2069);
-    visible += unsafe ? '\uFFFD' : char;
-  }
-  return visible;
 }
 
 function locationDisplayName(raw: string): string {
@@ -1442,23 +1431,53 @@ export function registerMcpTools(server: McpServer): void {
   server.registerTool(
     'whale_delete_files',
     {
-      title: 'Delete files (recycle bin)',
+      title: 'Delete files',
       description:
-        'Move files/folders to the OS recycle bin (recoverable). Sidecar metadata is ' +
-        'cleaned up. Requires user approval. Permanent deletion is not offered.',
-      inputSchema: { paths: z.array(z.string()).min(1).max(200) },
+        'Delete files/folders after user approval. By default they move to the OS recycle bin ' +
+        '(recoverable). On a Windows network share or other volume without a recycle bin, the ' +
+        'default call returns TRASH_UNAVAILABLE without deleting anything; retry with ' +
+        'permanent=true ONLY when the user explicitly intends irreversible deletion. Permanent ' +
+        'mode additionally asks the user to confirm the named items in a native main-process ' +
+        'dialog. Sidecar metadata is cleaned up.',
+      inputSchema: {
+        paths: z.array(z.string()).min(1).max(200),
+        permanent: z.boolean().optional().describe(
+          'Irreversibly delete instead of using the recycle bin. Requires an additional native ' +
+          'confirmation. Omit or use false for recoverable deletion.'
+        ),
+      },
     },
-    async ({ paths }) => {
+    async ({ paths, permanent = false }) => {
       try {
         for (const p of paths) {
           assertNotLocationRoot(p);
           assertWithinAllowedRoot(p);
+          // Never ask about a path that the permanent operation would refuse.
+          if (permanent) assertDeletable(p);
         }
         await approve(
           'whale_delete_files',
-          `Delete ${paths.length} item${paths.length === 1 ? '' : 's'} (to recycle bin)`,
+          permanent
+            ? `Permanently delete ${paths.length} item${paths.length === 1 ? '' : 's'}; this cannot be undone`
+            : `Delete ${paths.length} item${paths.length === 1 ? '' : 's'} (to recycle bin)`,
           shortList(paths)
         );
+        if (permanent) {
+          // The MCP approval can be a path-free system toast. Irreversible
+          // deletion also needs the native prompt that names the actual items.
+          const confirmed = await confirmPermanentDelete(
+            paths,
+            BrowserWindow.getAllWindows().find(
+              (win) => !win.isDestroyed() && !isMcpApprovalWindow(win)
+            ) ?? null
+          );
+          if (!confirmed) {
+            throw new Error(`${DELETE_CANCELLED}: the permanent delete was cancelled`);
+          }
+          // The native dialog is a second wait: policy may have changed while
+          // it was open. deletePath re-checks each location before every rm.
+          ensureWritable();
+        }
         const errors: { path: string; error: string }[] = [];
         let deleted = 0;
         const touched: string[] = [];
@@ -1466,7 +1485,10 @@ export function registerMcpTools(server: McpServer): void {
           // Spelling captured before the entry is gone (see whale_move_files).
           const source = casedPath(p);
           try {
-            await deletePath(p, true);
+            // The MCP global flag is separate from deletePath's per-location
+            // checks; policy may change during a slow network batch.
+            ensureWritable();
+            await deletePath(p, !permanent);
             deleted += 1;
             touched.push(source);
           } catch (e) {
@@ -1474,7 +1496,10 @@ export function registerMcpTools(server: McpServer): void {
           }
         }
         const indexSync = await syncIndexAfterWrite(touched);
-        return batchResult({ deleted, errors, ...withIndexSync(indexSync) }, paths.length);
+        return batchResult(
+          { deleted, permanent, errors, ...withIndexSync(indexSync) },
+          paths.length
+        );
       } catch (e) {
         return fail('whale_delete_files', e);
       }

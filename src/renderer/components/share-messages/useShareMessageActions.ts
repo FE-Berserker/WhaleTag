@@ -65,7 +65,7 @@ export function useShareMessageActions({
     [change, location.path]
   );
 
-  /** Asks first: the note goes for everybody on the share, for good. */
+  /** Asks first: hidden here now, permanently gone once every participant deletes it. */
   const remove = useCallback(
     (message: ShareMessage): void => {
       void (async () => {

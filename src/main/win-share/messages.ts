@@ -1,4 +1,4 @@
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -12,6 +12,7 @@ import {
   isShareMessageId,
   isValidMentionName,
   parseShareMessage,
+  shareMessageParticipantKeys,
   type ShareMessage,
   type ShareMessageDraft,
   type ShareMessagesView,
@@ -50,6 +51,8 @@ import { assertLocationPath, reachableLocationPath } from './share';
  */
 
 const MESSAGES_DIR = 'messages';
+/** One empty, content-free tombstone per message participant, shared over SMB. */
+const MESSAGE_DELETION_SUFFIX = '.delete';
 const STATE_VERSION = 1;
 const STATE_FILE = 'share-messages.json';
 /** The newest this many messages are read; an older share is not a message board anymore. */
@@ -150,6 +153,55 @@ function shareStateKey(real: string): string {
   return real.toLowerCase();
 }
 
+function deletionHashForKey(participantKey: string): string {
+  return createHash('sha256').update(participantKey, 'utf8').digest('hex');
+}
+
+function deletionNameForKey(id: string, participantKey: string): string {
+  return `${id}.${deletionHashForKey(participantKey)}${MESSAGE_DELETION_SUFFIX}`;
+}
+
+function deletionName(id: string, identity: string): string {
+  return deletionNameForKey(id, identity.toLowerCase());
+}
+
+/**
+ * Original participants who still have an identity that can answer on this
+ * share. If every participant was removed, retain the original keys: removing
+ * accounts must not turn a configuration change into content deletion, but
+ * markers already left by all original participants can still finish cleanup.
+ */
+function activeParticipantKeys(
+  message: ShareMessage,
+  participants: ShareParticipant[]
+): string[] {
+  const original = shareMessageParticipantKeys(message);
+  const active = new Set(participants.map((participant) => participant.name.toLowerCase()));
+  const remaining = original.filter((key) => active.has(key));
+  return remaining.length > 0 ? remaining : original;
+}
+
+function deletionMarkers(entries: fs.Dirent[]): Map<string, Set<string>> {
+  const markers = new Map<string, Set<string>>();
+  for (const entry of entries) {
+    const match = /^(.+)\.([a-f0-9]{64})\.delete$/.exec(entry.name);
+    if (!entry.isFile() || match === null || !isShareMessageId(match[1])) continue;
+    const hashes = markers.get(match[1]) ?? new Set<string>();
+    hashes.add(match[2]);
+    markers.set(match[1], hashes);
+  }
+  return markers;
+}
+
+function allMarked(
+  message: ShareMessage,
+  participants: ShareParticipant[],
+  hashes: Set<string> | undefined
+): boolean {
+  const keys = activeParticipantKeys(message, participants);
+  return keys.length > 0 && keys.every((key) => hashes?.has(deletionHashForKey(key)));
+}
+
 async function readMessageFile(
   file: string,
   stat: { mtimeMs: number; size: number }
@@ -174,8 +226,13 @@ async function readMessageFile(
   return message;
 }
 
-/** The messages of the share, newest first; a damaged or foreign file is simply not shown. */
-async function listShareMessages(folder: string): Promise<ShareMessage[]> {
+/** The messages this identity has not deleted, newest first. */
+async function listShareMessages(
+  folder: string,
+  identity: string | null,
+  participants: ShareParticipant[],
+  canWrite: boolean
+): Promise<ShareMessage[]> {
   const dir = shareMessagesDir(folder);
   if (!(await metaPathIsRealAsync(folder, dir))) return [];
   let entries: fs.Dirent[];
@@ -187,6 +244,8 @@ async function listShareMessages(folder: string): Promise<ShareMessage[]> {
     if (code === 'ENOENT' || code === 'ENOTDIR') return [];
     throw error;
   }
+  const markers = deletionMarkers(entries);
+  const ownHash = identity === null ? null : deletionHashForKey(identity.toLowerCase());
   const names = entries
     // Only files spelled like a message count, so that files named to sort
     // last cannot push real messages out of the newest 2000.
@@ -199,8 +258,37 @@ async function listShareMessages(folder: string): Promise<ShareMessage[]> {
     .map((entry) => entry.name)
     .sort();
   const newest = names.length > SHARE_MESSAGES_MAX ? names.slice(-SHARE_MESSAGES_MAX) : names;
+  const newestIds = new Set(newest.map((name) => name.slice(0, -'.json'.length)));
+  // Retry cleanup outside the display window too, without parsing the whole
+  // history on every poll: only marked JSON files need this extra read.
+  const readNames = canWrite
+    ? names.filter((name) => {
+        const id = name.slice(0, -'.json'.length);
+        return newestIds.has(id) || markers.has(id);
+      })
+    : newest;
+  if (canWrite) {
+    // A crash may have removed the JSON but not its markers. Orphan markers
+    // carry no content and are safe to reclaim; ENOENT is a concurrent cleanup.
+    const live = new Set(names.map((name) => name.slice(0, -'.json'.length)));
+    await Promise.all(
+      [...markers].flatMap(([id, hashes]) =>
+        live.has(id)
+          ? []
+          : [...hashes].map(async (hash) => {
+              try {
+                await fs.promises.unlink(path.join(dir, `${id}.${hash}${MESSAGE_DELETION_SUFFIX}`));
+              } catch (error) {
+                if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+                  console.warn(`[share-messages] could not reclaim an orphan marker for ${id}`, error);
+                }
+              }
+            })
+      )
+    );
+  }
   const stats = await Promise.all(
-    newest.map(async (name) => {
+    readNames.map(async (name) => {
       const file = path.join(dir, name);
       try {
         // lstat: a link put among the messages is not followed.
@@ -219,8 +307,71 @@ async function listShareMessages(folder: string): Promise<ShareMessage[]> {
       )
     )
   ).filter((message): message is ShareMessage => message !== null);
+  const retired = new Set(
+    messages.filter((message) => allMarked(message, participants, markers.get(message.id)))
+  );
+  if (canWrite) {
+    // The last marker write may have succeeded just before a crash or a failed
+    // unlink. A later writable read retries instead of leaving hidden content.
+    for (const message of retired) {
+      try {
+        await removeMessageAndMarkers(folder, message);
+      } catch (error) {
+        // Cleanup must not reject the whole poll or make a successfully posted
+        // message look lost. It stays hidden and the next writable read retries.
+        console.warn(`[share-messages] could not finish deleting ${message.id}; will retry`, error);
+      }
+    }
+  }
   messages.sort((a, b) => b.createdAt.localeCompare(a.createdAt) || b.id.localeCompare(a.id));
-  return messages;
+  return messages.filter(
+    (message) =>
+      newestIds.has(message.id) &&
+      !retired.has(message) &&
+      !(ownHash !== null && markers.get(message.id)?.has(ownHash))
+  );
+}
+
+async function allParticipantsDeleted(
+  folder: string,
+  message: ShareMessage,
+  participants: ShareParticipant[]
+): Promise<boolean> {
+  const dir = shareMessagesDir(folder);
+  const keys = activeParticipantKeys(message, participants);
+  if (keys.length === 0) return false;
+  const present = await Promise.all(
+    keys.map(async (key) => {
+      try {
+        return (await fs.promises.lstat(path.join(dir, deletionNameForKey(message.id, key)))).isFile();
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
+        throw error;
+      }
+    })
+  );
+  return present.every(Boolean);
+}
+
+async function removeMessageAndMarkers(folder: string, message: ShareMessage): Promise<void> {
+  const dir = shareMessagesDir(folder);
+  const file = path.join(dir, `${message.id}.json`);
+  try {
+    await fs.promises.unlink(file);
+  } catch (error) {
+    // The last two participants may finish concurrently on two computers.
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+  }
+  parsedCache.delete(file);
+  await Promise.all(
+    shareMessageParticipantKeys(message).map(async (key) => {
+      try {
+        await fs.promises.unlink(path.join(dir, deletionNameForKey(message.id, key)));
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+      }
+    })
+  );
 }
 
 async function writeShareMessage(folder: string, message: ShareMessage): Promise<void> {
@@ -322,15 +473,15 @@ function participantsOf(role: ShareLocationRole, folder: string): ShareParticipa
 async function buildView(located: Located, about: string | undefined): Promise<ShareMessagesView> {
   const folder = located.folder;
   const entry = entryOf(loadState(), shareStateKey(located.real));
-  const [messages, canWrite] = await Promise.all([
-    listShareMessages(folder),
-    shareIsWritable(folder),
-  ]);
+  const identity = located.role.kind === 'admin' ? os.userInfo().username : entry.identity;
+  const canWrite = await shareIsWritable(folder);
+  const participants = participantsOf(located.role, folder);
+  const messages = await listShareMessages(folder, identity, participants, canWrite);
   const wanted = about?.toLowerCase();
   return {
     messages: wanted === undefined ? messages : messages.filter((m) => m.file?.toLowerCase() === wanted),
-    participants: participantsOf(located.role, folder),
-    identity: located.role.kind === 'admin' ? os.userInfo().username : entry.identity,
+    participants,
+    identity,
     identityLocked: located.role.kind === 'admin',
     canWrite,
     readIds: entry.readIds,
@@ -379,6 +530,20 @@ export async function postShareMessage(raw: unknown): Promise<ShareMessagesView>
     `${Date.now().toString(36)}-${randomBytes(6).toString('hex')}`,
     new Date().toISOString()
   );
+  const known = new Set(
+    participantsOf(located.role, folder).map((participant) => participant.name.toLowerCase())
+  );
+  // A legacy member descriptor has no access-user list at all. Its identity
+  // chooser intentionally accepts any non-owner name, so there is no roster
+  // against which an author or mention could have been "removed".
+  const legacyMember =
+    located.role.kind === 'member' && located.role.descriptor.users.length === 0;
+  if (!legacyMember && !known.has(message.author.toLowerCase())) {
+    throw new Error('The selected account is no longer in this share. Choose another before posting.');
+  }
+  if (!legacyMember && message.mentions.some((name) => !known.has(name.toLowerCase()))) {
+    throw new Error('A mentioned account is not in this share');
+  }
   await writeShareMessage(folder, message);
   return buildView(located, about);
 }
@@ -402,9 +567,9 @@ export async function readShareMessages(raw: unknown): Promise<ShareMessagesView
 }
 
 /**
- * Delete a message: one's own anywhere, and anybody's where this computer
- * shares the folder. Its file is gone, for everybody at once. One already
- * gone is no error — somebody may have deleted it a moment ago — and a
+ * Delete a message from this participant's view. The shared JSON survives
+ * until the author and every recipient have each left a deletion marker;
+ * only then is its content unlinked. One already gone is no error, and a
  * file that is not a message is left alone.
  */
 export async function deleteShareMessage(raw: unknown): Promise<ShareMessagesView> {
@@ -436,11 +601,14 @@ export async function deleteShareMessage(raw: unknown): Promise<ShareMessagesVie
   const state = loadState();
   const entry = entryOf(state, key);
   const identity = ownShare ? os.userInfo().username : entry.identity;
+  if (identity === null) throw new Error('Choose an account for this share first');
   if (!canDeleteShareMessage(stored, { identity, ownShare, canWrite: true })) {
-    throw new Error('Only your own messages can be deleted here');
+    throw new Error('Only messages sent to or by this account can be deleted');
   }
-  await fs.promises.unlink(file);
-  parsedCache.delete(file);
+  await atomicWriteText(path.join(dir, deletionName(request.id, identity)), '');
+  if (await allParticipantsDeleted(folder, stored, participantsOf(role, folder))) {
+    await removeMessageAndMarkers(folder, stored);
+  }
   // This account's read mark of it goes with it.
   if (entry.readIds.includes(request.id)) {
     entry.readIds = entry.readIds.filter((id) => id !== request.id);

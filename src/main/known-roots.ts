@@ -46,13 +46,23 @@ function knownRootsPath(): string | null {
 
 /** Resolve through symlinks when possible, then fold for case-correct compare. */
 function foldKey(raw: string): string {
+  const lexical = path.resolve(raw);
+  // A UNC share root changes shape with availability: realpathSync returns
+  // `\\host\share`, while path.resolve returns `\\host\share\`. Keep its trust
+  // key purely lexical so remember and accept always agree. This also avoids
+  // opening an SMB session for an attacker-supplied, not-yet-approved root.
+  if (process.platform === 'win32' && lexical.startsWith('\\\\')) {
+    return foldPath(lexical);
+  }
   let resolved: string;
   try {
-    resolved = fs.realpathSync(raw);
+    resolved = fs.realpathSync(lexical);
   } catch {
-    resolved = path.resolve(raw);
+    resolved = lexical;
   }
-  return foldPath(resolved);
+  // Canonicalize the realpath result too, so all later comparisons share the
+  // same root/trailing-separator rules as the fallback spelling.
+  return foldPath(path.resolve(resolved));
 }
 
 function isPersistedDoc(value: unknown): value is PersistedKnownRoots {
@@ -141,8 +151,9 @@ export function rememberPickedRoot(raw: string): void {
 /**
  * Filters a renderer root push down to user-picked directories.
  *
- * - Before the first seed (fresh install / upgrade), the push itself seeds the
- *   record: everything absolute is accepted once and persisted.
+ * - Before the first seed (fresh install / upgrade), local absolute paths seed
+ *   the record once. UNC roots never seed silently: their lexical key must
+ *   already have been recorded by a native network-location approval.
  * - Afterwards only paths already in the record are accepted; the rest are
  *   reported as `refused` so the caller can log them.
  */
@@ -157,6 +168,18 @@ export function acceptRootsFromRenderer(roots: readonly string[]): {
     for (const raw of roots) {
       if (typeof raw !== 'string' || raw.trim() === '') continue;
       if (!path.isAbsolute(raw)) continue;
+      // The first/TOFU push is renderer-controlled too. Seeding an unknown UNC
+      // here would bypass native approval and then reach realpathSync (and SMB
+      // authentication) in setAllowedRoots. fs-roots can approve it natively,
+      // remember it, and run this filter a second time.
+      if (
+        process.platform === 'win32' &&
+        path.resolve(raw).startsWith('\\\\') &&
+        !knownRoots.has(foldKey(raw))
+      ) {
+        refused.push(raw);
+        continue;
+      }
       knownRoots.set(foldKey(raw), raw);
       accepted.push(raw);
     }

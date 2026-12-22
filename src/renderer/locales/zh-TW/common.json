@@ -774,7 +774,7 @@
   "msgMe": "我",
   "msgError": "留言操作失敗：{{message}}",
   "msgDelete": "刪除留言",
-  "msgDeleteConfirm": "刪除後，共用裡的其他人都看不到這則留言了，\n也無法復原。",
+  "msgDeleteConfirm": "刪除後只會從你的列表隱藏，其他參與者仍能看到。\n作者和所有接收者都刪除後，留言才會永久刪除。",
   "showPassword": "顯示密碼",
   "hidePassword": "隱藏密碼",
   "shareErrCredentials": "使用者名稱或密碼不正確。",

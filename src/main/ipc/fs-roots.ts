@@ -1,5 +1,10 @@
 import path from 'path';
-import { acceptRootsFromRenderer } from '../known-roots';
+import { BrowserWindow, dialog } from 'electron';
+import {
+  acceptRootsFromRenderer,
+  flushKnownRootsWrites,
+  rememberPickedRoot,
+} from '../known-roots';
 import {
   setAllowedRoots,
   setReadOnlyRoots,
@@ -10,6 +15,41 @@ import { closeIndexDb } from '../index-worker-host';
 import { syncWatchedRoots } from '../dir-watcher';
 import { triggerStartupMigration } from '../migrate-date-tags';
 import { typedHandle } from './typed';
+import { parseNetworkAddress, shareAddress } from '../../shared/win-share-rules';
+
+/** The exact UNC share root, or null for a local/device/non-share path. */
+function networkLocationRoot(raw: string): string | null {
+  if (process.platform !== 'win32' || typeof raw !== 'string') return null;
+  const resolved = path.resolve(raw);
+  if (!resolved.startsWith('\\\\')) return null;
+  const parsed = parseNetworkAddress(resolved);
+  if (!parsed?.share || parsed.share.toLowerCase() === 'ipc$') return null;
+  return shareAddress(parsed.host, parsed.share);
+}
+
+/**
+ * Native approval for a UNC location restored from an older renderer state.
+ * The pure lexical known-roots check has already refused it without SMB IO;
+ * only an explicit Add location response may put it into that trust record.
+ */
+function approveRestoredNetworkLocations(addresses: string[], win: BrowserWindow | null): boolean {
+  const options = {
+    type: 'question' as const,
+    buttons: [addresses.length === 1 ? 'Add location' : 'Add locations', 'Cancel'],
+    defaultId: 1,
+    cancelId: 1,
+    title: 'Add network location',
+    message: addresses.length === 1
+      ? `Add this network location?\n\n${addresses[0]}`
+      : `Add these ${addresses.length} network locations?`,
+    detail: `${addresses.join('\n')}\n\nApproved locations are connected and made available in WhaleTag.`,
+    noLink: true,
+  };
+  const response = win
+    ? dialog.showMessageBoxSync(win, options)
+    : dialog.showMessageBoxSync(options);
+  return response === 0;
+}
 
 /**
  * Location-root handlers: the parent probe + the renderer's
@@ -26,6 +66,10 @@ export function registerFsRootsHandlers(): void {
   // case-folded/normalized and its entries wouldn't match the db keys
   // (docs/04 §10).
   let lastSyncedRoots: string[] = [];
+  // One batched recovery prompt on the first root sync only. Unknown roots on
+  // later pushes are simply refused, so a compromised renderer cannot generate
+  // a modal-dialog loop or clear a refusal by removing/re-adding an address.
+  let firstRootSync = true;
 
   // The renderer syncs its configured locations here so write handlers can
   // confine mutations to those roots (see assertWithinAllowedRoot). The push
@@ -34,8 +78,34 @@ export function registerFsRootsHandlers(): void {
   // register `/` and defeat the whole boundary.
   typedHandle(
     'fs:setAllowedRoots',
-    (_event, roots, readOnlyRoots) => {
-      const { accepted: next, refused } = acceptRootsFromRenderer(roots ?? []);
+    (event, roots, readOnlyRoots) => {
+      const incoming = roots ?? [];
+      const offerNetworkRestore = firstRootSync;
+      firstRootSync = false;
+      let decision = acceptRootsFromRenderer(incoming);
+      if (offerNetworkRestore) {
+        const candidates = [
+          ...new Map(
+            decision.refused
+              .map((raw) => networkLocationRoot(raw))
+              .filter((raw): raw is string => raw !== null)
+              .map((raw) => [foldPath(path.resolve(raw)), raw])
+          ).values(),
+        ].slice(0, 8);
+        if (candidates.length > 0) {
+          const win = BrowserWindow.fromWebContents(event.sender);
+          if (approveRestoredNetworkLocations(candidates, win)) {
+            for (const address of candidates) rememberPickedRoot(address);
+            decision = acceptRootsFromRenderer(incoming);
+            // The location works in this session even if the disk write later
+            // fails; surface that failure rather than rejecting the root IPC.
+            void flushKnownRootsWrites().catch((error: unknown) => {
+              console.error('[roots] saving approved network locations failed:', error);
+            });
+          }
+        }
+      }
+      const { accepted: next, refused } = decision;
       for (const raw of refused) {
         console.warn(
           '[roots] ignoring a location that was never picked by the user:',

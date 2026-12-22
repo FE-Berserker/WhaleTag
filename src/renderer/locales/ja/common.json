@@ -774,7 +774,7 @@
   "msgMe": "自分",
   "msgError": "メッセージ: {{message}}",
   "msgDelete": "メッセージを削除",
-  "msgDeleteConfirm": "削除すると、共有の誰にもこのメッセージが表示されなくなり、元に戻せません。",
+  "msgDeleteConfirm": "削除すると自分の一覧からだけ非表示になり、他の参加者には表示されたままです。\n作成者と受信者全員が削除すると、メッセージは完全に削除されます。",
   "showPassword": "パスワードを表示",
   "hidePassword": "パスワードを隠す",
   "shareErrCredentials": "ユーザー名またはパスワードが正しくありません。",

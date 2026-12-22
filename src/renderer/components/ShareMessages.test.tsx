@@ -1071,21 +1071,21 @@ describe('ShareMessages: deleting', () => {
     return note as HTMLElement;
   };
 
-  it('offers to delete where this computer shares the folder, and not where it may not', async () => {
+  it('offers deletion to the author and recipients, not unrelated or read-only accounts', async () => {
     const one = message('m-1', 'alice', ['bob'], 'one');
     const two = message('m-2', 'carol', [], 'two');
-    // On its own share the account may delete anybody's.
+    // Bob received one; the legacy message with no recipients is unrelated.
     reply = view({ messages: [one, two] });
     const own = renderPanel();
     await own.findByText('one');
-    assert.equal(own.getAllByTestId('share-message-delete').length, 2);
+    assert.equal(own.getAllByTestId('share-message-delete').length, 1);
     own.unmount();
 
-    // On somebody else's share the board lists other accounts' messages: none to delete.
+    // Being a member instead of the sharing side does not change that participation rule.
     reply = view({ messages: [one, two], identityLocked: false });
     const member = renderPanel();
     await member.findByText('one');
-    assert.equal(member.queryByTestId('share-message-delete'), null);
+    assert.equal(member.getAllByTestId('share-message-delete').length, 1);
     member.unmount();
 
     // Nor anything where the account may only read.
@@ -1095,14 +1095,14 @@ describe('ShareMessages: deleting', () => {
     assert.equal(reader.queryByTestId('share-message-delete'), null);
   });
 
-  it('offers to delete its own notes in the properties tray, whatever the case of the name', async () => {
+  it('offers to delete sent and received notes in the properties tray', async () => {
     const mine = message('m-1', 'Bob', ['alice'], 'mine', { file: 'docs\\a.txt' });
     const theirs = message('m-2', 'alice', ['bob'], 'theirs', { file: 'docs\\a.txt' });
     reply = view({ messages: [mine, theirs], identityLocked: false });
     const screen = renderPanel({ file: 'C:\\Users\\me\\Team\\docs\\a.txt' });
     await screen.findByText('mine');
     within(noteOf(screen, 'mine')).getByTestId('share-message-delete');
-    assert.equal(within(noteOf(screen, 'theirs')).queryByTestId('share-message-delete'), null);
+    within(noteOf(screen, 'theirs')).getByTestId('share-message-delete');
   });
 
   it('asks before deleting, then drops the note', async () => {

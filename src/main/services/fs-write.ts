@@ -119,8 +119,9 @@ export async function writeBinaryFile(filePath: string, base64: string): Promise
  *   touched) covers volumes that have no Recycle Bin at all — Windows network
  *   shares and removable drives, where `shell.trashItem` would not fail but
  *   delete permanently and resolve (see trash-support.ts). The renderer turns
- *   that rejection into an explicit "permanently delete?" confirm; MCP, which
- *   only offers recoverable deletion, surfaces it as an error.
+ *   that rejection into an explicit "permanently delete?" confirm. MCP keeps
+ *   the same refusal by default; only an explicit `permanent=true` tool call,
+ *   followed by MCP approval and main's native confirmation, uses the rm path.
  * - `useTrash=false`: permanent `rm` (force:false → a missing path rejects).
  *
  * Either way the entry's sidecar is removed best-effort — sidecars are

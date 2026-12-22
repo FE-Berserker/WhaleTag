@@ -794,7 +794,7 @@
   "msgMe": "Me",
   "msgError": "Messages: {{message}}",
   "msgDelete": "Delete message",
-  "msgDeleteConfirm": "Nobody on the share will see this message again, and it cannot be brought back.",
+  "msgDeleteConfirm": "This hides the message only from you; other participants can still see it.\nIt is permanently deleted once the author and every recipient have deleted it.",
   "showPassword": "Show password",
   "hidePassword": "Hide password",
   "shareErrCredentials": "The user name or password is wrong.",

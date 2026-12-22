@@ -12,6 +12,16 @@ Only the unreleased work and the current minor series (0.8.x) are kept here. Rel
 
 ## [Unreleased]
 
+### Changed
+
+- **共享留言支持按参与者删除**:A 删除发给 B 的留言后只在 A 的列表隐藏,B 仍能看到;仍在共享名单中的作者与所有被 @ 的接收者都删除后,才永久移除共享留言文件并清理身份标记。最后一步失败会由后续可写读取自动重试;切换账号、刷新或重启不会串删除状态,接收者现在也能删除自己收到的留言。
+  **Shared messages are deleted per participant**: when A deletes a message sent to B, it disappears only from A's list and remains visible to B. The shared message file and identity markers are permanently removed only after the author and every mentioned recipient still in the share have deleted it. A failed final removal is retried by a later writable read. Switching accounts, refreshing or restarting does not mix deletion states, and recipients can now delete messages they received.
+
+### Fixed
+
+- **MCP 可以安全删除网络共享里的条目**:`whale_delete_files` 新增可选 `permanent: true`。默认仍在无回收站的卷上返回 `TRASH_UNAVAILABLE` 且不删除;只有客户端显式请求永久模式、用户通过 MCP 审批,并在主进程列出实际条目的原生对话框中再次确认后,才不可恢复地删除。取消任一确认、或确认期间开启只读模式,都会保留文件。
+  **MCP can safely delete entries on network shares**: `whale_delete_files` now accepts an optional `permanent: true`. The default still returns `TRASH_UNAVAILABLE` without deleting on volumes with no recycle bin. Irreversible deletion runs only when the client explicitly selects permanent mode, the user grants MCP approval, and the user confirms the actual named items in a second native main-process dialog. Cancelling either confirmation, or enabling read-only mode while it is open, keeps the files.
+
 ## [0.8.3] - 2026-12-22
 
 ### Fixed

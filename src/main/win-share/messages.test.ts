@@ -91,6 +91,12 @@ function storedIds(p: string): string[] {
     .sort();
 }
 
+function deletionMarkers(p: string): string[] {
+  const dir = messageDir(p);
+  if (!fs.existsSync(dir)) return [];
+  return fs.readdirSync(dir).filter((name) => name.endsWith('.delete')).sort();
+}
+
 /** A file inside the shared folder, as the renderer would name it. */
 const doc = (): string => path.join(real(folder), 'docs', 'a.txt');
 
@@ -448,16 +454,19 @@ describe('share messages: deleting', () => {
   };
   const fileOf = (where: string, id: string): string => path.join(messageDir(where), `${id}.json`);
 
-  it('lets the sharing side delete anybody\'s message, and its read mark with it', skip, async () => {
+  it('hides a received message for the sharing side without deleting the shared file', skip, async () => {
     const theirs = 'm0000001-000000000001';
-    await leftBy('bob', 'carol', theirs, 'from bob', folder);
+    await leftBy('bob', owner, theirs, 'from bob', folder);
     await leftBy(owner, 'carol', 'm0000002-000000000002', 'own', folder);
     await mod.readShareMessages({ locationPath: real(folder), ids: [theirs] });
 
     const view = await mod.deleteShareMessage({ locationPath: real(folder), id: theirs });
     assert.deepEqual(view.messages.map((m) => m.text), ['own']);
     assert.deepEqual(view.readIds, [], 'the read mark went with the message');
-    assert.equal(fs.existsSync(fileOf(folder, theirs)), false);
+    assert.equal(fs.existsSync(fileOf(folder, theirs)), true, 'Bob can still read it');
+    assert.equal(deletionMarkers(folder).length, 1);
+    const marker = path.join(messageDir(folder), deletionMarkers(folder)[0]);
+    assert.equal(fs.readFileSync(marker, 'utf8'), '', 'a marker carries no message or identity content');
 
     // Gone already: no error, and nothing else is touched.
     const again = await mod.deleteShareMessage({ locationPath: real(folder), id: theirs });
@@ -480,23 +489,220 @@ describe('share messages: deleting', () => {
     assert.deepEqual(view.messages, [], 'still asked about the file, which has no message now');
   });
 
-  it('lets a member delete its own message and nobody else\'s', skip, async () => {
+  it('keeps a sender deletion visible to the recipient until both delete it', skip, async () => {
     await mod.setShareMessageIdentity({ locationPath: member, name: 'bob' });
-    const kims = 'm0000003-000000000003';
-    await leftBy('kim', 'bob', kims, 'from kim', member);
-    const own = await post(member, 'mine', ['kim']);
+    const own = await post(member, 'mine', ['carol']);
     const mine = own.messages.find((m) => m.text === 'mine');
     assert.ok(mine);
 
     const view = await mod.deleteShareMessage({ locationPath: member, id: mine.id });
-    assert.deepEqual(view.messages.map((m) => m.text), ['from kim']);
-    assert.equal(fs.existsSync(fileOf(member, mine.id)), false);
+    assert.deepEqual(view.messages, []);
+    assert.equal(fs.existsSync(fileOf(member, mine.id)), true);
+    assert.equal(deletionMarkers(member).length, 1);
 
-    await assert.rejects(
-      mod.deleteShareMessage({ locationPath: member, id: kims }),
-      /Only your own messages can be deleted/
+    // The tombstone is shared and identity-specific, not a transient local filter.
+    mod.__resetShareMessageStateForTest(TMP_USER_DATA);
+    await mod.setShareMessageIdentity({ locationPath: member, name: 'bob' });
+    assert.deepEqual((await mod.getShareMessages({ locationPath: member })).messages, []);
+    await mod.setShareMessageIdentity({ locationPath: member, name: 'carol' });
+    const received = await mod.getShareMessages({ locationPath: member });
+    assert.deepEqual(received.messages.map((m) => m.text), ['mine']);
+
+    const gone = await mod.deleteShareMessage({ locationPath: member, id: mine.id });
+    assert.deepEqual(gone.messages, []);
+    assert.equal(fs.existsSync(fileOf(member, mine.id)), false, 'the last participant removed the content');
+    assert.deepEqual(deletionMarkers(member), [], 'identity markers are reclaimed with the content');
+  });
+
+  it('waits for every recipient before permanently deleting a multi-recipient message', skip, async () => {
+    const withDave = { ...foreign, users: ['bob', 'carol', 'dave'] };
+    await fs.promises.writeFile(descriptorFile(member), JSON.stringify(withDave));
+    await mod.setShareMessageIdentity({ locationPath: member, name: 'bob' });
+    const posted = await post(member, 'for two', ['carol', 'dave']);
+    const id = posted.messages[0]?.id;
+    assert.ok(id);
+
+    await mod.deleteShareMessage({ locationPath: member, id });
+    await mod.setShareMessageIdentity({ locationPath: member, name: 'carol' });
+    await mod.deleteShareMessage({ locationPath: member, id });
+    assert.equal(fs.existsSync(fileOf(member, id)), true, 'Dave has not deleted it');
+    await mod.setShareMessageIdentity({ locationPath: member, name: 'dave' });
+    assert.deepEqual((await mod.getShareMessages({ locationPath: member })).messages.map((m) => m.id), [id]);
+
+    await mod.deleteShareMessage({ locationPath: member, id });
+    assert.equal(fs.existsSync(fileOf(member, id)), false);
+  });
+
+  it('retries a failed final unlink without breaking writable reads', skip, async (t) => {
+    await mod.setShareMessageIdentity({ locationPath: member, name: 'bob' });
+    const posted = await post(member, 'retry cleanup', ['carol']);
+    const id = posted.messages[0]?.id;
+    assert.ok(id);
+    const file = fileOf(member, id);
+    await mod.deleteShareMessage({ locationPath: member, id });
+    await mod.setShareMessageIdentity({ locationPath: member, name: 'carol' });
+
+    const originalUnlink = fs.promises.unlink.bind(fs.promises);
+    let unlinks = 0;
+    t.mock.method(fs.promises, 'unlink', async (target: fs.PathLike) => {
+      if (target === file) {
+        unlinks += 1;
+        const error = new Error('busy') as NodeJS.ErrnoException;
+        error.code = 'EPERM';
+        throw error;
+      }
+      return originalUnlink(target);
+    });
+    t.mock.method(console, 'warn', () => undefined);
+    await assert.rejects(mod.deleteShareMessage({ locationPath: member, id }), /busy/);
+    assert.equal(fs.existsSync(file), true, 'the failed unlink left the content');
+    assert.equal(deletionMarkers(member).length, 2);
+
+    const pending = await mod.getShareMessages({ locationPath: member });
+    assert.deepEqual(pending.messages, [], 'retired content stays hidden while cleanup retries');
+    assert.equal(fs.existsSync(file), true);
+    assert.ok(unlinks >= 2);
+    t.mock.restoreAll();
+
+    await mod.getShareMessages({ locationPath: member });
+    assert.equal(fs.existsSync(file), false, 'a later read retried the final unlink');
+    assert.deepEqual(deletionMarkers(member), []);
+  });
+
+  it('reclaims a fully deleted message older than the 2000-message display window', skip, async () => {
+    await mod.setShareMessageIdentity({ locationPath: member, name: 'bob' });
+    const posted = await post(member, 'old note', ['carol']);
+    const id = posted.messages[0]?.id;
+    assert.ok(id);
+    await mod.deleteShareMessage({ locationPath: member, id });
+    await mod.setShareMessageIdentity({ locationPath: member, name: 'carol' });
+    const originalUnlink = fs.promises.unlink.bind(fs.promises);
+    const mocked = fs.promises.unlink;
+    fs.promises.unlink = async (target: fs.PathLike) => {
+      if (target === fileOf(member, id)) {
+        const error = new Error('locked') as NodeJS.ErrnoException;
+        error.code = 'EPERM';
+        throw error;
+      }
+      return originalUnlink(target);
+    };
+    try {
+      await assert.rejects(mod.deleteShareMessage({ locationPath: member, id }), /locked/);
+    } finally {
+      fs.promises.unlink = mocked;
+    }
+
+    for (let index = 0; index < 2000; index += 1) {
+      const newerId = `mzzzzzzzz-${index.toString(16).padStart(12, '0')}`;
+      await fs.promises.writeFile(
+        fileOf(member, newerId),
+        JSON.stringify({
+          schema: 'whaletag-share-message/1',
+          id: newerId,
+          author: 'bob',
+          mentions: ['carol'],
+          text: `newer ${index}`,
+          createdAt: new Date(index).toISOString(),
+        })
+      );
+    }
+    const view = await mod.getShareMessages({ locationPath: member });
+    assert.equal(view.messages.length, 2000);
+    assert.equal(fs.existsSync(fileOf(member, id)), false);
+    assert.equal(deletionMarkers(member).some((name) => name.startsWith(`${id}.`)), false);
+  });
+
+  it('does not wait forever for a recipient who was removed from the share', skip, async () => {
+    const withDave = { ...foreign, users: ['bob', 'carol', 'dave'] };
+    await fs.promises.writeFile(descriptorFile(member), JSON.stringify(withDave));
+    await mod.setShareMessageIdentity({ locationPath: member, name: 'bob' });
+    const posted = await post(member, 'before dave left', ['carol', 'dave']);
+    const id = posted.messages[0]?.id;
+    assert.ok(id);
+    await mod.deleteShareMessage({ locationPath: member, id });
+    await mod.setShareMessageIdentity({ locationPath: member, name: 'carol' });
+    await mod.deleteShareMessage({ locationPath: member, id });
+    assert.equal(fs.existsSync(fileOf(member, id)), true, 'Dave still had access at this point');
+
+    await fs.promises.writeFile(
+      descriptorFile(member),
+      JSON.stringify({ ...foreign, users: ['bob', 'carol'] })
     );
-    assert.equal(fs.existsSync(fileOf(member, kims)), true);
+    await mod.getShareMessages({ locationPath: member });
+    assert.equal(fs.existsSync(fileOf(member, id)), false);
+    assert.deepEqual(deletionMarkers(member), []);
+  });
+
+  it('finishes existing tombstones even after every participant was removed', skip, async (t) => {
+    await mod.setShareMessageIdentity({ locationPath: member, name: 'bob' });
+    const posted = await post(member, 'both answered before leaving', ['carol']);
+    const id = posted.messages[0]?.id;
+    assert.ok(id);
+    await mod.deleteShareMessage({ locationPath: member, id });
+    await mod.setShareMessageIdentity({ locationPath: member, name: 'carol' });
+    const originalUnlink = fs.promises.unlink.bind(fs.promises);
+    t.mock.method(fs.promises, 'unlink', async (target: fs.PathLike) => {
+      if (target === fileOf(member, id)) {
+        const error = new Error('busy') as NodeJS.ErrnoException;
+        error.code = 'EPERM';
+        throw error;
+      }
+      return originalUnlink(target);
+    });
+    await assert.rejects(mod.deleteShareMessage({ locationPath: member, id }), /busy/);
+    t.mock.restoreAll();
+
+    await fs.promises.writeFile(descriptorFile(member), JSON.stringify({ ...foreign, users: [] }));
+    await mod.getShareMessages({ locationPath: member });
+    assert.equal(fs.existsSync(fileOf(member, id)), false);
+    assert.deepEqual(deletionMarkers(member), []);
+  });
+
+  it('rejects mentions outside the share in the main process', skip, async () => {
+    await mod.setShareMessageIdentity({ locationPath: member, name: 'bob' });
+    await assert.rejects(post(member, 'unknown recipient', ['nobody']), /not in this share/);
+    assert.deepEqual(storedIds(member), []);
+  });
+
+  it('rejects posting under an account that was removed from the share', skip, async () => {
+    await mod.setShareMessageIdentity({ locationPath: member, name: 'bob' });
+    await fs.promises.writeFile(
+      descriptorFile(member),
+      JSON.stringify({ ...foreign, users: ['carol'] })
+    );
+    await assert.rejects(post(member, 'stale identity', ['carol']), /no longer in this share/);
+    assert.deepEqual(storedIds(member), []);
+  });
+
+  it('keeps legacy descriptors without an access-user list writable', skip, async () => {
+    await fs.promises.writeFile(descriptorFile(member), JSON.stringify({ ...foreign, users: [] }));
+    await mod.setShareMessageIdentity({ locationPath: member, name: 'legacy-bob' });
+    const view = await post(member, 'legacy names are still allowed', ['legacy-carol']);
+    assert.equal(view.messages[0]?.author, 'legacy-bob');
+    assert.deepEqual(view.messages[0]?.mentions, ['legacy-carol']);
+  });
+
+  it('does not let a nonparticipant sharing-side owner delete a conversation', skip, async () => {
+    const id = 'm0000005-000000000005';
+    await leftBy('bob', 'carol', id, 'not for the owner', folder);
+    await assert.rejects(
+      mod.deleteShareMessage({ locationPath: real(folder), id }),
+      /sent to or by this account/
+    );
+    assert.equal(fs.existsSync(fileOf(folder, id)), true);
+    assert.deepEqual(deletionMarkers(folder), []);
+  });
+
+  it('does not let a member delete an unrelated conversation', skip, async () => {
+    await mod.setShareMessageIdentity({ locationPath: member, name: 'bob' });
+    const id = 'm0000003-000000000003';
+    await leftBy('carol', 'kim', id, 'not for bob', member);
+    await assert.rejects(
+      mod.deleteShareMessage({ locationPath: member, id }),
+      /sent to or by this account/
+    );
+    assert.equal(fs.existsSync(fileOf(member, id)), true);
+    assert.deepEqual(deletionMarkers(member), []);
   });
 
   it('refuses to delete on a share this account may only read', skip, async () => {

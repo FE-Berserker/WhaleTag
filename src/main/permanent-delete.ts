@@ -1,6 +1,7 @@
 import path from 'path';
 import { BrowserWindow, dialog } from 'electron';
 import { DELETE_CANCELLED } from '../shared/trash';
+import { visibleApprovalText } from './visible-text';
 
 /**
  * Native approval for PERMANENT deletion (docs/13 §13).
@@ -82,7 +83,7 @@ export async function confirmPermanentDelete(
   targets: readonly string[],
   win: BrowserWindow | null
 ): Promise<boolean> {
-  const names = targets.map((target) => path.basename(target));
+  const names = targets.map((target) => visibleApprovalText(path.basename(target)));
   const listed = names.slice(0, MAX_LISTED_NAMES);
   const more = names.length - listed.length;
   const options = {
