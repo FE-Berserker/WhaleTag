@@ -19,7 +19,7 @@ and includes GPL components (libx264, libx265, libmp3lame, libxvid, etc.).
 - Build (Windows essentials): https://www.gyan.dev/ffmpeg/builds/
 - npm wrapper: https://github.com/eugeneware/ffmpeg-static
 
-Whale as a whole is MIT-licensed. FFmpeg is used as an **unmodified, independent
+Whale's own code is source-available under MITNC-1.0. FFmpeg is used as an **unmodified, independent
 executable invoked via a child process** (`child_process.execFile`), which
 communicates only over stdio/files and is **not linked** into the Electron
 binary — a "mere aggregation" of two separate programs (the same arrangement

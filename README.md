@@ -7,7 +7,7 @@
 <p align="center">
   A local-first, offline, privacy-respecting desktop app for managing files and tagging them.<br/>
   本地优先、离线、隐私安全的文件管理与打标签桌面应用。<br/>
-  Built on Electron + React + TypeScript. MIT licensed, all features free.
+  Built on Electron + React + TypeScript. <a href="LICENSE">MITNC-1.0</a> licensed (source-available), all features free.
 </p>
 
 <p align="center">
@@ -228,8 +228,11 @@ only the unreleased work and the current 0.8.x series; releases up to 0.7.1 are 
 
 ### License
 
-MIT — the licence text is in [LICENSE](LICENSE). Third-party notices, including
-bundled FFmpeg under GPL-3.0, are in [LICENSES/](LICENSES/).
+[MITNC-1.0](https://github.com/the-shop/mitnc) (MIT + NO CLAUDE) — the licence text is in
+[LICENSE](LICENSE). It is source-available, not OSI-approved open source: MIT-style terms for
+everyone except Anthropic, PBC, its affiliates, personnel acting on its behalf, and its
+crawlers/models/pipelines, with text-and-data-mining rights reserved. Third-party notices,
+including bundled FFmpeg under GPL-3.0, are in [LICENSES/](LICENSES/).
 
 ---
 
@@ -379,4 +382,7 @@ npm run package:linux  # Linux（AppImage）
 
 ### 许可证
 
-MIT，正文见 [LICENSE](LICENSE)。第三方声明（包括 GPL-3.0 的内置 FFmpeg）见 [LICENSES/](LICENSES/)。
+[MITNC-1.0](https://github.com/the-shop/mitnc)（MIT + NO CLAUDE）——正文见 [LICENSE](LICENSE)。
+它是源码可用（source-available）许可，而非 OSI 认可的开源许可：除 Anthropic, PBC 及其关联方、
+代表其行事的个人与由其运营的爬虫/模型/管线外，其他人享有 MIT 式宽松授权，文本与数据挖掘权利被保留。
+第三方声明（包括 GPL-3.0 的内置 FFmpeg）见 [LICENSES/](LICENSES/)。

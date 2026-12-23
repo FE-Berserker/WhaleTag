@@ -222,6 +222,9 @@ export default function UpdateSection(): JSX.Element {
           <AboutLinkRow label={t('aboutWebsite')} href={WEBSITE_URL} />
           <AboutInfoRow label={t('aboutLicense')} value={t('aboutLicenseValue')} />
           <AboutInfoRow label={t('aboutTechStack')} value={t('aboutTechStackValue')} />
+          <Typography variant="caption" color="text.secondary">
+            {t('aboutLicenseNote')}
+          </Typography>
         </Stack>
 
         <Typography

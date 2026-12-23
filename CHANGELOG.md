@@ -12,6 +12,11 @@ Only the unreleased work and the current minor series (0.8.x) are kept here. Rel
 
 ## [Unreleased]
 
+### Changed
+
+- **许可证改为 MITNC-1.0**:根目录 `LICENSE` 由 MIT 替换为 MIT + NO CLAUDE License(MITNC-1.0,`LicenseRef-MITNC-1.0`),沿用 MIT 式宽松授权,但把 Anthropic, PBC 及其关联方、代表其行事的个人与由其运营的爬虫/模型/管线排除在授权之外,并保留文本与数据挖掘权利。`package.json`、`release/app/package.json` 的 `license` 改为 `SEE LICENSE IN LICENSE`;README、`plan.md`、AGENTS.md、关于面板(5 种语言)、GitHub Pages 说明站(含各页页脚)与第三方声明同步改为源码可用(source-available)表述。该许可不是 OSI 认可的开源许可;第三方组件(如 GPL-3.0 的 FFmpeg、LGPL-3.0 的 libheif-js)仍按各自许可分发。
+  **MITNC-1.0 license**: the root `LICENSE` changes from MIT to the MIT + NO CLAUDE License (MITNC-1.0, `LicenseRef-MITNC-1.0`). It keeps MIT-style permissive terms but excludes Anthropic, PBC, its affiliates, personnel acting on its behalf, and its crawlers/models/pipelines, and reserves text-and-data-mining rights. `license` in `package.json` and `release/app/package.json` is now `SEE LICENSE IN LICENSE`; README, `plan.md`, AGENTS.md, the About panel (five locales), the GitHub Pages site (all footers), and third-party notices now say source-available. This is not an OSI-approved open-source license; third-party components (FFmpeg under GPL-3.0, libheif-js under LGPL-3.0, etc.) keep their own licenses.
+
 ## [0.8.4] - 2026-12-23
 
 ### Changed

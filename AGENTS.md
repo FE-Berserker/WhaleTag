@@ -5,7 +5,7 @@
 
 ## 项目一句话
 
-Whale：本地优先、离线、隐私安全的 Electron 文件管理与打标应用（Electron + React + TypeScript，MIT 开源）。三进程模型：Main（全部 FS IO / SQLite 索引 / 缩略图 / 扩展转换）→ Preload（`window.whale` 唯一桥）→ Renderer（React）。
+Whale：本地优先、离线、隐私安全的 Electron 文件管理与打标应用（Electron + React + TypeScript，MITNC-1.0 源码可用许可）。三进程模型：Main（全部 FS IO / SQLite 索引 / 缩略图 / 扩展转换）→ Preload（`window.whale` 唯一桥）→ Renderer（React）。
 
 ## 常用命令
 

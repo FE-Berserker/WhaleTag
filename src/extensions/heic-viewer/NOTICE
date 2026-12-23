@@ -17,11 +17,11 @@ Public License v3.0 (LGPL-3.0-or-later). The GPL-licensed portion of
 libde265 covers only its standalone `dec265` sample application, which is
 NOT compiled into the wasm used here.
 
-Whale as a whole is MIT-licensed. It uses libheif-js as an **unmodified,
+Whale's own code is source-available under MITNC-1.0. It uses libheif-js as an **unmodified,
 dynamically-loaded WebAssembly module** (the `.wasm` is copied verbatim into
 this extension's dist folder and loaded at runtime via host-supplied bytes
 passed to emscripten as `wasmBinary`). This is a permitted use of LGPL-3.0
-software by an MIT-licensed application. The corresponding source code for
+software by an MITNC-1.0-licensed application. The corresponding source code for
 libheif-js, libheif, and libde265 is available at the URLs above.
 
 This file satisfies the LGPL-3.0 attribution / notice requirement.
