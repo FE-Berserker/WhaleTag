@@ -1,10 +1,8 @@
 /**
  * text-editor — unit tests for editor-stats.ts pure helpers.
  *
- * Run via `npm test` (electron --test under node:test). Mirror of the test
- * pattern used by:
- *   - html-viewer/html-stats.test.ts
- *   - json-viewer/json-model.test.ts
+ * Run via `npm test` (electron --test under node:test). Follows the same
+ * test pattern as:
  *   - image-viewer/keymap.test.ts
  *
  * All helpers here are DOM-free by design — except the localStorage helpers

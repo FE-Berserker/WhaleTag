@@ -39,7 +39,10 @@ import { PeriodTagDialogProvider } from '-/components/PeriodTagDialog';
 import { SettingsDialogProvider } from '-/components/SettingsDialogProvider';
 import McpApprovalDialog from '-/components/McpApprovalDialog';
 import { useResolvedThemeMode } from '-/theme/useResolvedThemeMode';
-import { useExtensionContext } from '-/hooks/ExtensionContextProvider';
+import {
+  useExtensionContext,
+  useExtensionHasActiveView,
+} from '-/hooks/ExtensionContextProvider';
 import { RootState } from '-/reducers';
 
 function loadExtensionViewPanel() {
@@ -47,24 +50,14 @@ function loadExtensionViewPanel() {
 }
 
 /**
- * Top-level layout: sidebar (locations) + main area (toolbar + file list, or a
- * welcome prompt when no location exists). Owns the "add location" dialog
- * and (via SettingsDialogProvider) the settings dialog.
- *
- * Rendered inside the provider stack in Root.tsx.
+ * The extension editor stage: tab bar + lazy panel. Split from MainLayout so
+ * MainLayout only subscribes to `hasActiveView` (a boolean) and isn't
+ * re-rendered — along with FileList/Sidebar/DirectoryTree — on every tab
+ * switch or content update.
  */
-export default function MainLayout() {
-  const dispatch = useDispatch();
-  const { currentLocation } = useCurrentLocationContext();
-  const { activeView, tabs, activeTabId, activateTab, closeTab } =
-    useExtensionContext();
-  const themeMode = useSelector((s: RootState) => s.settings.themeMode);
-  // ExtensionViewPanel (and the extension iframe it hosts) only understand a
-  // concrete 'light' | 'dark' — resolve 'system' before handing it down.
-  const resolvedThemeMode = useResolvedThemeMode(themeMode);
-  const [addOpen, setAddOpen] = useState(false);
-  // "Add network location" (a folder another computer shares); see docs/22.
-  const [addNetworkOpen, setAddNetworkOpen] = useState(false);
+function ExtensionStage({ theme }: { theme: 'light' | 'dark' }) {
+  const { t } = useTranslation();
+  const { tabs, activeTabId, activateTab, closeTab } = useExtensionContext();
   const [extensionAttempt, setExtensionAttempt] = useState(0);
   const extensionFailedRef = useRef(false);
   // A rejected React.lazy stays rejected forever. Keep the same lazy component
@@ -85,6 +78,90 @@ export default function MainLayout() {
     // safe and rearms the next extension view automatically.
     if (!activeTabId && extensionFailedRef.current) retryExtension();
   }, [activeTabId, retryExtension]);
+
+  return (
+    <Box
+      sx={{
+        flex: 1,
+        minHeight: 0,
+        display: 'flex',
+        flexDirection: 'column',
+      }}
+    >
+      <ErrorBoundary
+        resetKey={extensionAttempt}
+        onError={() => {
+          extensionFailedRef.current = true;
+        }}
+        fallback={
+          <Box
+            sx={{
+              flex: 1,
+              minHeight: 0,
+              display: 'flex',
+              flexDirection: 'column',
+              bgcolor: 'background.default',
+            }}
+          >
+            <ExtensionTabBar
+              tabs={tabs}
+              activeTabId={activeTabId}
+              onActivate={activateTab}
+              onClose={(id) => void closeTab(id)}
+            />
+            <Alert
+              severity="error"
+              action={
+                <Button
+                  color="inherit"
+                  size="small"
+                  onClick={retryExtension}
+                >
+                  {t('retry')}
+                </Button>
+              }
+            >
+              {t('errorOccurred')}
+            </Alert>
+          </Box>
+        }
+      >
+        <Suspense
+          fallback={
+            <Box
+              sx={{
+                flex: 1,
+                minHeight: 0,
+                bgcolor: 'background.default',
+              }}
+            />
+          }
+        >
+          <ExtensionViewPanel theme={theme} />
+        </Suspense>
+      </ErrorBoundary>
+    </Box>
+  );
+}
+
+/**
+ * Top-level layout: sidebar (locations) + main area (toolbar + file list, or a
+ * welcome prompt when no location exists). Owns the "add location" dialog
+ * and (via SettingsDialogProvider) the settings dialog.
+ *
+ * Rendered inside the provider stack in Root.tsx.
+ */
+export default function MainLayout() {
+  const dispatch = useDispatch();
+  const { currentLocation } = useCurrentLocationContext();
+  const hasActiveView = useExtensionHasActiveView();
+  const themeMode = useSelector((s: RootState) => s.settings.themeMode);
+  // ExtensionViewPanel (and the extension iframe it hosts) only understand a
+  // concrete 'light' | 'dark' — resolve 'system' before handing it down.
+  const resolvedThemeMode = useResolvedThemeMode(themeMode);
+  const [addOpen, setAddOpen] = useState(false);
+  // "Add network location" (a folder another computer shares); see docs/22.
+  const [addNetworkOpen, setAddNetworkOpen] = useState(false);
   const { t } = useTranslation();
   // Narrow viewport: collapse the Sidebar (locations) + DirectoryTree into one
   // tabbed panel so the left side takes a single column (~240px) instead of
@@ -276,73 +353,13 @@ export default function MainLayout() {
                         sx={{
                           flex: 1,
                           minHeight: 0,
-                          display: activeView ? 'none' : 'flex',
+                          display: hasActiveView ? 'none' : 'flex',
                         }}
                       >
                         <FileList />
                       </Box>
-                      {activeView ? (
-                        <Box
-                          sx={{
-                            flex: 1,
-                            minHeight: 0,
-                            display: 'flex',
-                            flexDirection: 'column',
-                          }}
-                        >
-                          <ErrorBoundary
-                            resetKey={extensionAttempt}
-                            onError={() => {
-                              extensionFailedRef.current = true;
-                            }}
-                            fallback={
-                              <Box
-                                sx={{
-                                  flex: 1,
-                                  minHeight: 0,
-                                  display: 'flex',
-                                  flexDirection: 'column',
-                                  bgcolor: 'background.default',
-                                }}
-                              >
-                                <ExtensionTabBar
-                                  tabs={tabs}
-                                  activeTabId={activeTabId}
-                                  onActivate={activateTab}
-                                  onClose={(id) => void closeTab(id)}
-                                />
-                                <Alert
-                                  severity="error"
-                                  action={
-                                    <Button
-                                      color="inherit"
-                                      size="small"
-                                      onClick={retryExtension}
-                                    >
-                                      {t('retry')}
-                                    </Button>
-                                  }
-                                >
-                                  {t('errorOccurred')}
-                                </Alert>
-                              </Box>
-                            }
-                          >
-                            <Suspense
-                              fallback={
-                                <Box
-                                  sx={{
-                                    flex: 1,
-                                    minHeight: 0,
-                                    bgcolor: 'background.default',
-                                  }}
-                                />
-                              }
-                            >
-                              <ExtensionViewPanel theme={resolvedThemeMode} />
-                            </Suspense>
-                          </ErrorBoundary>
-                        </Box>
+                      {hasActiveView ? (
+                        <ExtensionStage theme={resolvedThemeMode} />
                       ) : null}
                     </Box>
                   </>

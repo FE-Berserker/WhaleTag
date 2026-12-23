@@ -22,16 +22,6 @@ describe('extension dispatch', () => {
         isDefault: true,
       },
       {
-        id: 'json-viewer',
-        name: 'JSON Viewer',
-        type: 'viewer',
-        color: '#000',
-        fileTypes: ['json'],
-        entryPoint: 'index.html',
-        enabled: true,
-        isDefault: true,
-      },
-      {
         id: 'heic-viewer',
         name: 'HEIC Viewer',
         type: 'viewer',

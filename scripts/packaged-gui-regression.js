@@ -1401,6 +1401,51 @@ async function main() {
       return { iframeTitle: 'Text Editor', contentMatched: true, tabsAfterClose: 0 };
     });
 
+    await step('image-lightbox-open', async () => {
+      await selectView('List view');
+      await assertViewContainer('view-list', 'List view');
+      const row = page.getByTitle('alpha.png', { exact: true });
+      await row.dblclick();
+
+      const dialog = page.locator('[role="dialog"]').filter({ hasText: 'alpha.png' });
+      await poll(
+        async () => ((await dialog.count()) === 1 ? true : null),
+        15_000,
+        'image lightbox dialog mounted'
+      );
+      const image = dialog.locator('img').first();
+      const naturalWidth = await poll(
+        async () => {
+          const width = await image.evaluate((element) =>
+            element.complete && element.naturalWidth > 0 ? element.naturalWidth : null
+          );
+          return width || null;
+        },
+        15_000,
+        'lightbox image decoded'
+      );
+      const src = await image.getAttribute('src');
+      assert.match(
+        src ?? '',
+        /^blob:file:\/\//,
+        'The lightbox must render image bytes fetched through whale-file, not a data: URL'
+      );
+      const dialogText = await dialog.innerText();
+      assert.equal(
+        dialogText.includes('Failed to fetch'),
+        false,
+        'The lightbox must not display the whale-file fetch error'
+      );
+      await capture('image-lightbox-open');
+      await page.keyboard.press('Escape');
+      await poll(
+        async () => ((await dialog.count()) === 0 ? true : null),
+        10_000,
+        'image lightbox closed'
+      );
+      return { imageSrcPrefix: src.slice(0, 20), naturalWidth };
+    });
+
     await step('rename-no-stale-tab', async () => {
       await selectView('List view');
       await assertViewContainer('view-list', 'List view');

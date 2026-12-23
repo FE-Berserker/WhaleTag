@@ -81,7 +81,7 @@ type ThumbKind = 'image' | 'svg' | 'video' | 'pdf' | 'font';
 
 **`archive` 类**:`file-icon.ARCHIVE_ICON_EXT`(14 种,**仅图标用途**)覆盖 `zip, tar, gz, tgz, 7z, rar, bz2, tbz2, xz, txz, zst, lz, lzma, cab`;全部显示 `FolderZip` 图标,双击走系统默认应用(没有内置压缩包查看器)。
 
-**`font` 类**:`file-icon.ts` 自带本地 `FONT_EXT = {ttf, otf, woff, woff2, eot}`(比 `whale-meta.FONT_EXT` 多 `.eot`,仅用于字体图标分类:`.eot` 是 legacy IE 格式,Chromium 解析不了、`@napi-rs/canvas` 也解不出来,所以不出缩略图)。**`font-viewer` 扩展接受 ttf/otf/woff/woff2**,`.eot` 不被打开(manifest 不含)。
+**`font` 类**:`file-icon.ts` 自带本地 `FONT_EXT = {ttf, otf, woff, woff2, eot}`(比 `whale-meta.FONT_EXT` 多 `.eot`,仅用于字体图标分类:`.eot` 是 legacy IE 格式,Chromium 解析不了、`@napi-rs/canvas` 也解不出来,所以不出缩略图)。没有内置字体查看器,字体文件双击走系统默认应用。
 
 **`model3d` 类大表细分**(品牌色优先,非品牌色共用 `#00897b` `ViewInArIcon`;图标取 `brand?.Icon ?? 类图标`,所以只配了品牌色的条目仍显示 `ViewInArIcon`):
 
@@ -115,7 +115,7 @@ type ThumbKind = 'image' | 'svg' | 'video' | 'pdf' | 'font';
 
 ## 7. 已知取舍
 
-- `.eot` 不出图、`font-viewer` 也不打开;`whale-meta.FONT_EXT` 不收它,只有 `file-icon.ts` 的本地 `FONT_EXT` 收它(仅用于字体图标分类)
+- `.eot` 不出图;`whale-meta.FONT_EXT` 不收它,只有 `file-icon.ts` 的本地 `FONT_EXT` 收它(仅用于字体图标分类)
 - PDF 渲染器在 `whale-thumb` utilityProcess(@napi-rs/canvas,见 §8),不带 CJK 字体替换表 —— 部分 PDF 标题可能显示为 notdef 方框;PDF 渲染扩展走 Chromium 自动字体补字形,缩略图级别可接受
 - 缩略图大小写不敏感(`.PDF`/`.Pdf` 同样识别);多段名 / dotfile 归并规则见 §5
 - 同类别内不同格式暂不细分(JS/Python/Go 都是青色 `Code`),如需字母角标则在 `FileTypeIcon.tsx` 叠加 `Typography`,不改 `file-icon.ts` 类别映射

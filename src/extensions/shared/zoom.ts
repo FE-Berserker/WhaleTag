@@ -11,8 +11,7 @@
  * (used by `computeFitZoom` / `clampPan`) and apply the final transform
  * string via `buildTransform(state.pan, state.zoom, rot, flipH, flipV)`.
  *
- * Mirror of the pattern used by html-viewer/html-stats.ts (pure helpers
- * + DOM wiring kept separate).
+ * Pure helpers kept separate from DOM wiring.
  */
 
 // ── Constants ───────────────────────────────────────────────────────────

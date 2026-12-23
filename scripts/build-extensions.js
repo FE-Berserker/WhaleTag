@@ -84,11 +84,11 @@ function copyExtensionStaticFiles(id, dist) {
 const MANIFEST_PLACEHOLDER = '/* MANIFEST_INJECTED_BY_BUILD */ {}';
 
 // --- Content-Security-Policy ----------------------------------------------
-// The eight extension viewers share one CSP baseline (object-src / base-uri /
+// The built-in extension viewers share one CSP baseline (object-src / base-uri /
 // frame-ancestors locked down, images whitelisted for the two internal
 // protocols). Keeping the policy in one JSON file means a new viewer cannot
 // ship with a silently divergent policy, and an audit reads one file instead of
-// eight inline meta tags. The source `<id>/index.html` keeps only the
+// per-viewer inline meta tags. The source `<id>/index.html` keeps only the
 // placeholder; the real policy is synthesized here at build time.
 const CSP_POLICY_FILE = path.join(SRC_EXTENSIONS, 'shared', 'csp-policy.json');
 /** Per-extension header policies for the `whale-extension://` protocol handler.

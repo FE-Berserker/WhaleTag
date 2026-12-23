@@ -7,8 +7,14 @@ import { protocol } from 'electron';
 * excalidraw, …) lose `document.cookie` and several other APIs, and the CSP
  * cannot name the scheme as a source.
  *
- * `whale-file` additionally gets `stream` + `supportFetchAPI`: the media
- * lightbox streams multi-GB videos through it with Range support. For
+ * `whale-file` additionally gets `stream` + `supportFetchAPI` +
+ * `corsEnabled`: the media lightbox streams multi-GB videos through it with
+ * Range support and loads image bytes with `fetch()` (Blob + object URL).
+ * Chromium refuses a cross-origin `fetch()` to a custom scheme unless
+ * `corsEnabled` is set — without it the lightbox fails with "Failed to
+ * fetch". The grant applies to every document that can issue a request, so
+ * the CSP is the boundary: the shell's `connect-src` names `whale-file:`,
+ * while the extensions' baseline policy does not (docs/13 §3). For
  * `whale-extension` `supportFetchAPI` is deliberately NOT set: in this
  * Electron build enabling it still yields "Failed to fetch" for the scheme's
  * resources, so it buys nothing and adds cross-cutting behavioral risk.
@@ -38,6 +44,7 @@ export const PRIVILEGED_SCHEMES: Parameters<
       secure: true,
       supportFetchAPI: true,
       stream: true,
+      corsEnabled: true,
     },
   },
 ];

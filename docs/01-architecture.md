@@ -30,7 +30,7 @@
                        ↕ postMessage + whale-extension:// 协议
 ┌────────────────────────────────────────────────────┐
 │ 扩展 (src/extensions/<id>/) 沙箱 iframe            │
-│   8 个内置扩展(viewer / editor)                      │
+│   5 个内置扩展(viewer / editor)                      │
 └────────────────────────────────────────────────────┘
 ```
 
@@ -73,7 +73,7 @@ folder/
 - **CSP**:`onHeadersReceived` 设 renderer CSP(`default-src 'self'; img-src 'self' https: http: data: blob: ...`;`whale-extension://` 响应跳过,见 §3)
 - **权限策略**:permission request / check 的默认拒绝、按真实用途精确放行策略在 [src/main/permissions.ts](../src/main/permissions.ts)(`createApplicationPermissionHandlers`,只 import `type { WebContents }`,可脱离 Electron 直测);main.ts 的 `configurePermissions` 只负责把它接到 `session` 上,细节见 [docs/13 §12](./13-security.md)
 - **whale-file 网关**:[src/main/protocol/whale-file.ts](../src/main/protocol/whale-file.ts) 的 `handleWhaleFileRequest` 依次过不触盘的词法闸 `assertLexicallyWithinAllowedRoot`、异步 `stat`、完整的 `assertWithinAllowedRoot`,再从磁盘按 Range 读(只认单段 `bytes=` 范围);Range 逻辑在 [protocol-range.ts](../src/main/protocol-range.ts)(`createFileRangeResponse`),统一响应头在 [whale-file-headers.ts](../src/main/whale-file-headers.ts);细节见 [docs/02 §3](./02-file-io.md)
-- **自定义 scheme 特权**:`whale-extension`(standard + secure)与 `whale-file`(另加 `supportFetchAPI` + `stream`)只在 [src/main/protocol/privileged-schemes.ts](../src/main/protocol/privileged-schemes.ts) 声明一次,main.ts 模块顶层调 `registerPrivilegedSchemes()`,必须早于 `app.ready`
+- **自定义 scheme 特权**:`whale-extension`(standard + secure)与 `whale-file`(另加 `supportFetchAPI` + `stream` + `corsEnabled`,后者供渲染层灯箱 `fetch()` 图片字节)只在 [src/main/protocol/privileged-schemes.ts](../src/main/protocol/privileged-schemes.ts) 声明一次,main.ts 模块顶层调 `registerPrivilegedSchemes()`,必须早于 `app.ready`
 - **whale-extension 协议**:[src/main/protocol/whale-extension.ts](../src/main/protocol/whale-extension.ts) 的 `createExtensionRequestHandler` 把 `resolveExtensionRequest`([extension-protocol.ts](../src/main/extension-protocol.ts))的结果包成 `Response`,只给可脚本化文档加 per-extension CSP 头;host 的合法性由 [protocol/whale-extension-url.ts](../src/main/protocol/whale-extension-url.ts) 的 `parseExtensionUrl` 统一判定(权限策略与 CSP 取策略共用),见 [docs/07 §6](./07-extensions.md)
 - **冷启动惰性加载**:pdfjs-dist(~1MB+)与 ffmpeg-static **不在** main.ts 顶层 import——pdfjs 经 `nodeRequire`(`createRequire(__filename)`)在首次 PDF 缩略图 / 全文抽取时才 load([src/main/fulltext.ts](../src/main/fulltext.ts) 与 [src/main/thumb-render.ts](../src/main/thumb-render.ts) 的 `getPdfjs()`);ffmpeg-static 在 [src/main/thumbnail.ts](../src/main/thumbnail.ts) 顶层引入、随该域模块(经 `./ipc`)加载,`main.ts` 另有一处诊断用的惰性 `import()`;sharp / @napi-rs/canvas / exifr / jschardet / iconv-lite 经 [src/main/lazy-native.ts](../src/main/lazy-native.ts) 在首次使用时 `nodeRequire`,better-sqlite3 只在索引 utilityProcess 内加载([index-worker.ts](../src/main/index-worker.ts) → [index-db.ts](../src/main/index-db.ts))——这两类都不随主进程 `./ipc` eager 加载。
 
@@ -203,7 +203,7 @@ npm run build:extensions       # 重新生成 release/app/dist/extensions/<id>/
 **主进程结构**
 
 - `src/main/ipc/` 按域持有 handler，[index.ts](../src/main/ipc/index.ts) 只负责 `registerIpcHandlers(appDeps)`；所有 `ipcMain.handle` / `ipcMain.on` 都经它注册。[ipc/app.ts](../src/main/ipc/app.ts) 处理版本、更新与关窗握手，窗口生命周期仍归 main.ts。业务读写放在 [src/main/services/](../src/main/services/)，供桌面 IPC 与 MCP 共用。
-- **测试坑**:`ipc.test.ts` 清理 require.cache 时要同时覆盖 `./ipc`、各域模块，以及加载时读取 Electron stub 的 `./executable-launch` 和 `./services/fs-write`；只清入口会留下旧 stub。**路径坑**:`readHeicWasm` 使用 `__dirname/../../extensions/heic-viewer/libheif.wasm`，`loadExtensionRegistry` 使用 `__dirname/../extensions/registry.json`，层级不同。
+- **测试坑**:`ipc.test.ts` 清理 require.cache 时要同时覆盖 `./ipc`、各域模块，以及加载时读取 Electron stub 的 `./executable-launch` 和 `./services/fs-write`；只清入口会留下旧 stub。**路径坑**:webpack 把主进程统一打到 `dist/main/`，源码 `ipc/` 的层级不会保留；`readHeicWasm`（`heicWasmPathFor(__dirname)`）与 `loadExtensionRegistry` 都从 `__dirname/..` 解析，分别指向 `extensions/heic-viewer/libheif.wasm` 与 `extensions/registry.json`。
 - 缩略图无 drawio / excalidraw kind 分支(`thumbnail.ts` 不处理这两类),`.drawio` / `.excalidraw` 在列表里走 `FileTypeIcon` 的品牌图标,不生成缩略图。
 - index / thumb 两个 worker host 的 reqId 关联 / spawn 生命周期同构,公共层在 [worker-protocol.ts](../src/main/worker-protocol.ts)(newRequest / completeRequest / failRequest / rejectAllPending);spawn / 传输层各写一遍:两者都以 `utilityProcess.fork` 启动各自的入口(`index-worker.ts` / `thumb-worker.ts`,入口路径分别由 [index-worker-spawn.ts](../src/main/index-worker-spawn.ts) / [thumb-worker-spawn.ts](../src/main/thumb-worker-spawn.ts) 解析)。
 
@@ -223,6 +223,7 @@ npm run build:extensions       # 重新生成 release/app/dist/extensions/<id>/
 **重渲染(§12)**
 
 - `ExtensionContextProvider.tsx` 的 context `value` 使用 `useMemo`；选择集由 `useFileListSelection` 管理，不要再引入无读者的镜像 context。
+- `ExtensionContextProvider.tsx` 额外发布 `useExtensionHasActiveView`（布尔，仅扩展页开/关时变化）；`MainLayout` 只订阅它，把标签栏 + `ErrorBoundary` + `Suspense` + 懒加载 `ExtensionViewPanel` 拆到 `ExtensionStage`，标签切换/内容更新只重渲 `ExtensionStage`，不重渲 `FileList` / `DirectoryTree`。`openWithExtension` 乐观插入 `contentPending` 标签（见 [docs/07](./07-extensions.md)）。
 - `file-list/useVisibleEntries.ts` 仅在 `date:` / `smart:*` 鲜度过滤下通过 `useNowWhen(freshnessFilter)` 订阅分钟时钟；其他过滤使用 `FROZEN_NOW`，`smartFunctionalityOfTag` 显式接收 `now`。`useFileListTagActions.handleAddTag` 在调用时读取 `getNowSnapshot()`，避免把 `now` 放进回调依赖。
 - `FileToolbar.tsx` 用 `useDirectoryUI()` 单片订阅(combined hook 会连数据片一起订,每次 rescan 白重渲工具栏)。
 
@@ -263,4 +264,4 @@ npm run build:extensions       # 重新生成 release/app/dist/extensions/<id>/
 
 - [crash-guard.test.ts](../src/main/crash-guard.test.ts) 覆盖 reload 预算递增 / 窗口边界（恰好 60 秒仍算窗口内）/ 超窗重置 / `clean-exit` 不动作、日志格式与追加、小阈值轮换与唯一备份、恰好阈值不轮换、rotation 失败仍保留当前记录并警告、POSIX 写前 0600 与 chmod 失败不追加、致命路径的调用顺序（`log → append → box → exit`）、日志与弹窗同时失败时仍然 `exit(1)`、`sanitizeErrorDetail` 的类型归一 / 控制字符 / 截断与主进程 detail/summary 脱敏。
 - [boot-guard.test.ts](../src/renderer/services/boot-guard.test.ts) 覆盖错误详情归一、滑动窗口限流与窗口回填、覆盖层的标题/详情/Reload/幂等与移除、`error` 与 `unhandledrejection` 的就绪前上报+遮罩、`markReady` 后只上报不遮罩、看门狗超时触发、就绪后不触发、`dispose` 后静默。
-- [main.test.ts](../src/main/main.test.ts):权限只绑定当前主窗口与预期顶层/frame origin;主界面/json-viewer 剪贴板写、image-viewer fullscreen 放行,其余及异常 fail closed。
+- [main.test.ts](../src/main/main.test.ts):权限只绑定当前主窗口与预期顶层/frame origin;主界面剪贴板写、image-viewer fullscreen 放行,其余及异常 fail closed。

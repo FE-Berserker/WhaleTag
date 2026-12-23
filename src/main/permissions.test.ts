@@ -208,7 +208,7 @@ describe('application permissions — trusted app shell', () => {
       'https://evil.test/',
       'file:///tmp/not-whale.html',
       'about:blank',
-      'whale-extension://json-viewer/index.html',
+      'whale-extension://text-editor/index.html',
       '',
     ]) {
       assert.equal(
@@ -236,43 +236,38 @@ describe('application permissions — trusted app shell', () => {
 });
 
 describe('application permissions — trusted extension frames', () => {
-  it('allows only JSON viewer clipboard writes', () => {
+  it('denies clipboard writes from every extension frame', () => {
     const { handlers, webContents } = harness();
-    const details = extensionDetails('json-viewer');
-    assert.equal(
-      request(
-        handlers,
-        webContents,
-        'clipboard-sanitized-write',
-        details
-      ),
-      true
-    );
-    assert.equal(
-      check(
-        handlers,
-        webContents,
-        'clipboard-sanitized-write',
-        'whale-extension://json-viewer',
-        details
-      ),
-      true
-    );
-    assert.equal(
-      check(
-        handlers,
-        webContents,
-        'clipboard-sanitized-write',
-        'whale-extension://json-viewer',
-        extensionDetails('json-viewer', 'file://', false)
-      ),
-      true,
-      'cross-origin check without requestingUrl uses the exact origin'
-    );
-    assert.equal(
-      request(handlers, webContents, 'fullscreen', details),
-      false
-    );
+    for (const id of ['text-editor', 'image-viewer', 'heic-viewer']) {
+      const details = extensionDetails(id);
+      assert.equal(
+        request(handlers, webContents, 'clipboard-sanitized-write', details),
+        false,
+        id
+      );
+      assert.equal(
+        check(
+          handlers,
+          webContents,
+          'clipboard-sanitized-write',
+          `whale-extension://${id}`,
+          details
+        ),
+        false,
+        id
+      );
+      assert.equal(
+        check(
+          handlers,
+          webContents,
+          'clipboard-sanitized-write',
+          `whale-extension://${id}`,
+          extensionDetails(id, 'file://', false)
+        ),
+        false,
+        id
+      );
+    }
   });
 
   it('allows only image viewer fullscreen', () => {

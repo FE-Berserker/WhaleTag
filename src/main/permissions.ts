@@ -25,8 +25,6 @@ export interface ApplicationPermissionDetails {
  * decision.
  */
 export const EXTENSION_PERMISSION_FRAMES: Readonly<Record<string, string>> = {
-  // JSON viewer has a navigator.clipboard fast path (with a legacy fallback).
-  'clipboard-sanitized-write': 'json-viewer',
   // Image viewer's F-key calls documentElement.requestFullscreen().
   fullscreen: 'image-viewer',
 };

@@ -20,6 +20,7 @@ type WriteFileWithRevision = (
 
 let loadExtensionRegistry: LoadRegistry;
 let writeFileWithRevision: WriteFileWithRevision;
+let heicWasmPathFor: (mainDir: string) => string;
 const savedCache = new Map<string, NodeJS.Module | undefined>();
 let tempDir = '';
 
@@ -81,7 +82,9 @@ before(() => {
   } catch {
     // Not loaded yet.
   }
-  ({ loadExtensionRegistry, writeFileWithRevision } = require_('./extensions'));
+  ({ loadExtensionRegistry, writeFileWithRevision, heicWasmPathFor } = require_(
+    './extensions'
+  ));
 });
 
 after(() => {
@@ -248,5 +251,15 @@ describe('writeFileWithRevision', () => {
     written.length = 0;
     await writeFileWithRevision(file, '\uFEFFok');
     assert.deepEqual(written[0].data, Buffer.from([0xef, 0xbb, 0xbf, 0x6f, 0x6b]));
+  });
+});
+
+describe('heicWasmPathFor', () => {
+  it('resolves libheif.wasm from the bundled dist/main folder, not the source ipc depth', () => {
+    const mainDir = join(tempDir, 'dist', 'main');
+    assert.equal(
+      heicWasmPathFor(mainDir),
+      join(tempDir, 'dist', 'extensions', 'heic-viewer', 'libheif.wasm')
+    );
   });
 });

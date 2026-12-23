@@ -2,9 +2,8 @@
  * text-editor — pure helpers
  *
  * Extracted from `index.ts` so they can be tested in isolation without booting
- * an iframe / CodeMirror view. Mirrors the split used by html-viewer
- * (html-stats), json-viewer (json-model), image-viewer (keymap), and
- * ebook-viewer (plain-text / search-index / annotations-client).
+ * an iframe / CodeMirror view. Follows the split used by other built-in
+ * viewers (pure helpers separated from DOM wiring).
  *
  * No DOM, no `window`, no `document` — `node:test` runs these in a plain
  * Node process. The localStorage helpers are defensive (try/catch on every
@@ -16,7 +15,7 @@ import type { EditorState } from '@codemirror/state';
 
 // --- Constants ------------------------------------------------------------
 
-/** Fallback value for any missing status-bar field (mirrors html-viewer / ). */
+/** Fallback value for any missing status-bar field. */
 export const STATUS_NO_VALUE = '—';
 
 /** Default font size in pixels when the user hasn't customized it. */

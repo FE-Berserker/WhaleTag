@@ -5,13 +5,13 @@ import { parseExtensionUrl } from './whale-extension-url';
 describe('parseExtensionUrl', () => {
   it('accepts the bare scheme with a host, with or without a path', () => {
     assert.equal(
-      parseExtensionUrl('whale-extension://json-viewer/index.html')?.hostname,
-      'json-viewer'
+      parseExtensionUrl('whale-extension://text-editor/index.html')?.hostname,
+      'text-editor'
     );
     // A non-special scheme keeps the path exactly as written: no leading
     // slash is invented for the bare origin.
     assert.equal(
-      parseExtensionUrl('whale-extension://json-viewer')?.pathname,
+      parseExtensionUrl('whale-extension://text-editor')?.pathname,
       ''
     );
     assert.equal(
@@ -22,14 +22,14 @@ describe('parseExtensionUrl', () => {
 
   it('rejects other schemes, credentials, ports and unparseable input', () => {
     for (const bad of [
-      'https://json-viewer/index.html',
-      'file:///json-viewer/index.html',
-      'whale-file:///json-viewer/index.html',
+      'https://text-editor/index.html',
+      'file:///text-editor/index.html',
+      'whale-file:///text-editor/index.html',
       // A lookalike host with credentials or a port never served a bundled
       // document; the permission policy must not treat it as one.
-      'whale-extension://user@json-viewer/index.html',
-      'whale-extension://:secret@json-viewer/index.html',
-      'whale-extension://json-viewer:8080/index.html',
+      'whale-extension://user@text-editor/index.html',
+      'whale-extension://:secret@text-editor/index.html',
+      'whale-extension://text-editor:8080/index.html',
       'whale-extension:///index.html',
       'not a url',
       '',

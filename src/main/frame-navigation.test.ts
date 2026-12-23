@@ -32,7 +32,7 @@ describe('isAllowedSubframeNavigation', () => {
   it('allows the blank and in-memory documents extensions create', () => {
     assert.equal(isAllowedSubframeNavigation('about:blank'), true);
     assert.equal(isAllowedSubframeNavigation('about:srcdoc'), true);
-    assert.equal(isAllowedSubframeNavigation('blob:whale-extension://html-viewer/8f3c'), true);
+    assert.equal(isAllowedSubframeNavigation('blob:whale-extension://text-editor/8f3c'), true);
   });
 
   it('refuses data: frames together with the shell CSP (no frame-src data:)', () => {
@@ -62,6 +62,6 @@ describe('installFrameNavigationGuard', () => {
     const { navigate } = guard();
     assert.equal(navigate({ isMainFrame: false, url: 'whale-extension://text-editor/index.html' }), 0);
     assert.equal(navigate({ isMainFrame: false, url: 'about:blank' }), 0);
-    assert.equal(navigate({ isMainFrame: false, url: 'blob:whale-extension://html-viewer/x' }), 0);
+    assert.equal(navigate({ isMainFrame: false, url: 'blob:whale-extension://text-editor/x' }), 0);
   });
 });

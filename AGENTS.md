@@ -37,7 +37,7 @@ Whale：本地优先、离线、隐私安全的 Electron 文件管理与打标�
 - `src/main/`：Electron 主进程——FS IO、SQLite FTS5 索引（utilityProcess worker）、缩略图 worker、自定义协议（`whale-file://` 文件流、`whale-extension://` 扩展）、IPC handlers、原子写盘。
 - `src/renderer/`：React 渲染层——components、redux、domain（**纯前端域逻辑放这里**）、hooks、services、theme、locales（i18n 5 语言）。
 - `src/shared/`：main、renderer、extensions 共享的契约层（ipc-types、tags、extension-types 等类型与纯函数）。
-- `src/extensions/`：8 个内置扩展查看器/编辑器（双层 iframe 拓扑），由 `scripts/build-extensions.js` 独立构建。
+- `src/extensions/`：5 个内置扩展查看器/编辑器（双层 iframe 拓扑），由 `scripts/build-extensions.js` 独立构建。
 - `src/main/win-share/`：Windows 文件夹共享（驱动系统 SMB 共享的 PowerShell 脚本、校验与 IPC；docs/22）；只托管自己创建的共享与账户，密码不得落盘。
 - `src/main/mcp/`：本地 MCP 服务器（默认关闭的可选子系统，docs/13、docs/21）；改动必须保持只读 / 审批边界。
 - `scripts/`：扩展构建、测试运行器、locale 守卫、打包冒烟与基准脚本；其中的 `*.test.ts` 同样被自动发现。

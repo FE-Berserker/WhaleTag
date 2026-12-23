@@ -226,6 +226,12 @@ after(() => {
 });
 
 describe('ExtensionContextProvider file reads', () => {
+  const textManifest: ExtensionManifest = {
+    ...savedManifest,
+    id: 'text-editor',
+    fileTypes: ['txt'],
+  };
+
   it('opens binary files through Main base64, never btoa/ArrayBuffer in the renderer', async () => {
     const view = render(
       createElement(
@@ -284,6 +290,95 @@ describe('ExtensionContextProvider file reads', () => {
     assert.equal(tab.encoding, 'utf8');
     assert.equal(tab.fileSize, 6);
     void view;
+  });
+
+  it('mounts a pending tab before the read settles and fills in the bytes later', async () => {
+    let resolveRead: (value: string) => void = () => {};
+    readTextFileImpl = () =>
+      new Promise<string>((resolve) => {
+        resolveRead = resolve;
+      });
+    render(createElement(Provider, null, createElement(Probe, {})));
+    assert.ok(probeCtx);
+
+    void probeCtx.openWithExtension(makeEntry('notes.txt', 'txt'), textManifest);
+    await flushAll();
+
+    assert.equal(probeCtx?.tabs.length, 1);
+    const pendingTab = probeCtx?.tabs[0];
+    assert.ok(pendingTab);
+    assert.equal(pendingTab.contentPending, true);
+    assert.equal(pendingTab.fileContent, '');
+    assert.equal(probeCtx?.activeTabId, pendingTab.id);
+
+    resolveRead('héllo');
+    await flushAll();
+
+    assert.equal(probeCtx?.tabs.length, 1);
+    assert.equal(probeCtx?.tabs[0].id, pendingTab.id);
+    assert.equal(probeCtx?.tabs[0].contentPending, false);
+    assert.equal(probeCtx?.tabs[0].fileContent, 'héllo');
+    assert.equal(probeCtx?.tabs[0].fileSize, 6);
+    assert.equal(probeCtx?.error, null);
+  });
+
+  it('drops the placeholder and restores the previous tab when the read fails', async () => {
+    readTextFileImpl = async () => 'ready';
+    render(createElement(Provider, null, createElement(Probe, {})));
+    assert.ok(probeCtx);
+    await probeCtx.openWithExtension(makeEntry('notes.txt', 'txt'), textManifest);
+    await flushAll();
+    const firstTabId = probeCtx?.tabs[0]?.id;
+    assert.ok(firstTabId);
+
+    let rejectRead: (error: Error) => void = () => {};
+    readTextFileImpl = () =>
+      new Promise<string>((_resolve, reject) => {
+        rejectRead = reject;
+      });
+    const opening = probeCtx.openWithExtension(
+      makeEntry('broken.txt', 'txt'),
+      textManifest
+    );
+    await flushAll();
+    assert.equal(probeCtx?.tabs.length, 2);
+    assert.equal(probeCtx?.tabs[0].contentPending, true);
+
+    rejectRead(new Error('permission denied'));
+    await opening;
+    await flushAll();
+
+    assert.equal(probeCtx?.tabs.length, 1);
+    assert.equal(probeCtx?.tabs[0].id, firstTabId);
+    assert.equal(probeCtx?.activeTabId, firstTabId);
+    assert.equal(probeCtx?.error, 'permission denied');
+  });
+
+  it('does not resurrect a pending tab that was closed before its read settled', async () => {
+    let resolveRead: (value: string) => void = () => {};
+    readTextFileImpl = () =>
+      new Promise<string>((resolve) => {
+        resolveRead = resolve;
+      });
+    render(createElement(Provider, null, createElement(Probe, {})));
+    assert.ok(probeCtx);
+    const opening = probeCtx.openWithExtension(
+      makeEntry('notes.txt', 'txt'),
+      textManifest
+    );
+    await flushAll();
+    const pendingId = probeCtx?.tabs[0]?.id;
+    assert.ok(pendingId);
+
+    const outcome = await probeCtx.closeTab(pendingId);
+    assert.equal(outcome, 'closed');
+    resolveRead('late bytes');
+    await opening;
+    await flushAll();
+
+    assert.equal(probeCtx?.tabs.length, 0);
+    assert.equal(probeCtx?.activeTabId, null);
+    assert.equal(probeCtx?.error, null);
   });
 });
 

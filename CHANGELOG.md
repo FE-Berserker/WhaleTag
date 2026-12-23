@@ -14,6 +14,8 @@ Only the unreleased work and the current minor series (0.8.x) are kept here. Rel
 
 ### Changed
 
+- **双击打开文件更快**:扩展页改为乐观挂载——标签在读盘完成前就插入并激活,扩展 iframe 立即开始冷启动,与文件读取并行,占位内容不会先发给扩展,读回后再灌入真实字节;打开失败会移除占位标签并回到原来的标签。扩展上下文新增独立的「是否有活动扩展页」布尔订阅并移除每次打开都会翻转的加载状态,切换标签与内容到达不再重渲主布局与文件列表。
+  **Faster file opening on double-click**: extension tabs now mount optimistically — the tab is inserted and activated before the read finishes, so the extension iframe starts booting while the file is still loading; the placeholder is withheld until the real bytes arrive, and a failed read removes the tab and restores the previous one. The extension context exposes a separate boolean subscription for whether an extension view is active and drops the per-open loading toggle, so tab switches and content arrivals no longer re-render the layout shell and file list.
 - **大目录与任务视角减少无效渲染和 DOM**:文件 / 网格查找与拖拽解析改用路径索引,拖拽载荷只在拖动开始时构造;Matrix 未打标托盘与 Gantt 收件箱接入横向虚拟化,日历单元格跳过无关 data-bag 更新;知识图谱碰撞检测改为空间哈希,不再逐轮两两比较全部节点。
   **Less wasted rendering and DOM work for large directories and task views**: file/grid lookup and drag resolution now use path indexes, and drag payloads are built only when dragging starts. The Matrix untagged tray and Gantt inbox use horizontal virtualization, calendar cells skip unrelated data-bag updates, and knowledge-graph collision detection uses a spatial hash instead of comparing every node pair on every iteration.
 - **标签写入与待办检查避免全量索引重建**:sidecar 批量写入后按位置定向刷新已触碰路径;待办提醒直接查询已有索引,只有从未建过索引的位置才首次构建。sidecar 已成功落盘时,派生索引刷新失败不会再把写入本身反报为失败。
@@ -23,8 +25,19 @@ Only the unreleased work and the current minor series (0.8.x) are kept here. Rel
 - **共享留言支持按参与者删除**:A 删除发给 B 的留言后只在 A 的列表隐藏,B 仍能看到;仍在共享名单中的作者与所有被 @ 的接收者都删除后,才永久移除共享留言文件并清理身份标记。最后一步失败会由后续可写读取自动重试;切换账号、刷新或重启不会串删除状态,接收者现在也能删除自己收到的留言。
   **Shared messages are deleted per participant**: when A deletes a message sent to B, it disappears only from A's list and remains visible to B. The shared message file and identity markers are permanently removed only after the author and every mentioned recipient still in the share have deleted it. A failed final removal is retried by a later writable read. Switching accounts, refreshing or restarting does not mix deletion states, and recipients can now delete messages they received.
 
+### Removed
+
+- **移除 HTML / JSON 查看器**:删除 `html-viewer` 与 `json-viewer` 目录、权限白名单中的 `json-viewer` 剪贴板放行、`fileContent` 中仅服务 HTML 查看器的 `dirPath` 字段,以及相关测试与文档引用;JSON 与 HTML 文件改由 text-editor 打开。
+  **Removed the HTML and JSON viewers**: the `html-viewer` and `json-viewer` directories, the `json-viewer` clipboard permission exception, the `fileContent.dirPath` field kept only for the HTML viewer, and their tests and doc references are gone. JSON and HTML files now open in text-editor.
+- **移除字体查看器**:内置扩展减至 5 个,删除 `font-viewer` 目录、仅供 font-viewer 使用的 `shared/viewer-prefs.ts` 及其测试、CSP 条目与列表引用;字体文件双击改由系统默认应用打开。
+  **Removed the font viewer**: the built-in set is down to five; the `font-viewer` directory, the `shared/viewer-prefs.ts` helper used only by it, its tests, the CSP entry and list references are gone. Font files now open in the system default application on double-click.
+
 ### Fixed
 
+- **图片灯箱恢复显示**:`whale-file://` 协议补上 `corsEnabled`,渲染层灯箱用 `fetch()` 取图片字节不再被 Chromium 的跨源 scheme 限制拒绝;扩展 iframe 仍不能直接 fetch 文件字节,边界不变。
+  **Image lightbox displays again**: the `whale-file://` scheme now sets `corsEnabled`, so the renderer's `fetch()`-based image loading is no longer rejected by Chromium's cross-origin scheme restriction. Extension iframes still cannot fetch file bytes directly, so the boundary is unchanged.
+- **HEIC 查看器恢复解码**:主进程从打包后的 `dist/main/` 定位 `libheif.wasm` 时多退了一层目录,导致 HEIC 文件一直报找不到 wasm;现在与扩展注册表一样只退一层,HEIC 可正常解码显示。
+  **HEIC Viewer decodes again**: main resolved `libheif.wasm` one directory too far up from the bundled `dist/main/`, so HEIC files always failed with a missing wasm error; it now goes up a single level like the extension registry, and HEIC images decode and display normally.
 - **搜索结果里的 draw.io / Excalidraw 图标不再异常放大**:文件名搜索与全文搜索结果行的品牌图标省略 `size` 时改为按 24 px 正方形渲染(与 MUI 默认 medium 图标一致),不再按 192 px 的 PNG 原始尺寸撑开整行。
   **Draw.io / Excalidraw icons in search results are no longer oversized**: the brand logo images in filename and full-text search result rows now default to a 24 px square when callers omit `size`, matching MUI's default icon size instead of rendering the 192 px PNG at its intrinsic dimensions.
 - **MCP 可以安全删除网络共享里的条目**:`whale_delete_files` 新增可选 `permanent: true`。默认仍在无回收站的卷上返回 `TRASH_UNAVAILABLE` 且不删除;只有客户端显式请求永久模式、用户通过 MCP 审批,并在主进程列出实际条目的原生对话框中再次确认后,才不可恢复地删除。取消任一确认、或确认期间开启只读模式,都会保留文件。

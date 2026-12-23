@@ -2,7 +2,7 @@
 
 # 07. 扩展系统
 
-> 8 个内置扩展、manifest + iframe 沙箱 + postMessage 桥、按扩展名分发、修订历史、双层 iframe 套第三方 webapp 拓扑。
+> 5 个内置扩展、manifest + iframe 沙箱 + postMessage 桥、按扩展名分发、修订历史、双层 iframe 套第三方 webapp 拓扑。
 
 ## 1. 架构总览
 
@@ -19,14 +19,11 @@ src/extensions/
     zoom.ts                     # 共享缩放逻辑
     keymap.ts                   # 共享按键映射
     relpath.ts                  # 相对路径工具(嵌入链接跨文件移动时重算)
-    viewer-prefs.ts             # font/html 共享的带前缀偏好读写
     whale-ext.d.ts              # 扩展端全局类型
-  json-viewer/ html-viewer/
   text-editor/
   image-viewer/
   heic-viewer/
   excalidraw-editor/ drawio-editor/
-  font-viewer/
 ```
 
 > 协议类型(`ExtensionManifest` / `HostMessage` / `ExtensionMessage` 等)统一在 [src/shared/extension-types.ts](../src/shared/extension-types.ts),不在 `shared/` 目录内。
@@ -61,7 +58,7 @@ src/extensions/
 
 dev 模式的两处约束都来自扩展 iframe 的 CSP:**devtool 不能用 eval 系**——除 drawio-editor 与 heic-viewer 外扩展 CSP 没有 `'unsafe-eval'`,eval 出来的模块会被直接拦掉,所以用旁置 `.map`(`whale-extension://` 照常提供,`mimeForPath` 含 `map`);**第三方包按 production 条件解析**(`resolve.conditionNames` 去掉 webpack 在 development 模式下默认追加的 `development` 条件)——否则 Excalidraw 的 exports 会把它解析到 `dist/dev`,与随包发布的是另一份代码。开发 / 生产各用一份 webpack 持久缓存(`ext-dev-<id>` / `ext-<id>`),交替跑不互相作废。
 
-**代码分割与产物布局**:[webpack.config.extensions.ts](../.erb/configs/webpack.config.extensions.ts) 为 8 个扩展分别创建 compiler;每个 compiler 的 `output.path` 是 `<outRoot>/<extId>/`——`outRoot` 默认 `dist/extensions`,构建脚本经 `WHALE_EXTENSIONS_OUT` 指到暂存目录、经 `WHALE_EXTENSIONS_MODE=development` 切到 dev 模式——`output.chunkFilename` 是 `chunks/[id].[contenthash].js`、`publicPath: ''`,并使用 `parser.javascript.dynamicImportMode: 'lazy'` 与 `optimization.splitChunks: { chunks: 'async' }`。动态依赖因此留在异步 chunk 中,chunk 文件和运行时 URL 都以所属扩展的 `index.html` 为根解析到 `<extId>/chunks/`;独立 compiler 同时保证 splitChunks 只在单个扩展内去重,不会把共享 chunk 写到产物根目录。不能用多 entry + `[runtime]/chunks` 替代:webpack 的加载运行时会把它坍缩成字面 `_`,造成磁盘路径与请求 URL 不一致。扩展 TS 走 `createBase()` 的 CommonJS 编译,CSP、`whale-extension://` 协议与 manifest 契约不受影响;`text-editor` 没有 async chunk。具体入口与 chunk 体积以当前构建输出为准；验收不能只数文件，必须让真实 packaged Excalidraw / Mermaid 跑通，并断言 requestfailed / pageerror / console error / 404 为空。
+**代码分割与产物布局**:[webpack.config.extensions.ts](../.erb/configs/webpack.config.extensions.ts) 为 5 个扩展分别创建 compiler;每个 compiler 的 `output.path` 是 `<outRoot>/<extId>/`——`outRoot` 默认 `dist/extensions`,构建脚本经 `WHALE_EXTENSIONS_OUT` 指到暂存目录、经 `WHALE_EXTENSIONS_MODE=development` 切到 dev 模式——`output.chunkFilename` 是 `chunks/[id].[contenthash].js`、`publicPath: ''`,并使用 `parser.javascript.dynamicImportMode: 'lazy'` 与 `optimization.splitChunks: { chunks: 'async' }`。动态依赖因此留在异步 chunk 中,chunk 文件和运行时 URL 都以所属扩展的 `index.html` 为根解析到 `<extId>/chunks/`;独立 compiler 同时保证 splitChunks 只在单个扩展内去重,不会把共享 chunk 写到产物根目录。不能用多 entry + `[runtime]/chunks` 替代:webpack 的加载运行时会把它坍缩成字面 `_`,造成磁盘路径与请求 URL 不一致。扩展 TS 走 `createBase()` 的 CommonJS 编译,CSP、`whale-extension://` 协议与 manifest 契约不受影响;`text-editor` 没有 async chunk。具体入口与 chunk 体积以当前构建输出为准；验收不能只数文件，必须让真实 packaged Excalidraw / Mermaid 跑通，并断言 requestfailed / pageerror / console error / 404 为空。
 
 **Host ↔ Extension 协议**:统一 envelope `ExtensionEnvelope<T> { protocolVersion: 1, source: 'host' | 'extension', message }`,走 `window.postMessage`。
 
@@ -69,7 +66,7 @@ dev 模式的两处约束都来自扩展 iframe 的 CSP:**devtool 不能用 eval
 
 | 消息 | 用途 |
 |---|---|
-| `fileContent` | 文件内容(含可选 `size`、`dirPath` 与 `force`)——html-viewer 用 `dirPath` 把正文里的相对图片解析为 `whale-file://`;`force: true` 表示宿主已确认要替换文档(revision 恢复),脏编辑器必须丢弃缓冲区并清 dirty |
+| `fileContent` | 文件内容(含可选 `size` 与 `force`)——`force: true` 表示宿主已确认要替换文档(revision 恢复),脏编辑器必须丢弃缓冲区并清 dirty |
 | `savingFile` | 写盘完成回执,UI 反馈；revision-aware 编辑器回显内容版本 |
 | `setTheme` / `setReadOnly` / `setLocale` | 主题 / 只读 / 语言切换 |
 | `requestSave` | 触发扩展保存 |
@@ -90,11 +87,11 @@ dev 模式的两处约束都来自扩展 iframe 的 CSP:**devtool 不能用 eval
 
 `KNOWN_MESSAGE_TYPES` 与上面两个联合保持同步。
 
-宿主把拖入图片转为 data URL 时走 `fs:readFileBase64`:Main 先过 allowedRoots,再用 `Buffer.toString('base64')`;二进制查看器/编辑器(如 heic-viewer、font-viewer)打开文件同样走 `fs:readFileBase64`:renderer 直接拿到 base64 字符串,不返回 `ArrayBuffer`,文件大小由 base64 长度换算。
+宿主把拖入图片转为 data URL 时走 `fs:readFileBase64`:Main 先过 allowedRoots,再用 `Buffer.toString('base64')`;二进制查看器/编辑器(如 heic-viewer)打开文件同样走 `fs:readFileBase64`:renderer 直接拿到 base64 字符串,不返回 `ArrayBuffer`,文件大小由 base64 长度换算。
 
 **安全**:iframe sandbox = `allow-same-origin allow-scripts allow-modals allow-downloads`;Host 只接受 `event.source === iframe.contentWindow` 且 `event.origin === whale-extension://<extId>` 的消息;每个扩展 HTML 自带 CSP meta,协议响应另下发同一策略的 CSP 响应头(见下)。
 
-CSP 不手抄在 8 份 `index.html` 里,而是由 [src/extensions/shared/csp-policy.json](../src/extensions/shared/csp-policy.json) 单一维护,分两条通道下发同一份策略:
+CSP 不手抄在 5 份 `index.html` 里,而是由 [src/extensions/shared/csp-policy.json](../src/extensions/shared/csp-policy.json) 单一维护,分两条通道下发同一份策略:
 
 1. **meta(兼容/声明式)**:[scripts/build-extensions.js](../scripts/build-extensions.js) 读取 baseline + 该扩展的追加项(只追加不替换),合成后替换模板里的 `content="__WHALE_CSP__"`;模板缺占位符、策略缺 baseline 或某扩展没有条目时构建直接失败,避免 dist 里留下未替换的占位符被 Chromium 当作无 CSP 丢弃。meta 强制 `object-src 'none'` / `base-uri 'none'`,并保留其余 baseline 指令(`default-src 'self'`、`img-src` 含 `whale-extension://*` 与 `whale-file:`,各扩展只在真实需要处追加 unsafe-eval 等例外);**`frame-ancestors` 由构建期从 meta 里剔除**(`META_OMITTED_DIRECTIVES`),因为 Chromium 对 meta 传递的该指令每次加载都会打印 `The Content Security Policy directive 'frame-ancestors' is ignored when delivered via a <meta> element.`,而真机 smoke 对 console error 零容忍——它只由下一节的响应头下发。
 2. **响应头(真实生效)**:`frame-ancestors`(以及 `sandbox`)经 meta 传递会被浏览器忽略,只能由响应头生效。构建期同时生成 `dist/extensions/csp-policy.generated.json`([src/main/extension-csp.ts](../src/main/extension-csp.ts) 的 `CSP_MANIFEST_FILENAME`),其中每个扩展的指令已合并好,只留 `"__APP_ORIGIN__"` 占位符;主进程 `protocol.handle('whale-extension', ...)` 启动时 `loadCspManifest` 读一次,对可脚本化文档(`text/html` 与 `image/svg+xml`,`isScriptableDocumentMime`)的响应按 host(=扩展 id)取策略,把占位符替换成**应用壳页的真实 origin**——生产父页是 `loadFile` 的 `file://`(scheme source 写作 `file:`,实测 `file://` 不是合法 host-source 会被忽略),开发是 `http://localhost:4002`——并设置 `Content-Security-Policy` 响应头。header 里的 `frame-ancestors` 为 `'self' <app-origin>`:`'self'` 保留给 drawio/excalidraw 同源内层 iframe,app-origin 允许 Whale 自己嵌扩展页。
@@ -102,20 +99,17 @@ CSP 不手抄在 8 份 `index.html` 里,而是由 [src/extensions/shared/csp-pol
 
 实证依据(Electron 42.11.18,独立探针):`protocol.handle` 返回的 CSP 响应头对 `whale-extension://` 文档生效(`frame-ancestors 'none'` 会以 `Framing ... violates ...` 拦下 iframe),`file:` scheme source 匹配 `file://` 父页,`*` 不匹配 file scheme。响应头策略与主窗口 CSP 仍是两套:[main.ts](../src/main/main.ts) 的 `onHeadersReceived` 继续跳过 `whale-extension://`(§6 硬约束 2),扩展页不会叠加主窗口策略。校验见 [build-extensions.test.ts](../scripts/build-extensions.test.ts) 的 "extension CSP policy" / "extension CSP header manifest" 组与 [extension-csp.test.ts](../src/main/extension-csp.test.ts)。
 
-## 2. 8 个内置扩展清单
+## 2. 5 个内置扩展清单
 
 **确认清单**(每个 manifest 直接读出):
 
 | id | type | fileTypes | isDefault |
 |---|---|---|---|
-| json-viewer | viewer | json | ✅ |
-| html-viewer | viewer | html/htm | ✅ |
 | text-editor | editor | txt/log/csv/tsv/json/js/ts/css/html/xml/yaml/yml | ✅ |
 | image-viewer | viewer | jpg/jpeg/png/gif/webp/bmp/avif/tiff/tif/ico/svg(**11 种**) | ✅ |
 | heic-viewer | viewer | heic/heif | ✅ |
 | excalidraw-editor | editor | excalidraw | ✅ |
 | drawio-editor | editor | drawio/dio | ✅ |
-| font-viewer | viewer | ttf/otf/woff/woff2(`.eot` 不被打开) | ✅ |
 
 **CAJ 文件**:没有 viewer。`.caj / .kdh / .nh / .caa / .teb`(`file-icon.ts:CAJ_EXT`)显示 `SchoolIcon`,双击走 `shell.openPath`(系统 CAJViewer / 浏览器),Whale 不出渲染路径。
 
@@ -133,11 +127,12 @@ CSP 不手抄在 8 份 `index.html` 里,而是由 [src/extensions/shared/csp-pol
 
 **文件打开 iframe 生命周期**:
 
-- `ExtensionHost.tsx` iframe 宿主，只做组装（跨 hook 共享的几个 ref、hook 编排、重命名对话框与 JSX）；职责按模块放在 [extension-host/](../src/renderer/components/extension-host/)：出站信封在 [useHostEnvelopes.ts](../src/renderer/components/extension-host/useHostEnvelopes.ts)（`postToExtension` 带固定的 `targetOrigin`，`fileContent` / `setReadOnly` / `siblings` / `setTheme` / `setLocale` 自发发送，`request* → reply` 类 RPC 交给 `rpc-cases.ts`），入站 `message` 监听在 [useInboundMessages.ts](../src/renderer/components/extension-host/useInboundMessages.ts)（source / origin 校验，再按消息类型分发），保存流程在 [useExtensionSave.ts](../src/renderer/components/extension-host/useExtensionSave.ts)，重命名在 [useExtensionRename.ts](../src/renderer/components/extension-host/useExtensionRename.ts)，拖入文件的嵌入在 [useFileEmbed.ts](../src/renderer/components/extension-host/useFileEmbed.ts) 与 [embed-media.ts](../src/renderer/components/extension-host/embed-media.ts)，外部拖入的转发在 [useExternalDragForward.ts](../src/renderer/components/extension-host/useExternalDragForward.ts)，工具栏与 iframe 本体是 [ExtensionHostToolbar.tsx](../src/renderer/components/extension-host/ExtensionHostToolbar.tsx) 与 [ExtensionFrame.tsx](../src/renderer/components/extension-host/ExtensionFrame.tsx)。**启动看门狗**（[useExtensionBoot.ts](../src/renderer/components/extension-host/useExtensionBoot.ts)）：iframe 12s 内未 post `ready` 就显示可重试失败态，ready 前显示加载遮罩，重试通过 `retryKey` 重挂 iframe。
+- `ExtensionHost.tsx` iframe 宿主，只做组装（跨 hook 共享的几个 ref、hook 编排、重命名对话框与 JSX）；职责按模块放在 [extension-host/](../src/renderer/components/extension-host/)：出站信封在 [useHostEnvelopes.ts](../src/renderer/components/extension-host/useHostEnvelopes.ts)（`postToExtension` 带固定的 `targetOrigin`，`fileContent` / `setReadOnly` / `siblings` / `setTheme` / `setLocale` 自发发送，`contentPending` 为真时扣住占位 `fileContent`，`request* → reply` 类 RPC 交给 `rpc-cases.ts`），入站 `message` 监听在 [useInboundMessages.ts](../src/renderer/components/extension-host/useInboundMessages.ts)（source / origin 校验，再按消息类型分发），保存流程在 [useExtensionSave.ts](../src/renderer/components/extension-host/useExtensionSave.ts)，重命名在 [useExtensionRename.ts](../src/renderer/components/extension-host/useExtensionRename.ts)，拖入文件的嵌入在 [useFileEmbed.ts](../src/renderer/components/extension-host/useFileEmbed.ts) 与 [embed-media.ts](../src/renderer/components/extension-host/embed-media.ts)，外部拖入的转发在 [useExternalDragForward.ts](../src/renderer/components/extension-host/useExternalDragForward.ts)，工具栏与 iframe 本体是 [ExtensionHostToolbar.tsx](../src/renderer/components/extension-host/ExtensionHostToolbar.tsx) 与 [ExtensionFrame.tsx](../src/renderer/components/extension-host/ExtensionFrame.tsx)。**启动看门狗**（[useExtensionBoot.ts](../src/renderer/components/extension-host/useExtensionBoot.ts)）：iframe 12s 内未 post `ready` 就显示可重试失败态，ready 前显示加载遮罩，重试通过 `retryKey` 重挂 iframe。
+- **打开扩展页是乐观挂载**：[ExtensionContextProvider.tsx](../src/renderer/hooks/ExtensionContextProvider.tsx) 的 `openWithExtension` 在文件读回前就插入并激活标签（`contentPending: true`、`fileContent: ''`），让冷 iframe 启动与读盘并行；`useHostEnvelopes` 在 `contentPending` 期间不发送占位 `fileContent`，读回后用真实字节更新同一标签并清除标记。读盘失败则移除占位标签并恢复打开前的活动标签；每个在途打开带 Symbol token，关闭 / 淘汰后的旧读盘不会写进复用 id 的新标签，`/reloadContent` 与 `/reloadTabByPath` 跳过 `contentPending` 的标签。provider 不再暴露 `loading`，另由 `useExtensionHasActiveView` 布尔 context 驱动布局壳。
 - 扩展页本身是懒加载边界：`ExtensionViewPanel` 的 chunk 加载失败时，ErrorBoundary 保留 `ExtensionTabBar`（可切换/关闭标签）和重试按钮，重试会重建被拒绝的 lazy 组件；`Suspense` fallback 用不透明背景而不是空白。`SearchBar` 的高级搜索对话框同样在加载失败后由工具栏按钮或错误提示重试；扩展页的正常 tab 切换仍复用同一个 lazy 组件，不重挂已有 iframe
 - **常驻 iframe 有上限**：[tab-mount-policy.ts](../src/renderer/components/extension-host/tab-mount-policy.ts) 的 `selectMountedTabIds` 最多保留 `MAX_MOUNTED_TABS = 4` 个宿主：活动标签必挂，dirty 标签无条件挂载（可超过上限），其余名额按 `ExtensionTab.lastAccessed` 给最近的干净标签。未挂载标签保留外层占位，再次激活时从 `tab.fileContent` 重建；扩展自身的滚动位置、undo 历史和未提交表单会丢失，活动与 dirty 标签不受影响。
 - 保存成功后 [useExtensionSave.ts](../src/renderer/components/extension-host/useExtensionSave.ts) 的 `handleSave` 调用 `markTabSavedContent(tabId, content)` 同步缓存与磁盘字节，避免标签重建后用过期内容覆盖新保存的数据。面板用 dirty 标签 id 串选择器判断固定集合，连续打字不会导致面板重复重渲染。
-- 编辑器脏状态经 `contentChangedInEditor` 上报;Save 触发 `parentSaveDocument` → `writeFileWithRevision`。脏状态按**标签 id**（`makeTabId(filePath, extensionId)`）存放，不按文件路径：同一文件可以同时用两个扩展打开（文本编辑器 + JSON 查看器），按路径存放时两个标签会互相清除 dirty/saving，关闭其一时看起来"没有未保存修改"而丢内容。关闭确认、保存后复查、fs.watch 刷新与 flush 统一经 `isTabDirty(editState, tabId)` 读取；`pickLruEvict` 同样接收 `dirtyTabIds` 并按 `tab.id` 跳过 dirty 标签，写入端、淘汰与监听逻辑都按标签 id。淘汰对象是除新标签与 dirty 标签之外 `lastAccessed` 最早的那个(真按访问时间,不按列表位置;时间戳相同时偏向更早打开的标签),激活标签只更新 `lastAccessed`、不重排列表。关窗前的 flush(`extension-save-flush.ts`)永不上抛,也不把失败吞进 console:flush 自身的 rejection 与 5s 内未 ack 的标签都会 `notifyApp` 报"保存未完成、修改仍在标签里"
+- 编辑器脏状态经 `contentChangedInEditor` 上报;Save 触发 `parentSaveDocument` → `writeFileWithRevision`。脏状态按**标签 id**（`makeTabId(filePath, extensionId)`）存放，不按文件路径：同一文件可以用不同扩展分别打开，按路径存放时两个标签会互相清除 dirty/saving，关闭其一时看起来"没有未保存修改"而丢内容。关闭确认、保存后复查、fs.watch 刷新与 flush 统一经 `isTabDirty(editState, tabId)` 读取；`pickLruEvict` 同样接收 `dirtyTabIds` 并按 `tab.id` 跳过 dirty 标签，写入端、淘汰与监听逻辑都按标签 id。淘汰对象是除新标签与 dirty 标签之外 `lastAccessed` 最早的那个(真按访问时间,不按列表位置;时间戳相同时偏向更早打开的标签),激活标签只更新 `lastAccessed`、不重排列表。关窗前的 flush(`extension-save-flush.ts`)永不上抛,也不把失败吞进 console:flush 自身的 rejection 与 5s 内未 ack 的标签都会 `notifyApp` 报"保存未完成、修改仍在标签里"
 - dirty 上报是**边沿触发**：text-editor 只在 `false→true` / `true→false` 时发 `contentChangedInEditor`；保存进行中继续敲键时补发一次 revision 快照，保证宿主看到的 revision 不落后，写盘回执（`savingFile`）仍能区分 stale 与当前。宿主用 `editState[tabId]?.dirty === true` 布尔派生 selector 订阅并跳过重复 dirty 报告（不 dispatch），标签栏拆成每个 tab 单独订阅 `dirty` 的按钮组件，打字不会让整条标签栏或宿主重渲染。状态栏查找计数在文档或查询变化后 debounce 200ms 重算,不每键 `doc.toString()` + 全文正则
 - text / drawio / Excalidraw 的保存消息带内容 `revision`，宿主在 `savingFile` 回显实际写盘版本；旧回执不能清除写盘期间新产生的 dirty，stale 写盘即使已落盘也返回 false 并明确提示最新编辑仍未保存。写盘串行：写盘进行中又收到 `parentSaveDocument`（工具栏 Save 与关闭保存交叠、或扩展对两次 `requestSave` 各回一条）时排在当前写入之后依次落盘——被后一条取代的写入不报"已过期"，只由链上最后一条回执；关闭保存的等待者（`saveCurrent` 的调用方：关闭标签、批量刷新、关窗 flush）按标签存成集合而不是单槽，所有等待者都由链上最后一次写盘的结果一次性答复(并发调用共用这次结果,不会各自等满 15 秒超时)；`requestSave` 在途时新等待者只入队不重复发请求，宿主卸载时把等待者按失败结清并停掉定时器；宿主报告成功后 provider 还会从 store 复查权威 dirty，仍有新编辑就取消关闭并恢复焦点。Excalidraw 每次完成写入都把比较基线推进到实际快照，再按当前 scene 重算 dirty，编辑后撤销回该快照也可正确变干净；缺省 revision 的旧扩展保留原行为。dirty 边沿触发,编辑器不逐键上报 revision，宿主把 `parentSaveDocument` 携带的 revision 也纳入保存基线（取最大值），保存期间漏掉的中间 revision 不会让当前回执被误判为 stale
 - `fileContent` 用于真实文件切换/外部刷新，只读切换走独立 `setReadOnly`；text 同路径仍有未保存修改时不重灌旧磁盘内容，drawio 只读用 iframe `inert` 阻止继续编辑。text-editor 在同路径外部刷新（缓冲区干净、内容被替换）时也会重建 undo 历史：否则 Ctrl+Z 能撤回重载前的旧文本，下一次保存把过期内容写回刚被外部修改的文件。ExtensionHost 还记录最近一次成功写盘的内容：`fs.watch` 回读若与之逐字相同就跳过 `fileContent`，避免保存后重载编辑器（例如关掉刚插入的 Mermaid 预览）；不同内容的外部修改仍会刷新并立即作废旧自写快照（因此 B→C→B 的最后一次外部 B 不会被吞），切换文件或重试加载时也会清空这条记录；唯一的强制例外是 `fileContent.force`(revision 恢复):缓冲区再脏也重灌并清 dirty
@@ -161,8 +156,6 @@ CSP 不手抄在 8 份 `index.html` 里,而是由 [src/extensions/shared/csp-pol
 
 | 扩展 | 引擎 | 关键功能 |
 |---|---|---|
-| json-viewer | 自研 | 折叠树 + Ctrl-F + Copy Pretty/Minified + Tree/Raw 切换 + 大文件保护(>50000 节点锁 Raw) + JSONPath 复制 |
-| html-viewer | DOMPurify（注入自身 document，非 iframe） | zoom + fit-width + 源码/预览 + 打印 + 图片开关 + 远程图片开关（默认关） + 相对图片解析 + 状态栏 |
 | text-editor | CodeMirror 6 | 查找/替换 + 字体缩放 + Wrap + 状态栏 + 代码折叠(白名单语言) + **接管 txt/log/csv/tsv**|
 
 **没有独立的 text-viewer**:txt/log/csv/tsv 全部由 text-editor 打开。CSV 没有表格视图;log 大文件没有 banner / 虚拟化(交给 CM 自管)。CodeMirror 自己能撑住 100k+ 行的 buffer;但 100MB+ 纯文本 `.log` 没有 banner 防御,直接打开可能 OOM —— 真遇到大 log 请用 `openNative` 让系统应用打开。
@@ -173,24 +166,14 @@ CSP 不手抄在 8 份 `index.html` 里,而是由 [src/extensions/shared/csp-pol
 
 **解码器共用**:查看器读盘、`ext:writeFile` 的字节格式判定与全文索引抽取都走 [src/main/text-decode.ts](../src/main/text-decode.ts) 的 `decodeTextBuffer`(UTF-8 BOM → 合法 UTF-8 快路径 → jschardet + iconv-lite 兜底),所以查看器里看到的 GBK / Shift-JIS 文本与索引里的是同一份解码结果。
 
-**用户 CSS 不得绕过图片开关**:html-viewer 的图片开关同时约束 `<style>` 里的外链——关掉远程图片时,`url(https://…)`(background / cursor / `@font-face` 都会触发)与 `@import` 仍会发请求并拉取任意 CSS。`stripRemoteCssRefs` 移除 `@import` 并把非 `data:` 的 `url()` 替成 `none`,开图片时才原样注入。DOMPurify 只管 HTML,管不到 `<style>` 文本,这是它之外必须单独做的一层。正文元素上的行内 `style` 走同一条清理:关图时对 sanitize 后的 `[style]` 元素逐个剥掉远程 `url()`/`@import`,local 声明(颜色、字号)保留。
-
-**远程图片默认不加载**:打开一个 HTML 文件不应连接互联网——保存下来的网页常带 `<img src="https://tracker…/pixel.gif?user=…">`、`url(https://…)` 与 `@import`, 光预览就把"文件被打开、从哪打开、何时打开"发给了对方,与本地优先、离线、隐私的定位矛盾。工具栏有 **"远程图片: 关 / 开"**(持久化偏好 `html-viewer.remoteImages`,缺省即关):关着时指向网络的 `<img>`(`http(s):`、协议相对 `//host/…`、`ftp:`、`file:` 等一切带 scheme 且非 `data:` / `blob:` 的引用;Windows 盘符路径 `C:\…` 仍视为本地)被换成写着主机名的占位块([remote-images.ts](../src/extensions/html-viewer/remote-images.ts) 的 `blockRemoteImages`,`title` 保留完整 URL、`alt` 作文字),不发起任何请求;`<style>` 与行内 `style` 里的远程 `url()` / `@import` 同样剥掉。文档相对的本地图片(`./pic.png` → `whale-file://`)不受影响。显式打开后恢复原行为。CSP 的 `img-src` 仍含 `https:`,只对这个开关服务。
-
-**用户 CSS 作用域**:`<style>` 挂在扩展页面 `document.head`,不作用域会命中工具栏与弹窗(`body{display:none}` 会把整个 UI 一起干掉)。注入后按 `CSSStyleSheet.cssRules` 改写选择器:按 `,` 拆分,`html`/`body`/`:root` 映射为 `#content`、以其开头的选择器换前缀,其余统一前置 `#content `;`@media`/`@supports` 递归处理,非 `CSSStyleRule` 分组(如 `@keyframes`)原样跳过;访问 `cssRules` 被浏览器拒绝时保留未作用域文本而不是丢掉整张表。切到没有 `<style>` 的文档时注入空串会把 `#whale-user-style` 整条移除,上一份文档的样式不会跟着新文档继续生效。
-
 各查看器/编辑器共享 `src/extensions/shared/zoom.ts` 与 `keymap.ts`。
-
-**相对图片解析**:html-viewer 把 sanitize 后的 HTML 直接注入自身 `document` 的 `#content`(不是 iframe);host 在 `fileContent` 里带 `dirPath`(文件所在目录),viewer 在注入后把 `img[src]` 的相对路径解析到 `dirPath` 下,再经 `encodeWhaleFileUrl` 生成 `whale-file://`,因此 CSP 的 `img-src` 增加 `whale-file:`。解析只接受 `dirPath` 内的相对路径:绝对路径、`//` / `\\` 前缀、带 scheme 的 URL、`..` 以及 `%2e%2e` 等编码后的越界一律返回 null 并保持原 src;图片开关关闭时不解析。`whale-file://` 请求由主进程 `assertWithinAllowedRoot` 守卫,只服务已配置 location roots 内的文件。
-
-**文档相对链接**:同一套越界判定(`resolveRelativeHref`)也用于 `<a href>`:`./notes.pdf` 这类相对引用按文档目录解析成 `file://` URL(UNC 形如 `file://server/share/…`,否则 `file:///C:/…`)再交给宿主 `openNative`;绝对路径、带 scheme 的 URL 与 `..` 越界原样转发,`#anchor` 留在预览内滚动。
 
 ## 5. 媒体与文档类
 
 | 扩展 | 后端 |
 |---|---|
 | image-viewer | 原生 `<img>` + Lightbox 缩放 / pan / 旋转 / `flipH` / `flipV`;`<` `>` `Space` 等快捷键。图像经 Blob URL 挂到 `<img>`(`object-url.ts` 跟踪当前 URL),换文件/出错/iframe 卸载时 `revokeObjectURL`(否则看过的每张图都会在 iframe 生命周期内常驻内存)。CSP `img-src` 含 `blob:` |
-| heic-viewer | libheif-js wasm 解码;大文件同步阻塞 → iframe 显示 "Decoding…"。每次解码出的 `Image` 都在 `finally` 里 `free()`(被后续加载顶掉、主图解码失败时同样释放),反复切换 HEIC 不会把 wasm 堆越吃越大 |
+| heic-viewer | libheif-js wasm 解码;wasm 经 host IPC `ext:getHeicWasm` 从 `dist/extensions/heic-viewer/libheif.wasm` 读取(绕 iframe CSP);大文件同步阻塞 → iframe 显示 "Decoding…"。每次解码出的 `Image` 都在 `finally` 里 `free()`(被后续加载顶掉、主图解码失败时同样释放),反复切换 HEIC 不会把 wasm 堆越吃越大 |
 
 **PDF 支持**：内置扩展中不包含 pdf-viewer；PDF 仍由主进程提供页 1 缩略图（`thumb-render.ts`）与全文索引（`fulltext.ts`），因此保留 `pdfjs-dist` 依赖及相应的 `builder.json` asarUnpack 配置。
 
@@ -235,8 +218,8 @@ Draw.io 的本地 Link/Lightbox 会请求 `drawio-assets` 目录 URL。`extensio
 ## 7. 扩展 i18n 与主题
 
 - host 语言变化 → push `setLocale` → `extension-api.js` 集中 `onLocale()` + `t(I18N)` → 工具栏 / 状态栏 / 菜单文案刷新
-- 6 个 DOM 型 viewer/editor 统一走 [src/extensions/shared/i18n.ts](../src/extensions/shared/i18n.ts):`pickStrings(I18N)` 取当前语言文案、`syncDocumentLocale()` 设 `document.documentElement.lang`、`onLocaleChange(handler)` 包装 `window.whaleExt.onLocale`;各扩展只保留自己的 `interface Strings + I18N: Record<string, Strings> + applyLocale()` 文案表(文案不同,不合并)。html-viewer / text-editor 的 locale 回调还要刷新状态栏与 CM 里已渲染的 UI,所以传的是本地包装函数
-- 扩展文案表目前只有 `en` / `zh` 两套:6 个 DOM 扩展的 `I18N` 都只有这两个键,`extension-api.js` 的 `t()` 按「当前 locale → 基础语言(`zh-TW` → `zh`)→ `en`」回落,所以 zh-TW 看到简体、ja / ko 看到英文;drawio 桥同样只传 `zh` / `en`(`drawio-bridge.ts` 的 `lang: lang.startsWith('zh') ? 'zh' : 'en'`)。主应用的 5 语言不覆盖扩展内部文案
+- 3 个 DOM 型 viewer/editor 统一走 [src/extensions/shared/i18n.ts](../src/extensions/shared/i18n.ts):`pickStrings(I18N)` 取当前语言文案、`syncDocumentLocale()` 设 `document.documentElement.lang`、`onLocaleChange(handler)` 包装 `window.whaleExt.onLocale`;各扩展只保留自己的 `interface Strings + I18N: Record<string, Strings> + applyLocale()` 文案表(文案不同,不合并)。text-editor 的 locale 回调还要刷新状态栏与 CM 里已渲染的 UI,所以传的是本地包装函数
+- 扩展文案表目前只有 `en` / `zh` 两套:3 个 DOM 扩展的 `I18N` 都只有这两个键,`extension-api.js` 的 `t()` 按「当前 locale → 基础语言(`zh-TW` → `zh`)→ `en`」回落,所以 zh-TW 看到简体、ja / ko 看到英文;drawio 桥同样只传 `zh` / `en`(`drawio-bridge.ts` 的 `lang: lang.startsWith('zh') ? 'zh' : 'en'`)。主应用的 5 语言不覆盖扩展内部文案
 - 主题同样收口到 [src/extensions/shared/theme.ts](../src/extensions/shared/theme.ts):`detectInitialTheme()`(首帧 matchMedia,失败兜底 light)+ `applyThemeToDocument(theme)`(设 body `data-theme`)。text-editor 的本地 `applyTheme` 只保留必需的 CodeMirror `themeCompartment.reconfigure`,body 属性仍交给共享函数;drawio / excalidraw 是 React 应用、不用 `data-theme`,仅用 `detectInitialTheme()` 作为 theme state 的初值(运行时仍由 `setTheme` 驱动)
 
 ## 8. 已知坑(在本模块反复踩)

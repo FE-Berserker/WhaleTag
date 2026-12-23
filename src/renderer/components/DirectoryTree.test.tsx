@@ -240,10 +240,10 @@ before(() => {
     }),
   });
   injectMock('-/hooks/ExtensionContextProvider', {
-    useExtensionContext: () => ({
+    useExtensionActions: () => ({
       openEntryInTab: async () => undefined,
-      activeView: null,
     }),
+    useExtensionHasActiveView: () => false,
   });
   injectMock('-/components/ConfirmDialogProvider', {
     useConfirm: () => async () => true,

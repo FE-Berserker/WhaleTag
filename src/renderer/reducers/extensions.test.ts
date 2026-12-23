@@ -26,7 +26,7 @@ function makeRegistry(ids: string[]): ExtensionRegistry {
 
 describe('extensions reducer', () => {
   it('loads registry and returns it on state', () => {
-    const reg = makeRegistry(['text-editor', 'json-viewer']);
+    const reg = makeRegistry(['text-editor', 'drawio-editor']);
     const state = extensionsReducer(undefined, loadExtensionRegistry(reg));
     assert.equal(state.registry, reg);
   });
@@ -52,9 +52,9 @@ describe('extensions reducer', () => {
     } as never);
     state = extensionsReducer(
       state,
-      setExtensionEnabled('json-viewer', false)
+      setExtensionEnabled('drawio-editor', false)
     );
-    assert.equal(state.enabledOverrides['json-viewer'], false);
+    assert.equal(state.enabledOverrides['drawio-editor'], false);
   });
 
   describe('LOAD_EXTENSION_REGISTRY stale-state cleanup', () => {
@@ -71,17 +71,17 @@ describe('extensions reducer', () => {
       );
       state = extensionsReducer(
         state,
-        setDefaultExtension('pdf', 'json-viewer')
+        setDefaultExtension('drawio', 'drawio-editor')
       );
 
       // New registry no longer contains legacy-viewer.
-      const newReg = makeRegistry(['text-editor', 'json-viewer']);
+      const newReg = makeRegistry(['text-editor', 'drawio-editor']);
       const next = extensionsReducer(state, loadExtensionRegistry(newReg));
 
       // Orphan md→legacy-viewer is dropped.
       assert.equal((next.userDefaults as Record<string, unknown>).md, undefined);
-      // Valid pdf→json-viewer survives.
-      assert.equal(next.userDefaults.pdf, 'json-viewer');
+      // Valid drawio→drawio-editor survives.
+      assert.equal(next.userDefaults.drawio, 'drawio-editor');
     });
 
     it('drops enabledOverrides whose extension id is no longer in the new registry', () => {
@@ -121,14 +121,14 @@ describe('extensions reducer', () => {
       );
       state = extensionsReducer(
         state,
-        setExtensionEnabled('json-viewer', false)
+        setExtensionEnabled('drawio-editor', false)
       );
 
-      const newReg = makeRegistry(['text-editor', 'json-viewer']);
+      const newReg = makeRegistry(['text-editor', 'drawio-editor']);
       const next = extensionsReducer(state, loadExtensionRegistry(newReg));
 
       assert.equal(next.userDefaults.md, 'text-editor');
-      assert.equal(next.enabledOverrides['json-viewer'], false);
+      assert.equal(next.enabledOverrides['drawio-editor'], false);
     });
 
     it('a null payload only clears the registry reference, not persisted state', () => {

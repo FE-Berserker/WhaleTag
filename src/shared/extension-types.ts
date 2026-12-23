@@ -73,17 +73,6 @@ export interface FileContentMessage {
    *  status bar; if absent the extension falls back to `—`. */
   size?: number;
   /**
-   * Absolute directory of the file, supplied by the host when available.
-   * Optional so older hosts stay compatible. Extensions that render images
-   * (e.g. image-viewer, html-viewer) use this to resolve
-   * `<img src="./relative.png">` into a streamable `whale-file://` URL. The
-   * host should compute it once
-   * (e.g. via `path.dirname(filePath)`) and pass it as-is — the extension
-   * does no further normalization. If absent, the extension treats any
-   * relative `src` as a remote URL and lets it 404.
-   */
-  dirPath?: string;
-  /**
    * Set by the host when it wants the extension to replace its buffer even if
    * the editor is dirty (e.g. the user restored an older revision of this file
    * and confirmed losing the unsaved edits). Extensions that keep an unmodified

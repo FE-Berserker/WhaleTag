@@ -18,7 +18,7 @@
 | [docs/04-search-index.md](./docs/04-search-index.md) | SQLite FTS5 即时搜索、目录/全文索引、高级查询与标签索引、保存搜索 |
 | [docs/05-perspectives.md](./docs/05-perspectives.md) | 9 类有效视角 + Task 第三档(Kanban/Matrix/Gantt)与全局递归深度 |
 | [docs/06-thumbnails.md](./docs/06-thumbnails.md) | 缩略图管线(5 种 ThumbKind)、文件夹缩略图、回退图标 |
-| [docs/07-extensions.md](./docs/07-extensions.md) | 扩展协议、8 个内置扩展、构建脚本（暂存目录原子替换、dev / watch）、修订历史、双层 iframe 拓扑 |
+| [docs/07-extensions.md](./docs/07-extensions.md) | 扩展协议、5 个内置扩展、构建脚本（暂存目录原子替换、dev / watch）、修订历史、双层 iframe 拓扑 |
 | [docs/08-data-depth.md](./docs/08-data-depth.md) | `DirectoryContentContextProvider` 单一数据源、全局 `viewDepth`、path-keyed 投影 |
 | [docs/09-known-issues.md](./docs/09-known-issues.md) | 已修关键 bug 与反复踩过的坑(冷启动黑魔法、redux-persist 引用一致性等) |
 | [docs/10-ui.md](./docs/10-ui.md) | 11 种主题模式、13 套 `PRESETS` token、`'system'` 必须解析、设置面板 |

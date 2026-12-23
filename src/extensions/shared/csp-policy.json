@@ -6,7 +6,7 @@
     "__WHALE_CSP__ placeholder in src/extensions/<id>/index.html.",
     "Do not hand-edit a built dist/*/index.html: it is overwritten on every build",
     "and a source template that lost its placeholder fails the build on purpose.",
-    "`baseline` is applied to all eight extensions; `extra` may only append tokens",
+    "`baseline` is applied to all built-in extensions; `extra` may only append tokens",
     "to a directive (never replace baseline tokens). Directives are emitted in",
     "baseline order, with any extra-only directive appended at the end.",
     "`header` is the same policy as a real HTTP response header (see the",
@@ -54,16 +54,11 @@
       "connect-src": ["data:", "blob:"],
       "worker-src": ["'self'", "blob:", "whale-extension://*"]
     },
-    "font-viewer": {},
     "heic-viewer": {
       "script-src": ["'wasm-unsafe-eval'", "'unsafe-eval'"],
       "connect-src": ["blob:"]
     },
-    "html-viewer": {
-      "img-src": ["https:", "http:"]
-    },
     "image-viewer": {},
-    "json-viewer": {},
     "text-editor": {}
   }
 }

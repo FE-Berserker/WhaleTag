@@ -28,7 +28,7 @@ host 侧 `openLinkExternally` 的处理见 §11。
 ## 3. 硬约束(为什么 link 可行、图片不行)
 
 - **link 是纯字符串**,编辑器不"加载"它(只点击时转发 URL)→ **无 CSP / CORS / fetch 问题**。
-- 图片相对路径不可行:drawio 渲染图片单元格时 `mxSvgCanvas2D.image` 会去 `GET` 图片 URL([drop-xml.ts:59-63](../src/extensions/drawio-editor/drop-xml.ts#L59-L63) 记录的 H.17 排查),脚本发起的 `fetch('whale-file://…')` 受跨源 CORS 约束,iframe CSP 的 `connect-src` 也不含 `whale-file:`([csp-policy.json:39](../src/extensions/shared/csp-policy.json#L39);`img-src` 虽含 `whale-file:`,但只放行 `<img>`)。图片只能 data URL 嵌入(现状)。
+- 图片相对路径不可行:drawio 渲染图片单元格时 `mxSvgCanvas2D.image` 会去 `GET` 图片 URL([drop-xml.ts:59-63](../src/extensions/drawio-editor/drop-xml.ts#L59-L63) 记录的 H.17 排查),脚本发起的 `fetch('whale-file://…')` 在扩展 iframe 里被 CSP 的 `connect-src` 拦住(不含 `whale-file:`,见 [csp-policy.json:39](../src/extensions/shared/csp-policy.json#L39);`img-src` 虽含 `whale-file:`,但只放行 `<img>`;壳页灯箱的 fetch 由协议的 `corsEnabled` 放行,见 [docs/13 §3](./13-security.md))。图片只能 data URL 嵌入(现状)。
 - **本方案只做"文件链接",不做图片相对路径**(见 §11)。
 
 ## 4. 方案总览:存相对 / 加载重写绝对 / 保存还原(双向)

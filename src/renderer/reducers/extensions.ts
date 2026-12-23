@@ -16,7 +16,7 @@ export interface ExtensionsState {
   /**
    * Transient edit state per TAB id (`makeTabId(filePath, extensionId)`), not
    * per file path: one file can be open in two extensions at once (text editor
-   * + JSON viewer), and a file-path key made each tab clobber the other's
+   * + drawio), and a file-path key made each tab clobber the other's
    * dirty/saving state — the second tab's `clearFileEditState` wiped the first
    * tab's "unsaved changes" flag, hiding a real pending edit.
    */

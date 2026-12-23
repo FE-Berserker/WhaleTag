@@ -1,5 +1,5 @@
 /**
- * Extension iframe loading (text-editor / json-viewer / etc.) is gated on the
+ * Extension iframe loading (text-editor / image-viewer / etc.) is gated on the
  * `whale-extension://` protocol resolving correctly. The previous
  * implementation used the deprecated `protocol.registerFileProtocol`
  * callback API, which silently fails in Electron 32+ when the scheme
@@ -327,13 +327,13 @@ describe('isScriptableDocumentMime', () => {
 });
 
 describe('resolveExtensionRequest — cross-extension isolation', () => {
-  it('json-viewer can NOT read text-editor files via URL-normalized `../text-editor`', async () => {
+  it('image-viewer can NOT read text-editor files via URL-normalized `../text-editor`', async () => {
     // URL parser normalizes `..`, so the resolved path is
-    //   <EXT_ROOT>/extensions/json-viewer/text-editor/index.html
-    // which is INSIDE extRoot (json-viewer's own subtree). The file
+    //   <EXT_ROOT>/extensions/image-viewer/text-editor/index.html
+    // which is INSIDE extRoot (image-viewer's own subtree). The file
     // doesn't exist there → 404, not the text-editor body.
     const r = await resolveExtensionRequest(
-      'whale-extension://json-viewer/../text-editor/index.html',
+      'whale-extension://image-viewer/../text-editor/index.html',
       EXT_ROOT
     );
     assert.equal(r.ok, false);

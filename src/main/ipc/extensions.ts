@@ -90,22 +90,20 @@ export function registerExtensionHandlers(): void {
  * Reads the libheif-js wasm bundled into the heic-viewer extension's dist
  * folder, returning it as an ArrayBuffer. heic-viewer passes these bytes to
  * emscripten as `wasmBinary`, sidestepping the unreliable
- * `fetch('whale-extension://…')` path. Same root as the registry: the main
- * bundle lives in `dist/main/`, extensions in `dist/extensions/` (this file
- * is one level deeper — `ipc/` — hence the double `..`).
+ * `fetch('whale-extension://…')` path. Same root as the registry: the webpack
+ * bundle lives in `dist/main/` (a single file — the source `ipc/` depth does
+ * NOT survive bundling), extensions in `dist/extensions/`, so this is one
+ * `..` up, exactly like `loadExtensionRegistry` below.
  */
 // P3-5 (perf audit): the bundled wasm is immutable — cache the source bytes so
 // reopening a HEIC file doesn't re-read from disk. Still returns a fresh copy.
 let _heicWasmBuf: Buffer | undefined;
+/** Resolves `libheif.wasm` from the main bundle's folder (`dist/main/`). */
+export function heicWasmPathFor(mainDir: string): string {
+  return path.join(mainDir, '..', 'extensions', 'heic-viewer', 'libheif.wasm');
+}
 async function readHeicWasm(): Promise<ArrayBuffer> {
-  const fullPath = path.join(
-    __dirname,
-    '..',
-    '..',
-    'extensions',
-    'heic-viewer',
-    'libheif.wasm'
-  );
+  const fullPath = heicWasmPathFor(__dirname);
   if (!_heicWasmBuf) _heicWasmBuf = await fsp.readFile(fullPath);
   const out = new ArrayBuffer(_heicWasmBuf.byteLength);
   new Uint8Array(out).set(_heicWasmBuf);

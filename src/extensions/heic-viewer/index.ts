@@ -413,7 +413,7 @@ onLocaleChange(applyLocale);
 window.whaleExt.postMessage({ type: 'ready' });
 
 // --- Initial paint ---
-// Order matters (matches html-viewer):
+// Order matters:
 // 1. apply OS-guessed theme so first frame matches the host (no flash)
 // 2. applyLocale() seeds labels
 // 3. The controller is created at module top with empty state; nothing to

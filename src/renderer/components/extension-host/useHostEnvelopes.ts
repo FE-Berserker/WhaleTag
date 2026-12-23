@@ -10,7 +10,6 @@ import {
   type HostMessage,
   extensionOrigin,
 } from '../../../shared/extension-types';
-import { parentDir } from '-/services/path-util';
 import { createRpcHandler } from './rpc-cases';
 
 export interface HostEnvelopeInputs {
@@ -26,6 +25,9 @@ export interface HostEnvelopeInputs {
   fileContent: string;
   encoding: 'utf8' | 'base64';
   fileSize?: number;
+  /** Withholds the placeholder `fileContent` while the tab's read is still in
+   *  flight; the effect re-runs once the real bytes arrive. */
+  contentPending?: boolean;
   reloadToken?: number;
   readOnly: boolean;
   siblings?: string[];
@@ -52,6 +54,7 @@ export function useHostEnvelopes({
   fileContent,
   encoding,
   fileSize,
+  contentPending,
   reloadToken,
   readOnly,
   siblings,
@@ -93,7 +96,7 @@ export function useHostEnvelopes({
   }, [filePath, lastWrittenContentRef, latestRevisionRef]);
 
   useEffect(() => {
-    if (!ready) return;
+    if (!ready || contentPending) return;
     // A sizeable restore (restoreRevision → reloadContent({ force: true }))
     // may read back bytes identical to the tab's last snapshot, in which case
     // no content change is observed — but the editor still holds unsaved edits
@@ -115,13 +118,6 @@ export function useHostEnvelopes({
       encoding,
       readOnly: fileContentReadOnlyRef.current,
       size: fileSize,
-      // §18.2.3 — supply the file's directory so the extension can
-      // resolve `<img src="./relative.png">` into streamable
-      // `whale-file://` URLs. `parentDir` handles the trailing-separator
-      // / no-separator / Windows-drive cases identically to the rest
-      // of the path utilities (see src/renderer/services/path-util.ts).
-      // Optional in the message type; older hosts can omit it.
-      dirPath: parentDir(filePath),
       // Only present when the host deliberately replaced the document;
       // extensions treat it as "discard your buffer and reload".
       ...(force ? { force: true as const } : {}),
@@ -132,6 +128,7 @@ export function useHostEnvelopes({
     fileContent,
     encoding,
     fileSize,
+    contentPending,
     reloadToken,
     postToExtension,
     fileContentReadOnlyRef,

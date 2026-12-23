@@ -32,12 +32,13 @@ describe('privileged custom schemes', () => {
     });
   });
 
-  it('whale-file: standard + secure, streamable and fetchable, nothing more', () => {
+  it('whale-file: standard + secure, streamable, fetchable and CORS-enabled, nothing more', () => {
     assert.deepEqual(privilegesOf('whale-file'), {
       standard: true,
       secure: true,
       supportFetchAPI: true,
       stream: true,
+      corsEnabled: true,
     });
   });
 });

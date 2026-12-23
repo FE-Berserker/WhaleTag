@@ -150,8 +150,8 @@ const matchesLbl = document.getElementById('matches-lbl') as HTMLSpanElement;
 const encodingLbl = document.getElementById('encoding-lbl') as HTMLSpanElement;
 
 // --- i18n ----------------------------------------------------------------
-// Mirrors json-viewer: small catalog
-// resolved via `window.whaleExt.t(I18N)`, re-applied on host `setLocale`.
+// Small catalog resolved via `window.whaleExt.t(I18N)`, re-applied on host
+// `setLocale`.
 
 interface Strings {
  // Toolbar buttons
@@ -408,9 +408,8 @@ function toggleWrap() {
 
 // --- Toast (replace feedback) ------------------------------------------
 //
-// Mirrors the pattern from json-viewer/index.ts:236-244 — a single shared
-// timer ensures rapid-fire toasts reset the hide countdown rather than
-// stacking or hiding prematurely.
+// A single shared timer ensures rapid-fire toasts reset the hide countdown
+// rather than stacking or hiding prematurely.
 
 let toastTimer: ReturnType<typeof setTimeout> | undefined;
 function showToast(msg: string) {

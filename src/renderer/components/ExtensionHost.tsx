@@ -28,6 +28,10 @@ interface ExtensionHostProps {
   fileContent: string;
   encoding: 'utf8' | 'base64';
   readOnly: boolean;
+  /** True while the provider's file read is still in flight. The host mounts
+   *  immediately (cold iframe boot overlaps the read) but withholds the
+   *  placeholder document until the real bytes arrive. */
+  contentPending?: boolean;
   /** File size in bytes, forwarded into the `fileContent` envelope as `size`
    *  so the extension can show it in its status bar. Optional — older hosts
    *  may not supply it. */
@@ -65,6 +69,7 @@ export default function ExtensionHost({
   encoding,
   readOnly,
   fileSize,
+  contentPending,
   siblings,
   reloadToken,
   theme,
@@ -143,6 +148,7 @@ export default function ExtensionHost({
     fileContent,
     encoding,
     fileSize,
+    contentPending,
     reloadToken,
     readOnly,
     siblings,

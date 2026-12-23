@@ -157,6 +157,7 @@ export default function ExtensionViewPanel({ theme }: ExtensionViewPanelProps) {
                   encoding={tab.encoding}
                   readOnly={tab.readOnly}
                   fileSize={tab.fileSize}
+                  contentPending={tab.contentPending}
                   siblings={isActive ? siblings : undefined}
                   reloadToken={reloadTokens[tab.id]}
                   theme={theme}

@@ -62,6 +62,7 @@ before(async () => {
     useCurrentLocationContext: () => ({ currentLocation: { path: '/root' } }),
   });
   inject('-/hooks/ExtensionContextProvider', {
+    useExtensionHasActiveView: () => extensionState.activeView !== null,
     useExtensionContext: () => ({
       ...extensionState,
       activateTab: (id: string) => {

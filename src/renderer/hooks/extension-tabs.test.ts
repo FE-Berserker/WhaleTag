@@ -37,7 +37,7 @@ describe('extension-tabs', () => {
     it('distinguishes the same file opened with different extensions', () => {
       assert.notEqual(
         makeTabId('/a/b.md', 'text-editor'),
-        makeTabId('/a/b.md', 'html-viewer')
+        makeTabId('/a/b.md', 'heic-viewer')
       );
     });
 

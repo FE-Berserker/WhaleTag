@@ -342,9 +342,8 @@ function configureCsp(): void {
 
 /**
  * Whale is an offline file manager: deny every permission by default. The only
- * exceptions are clipboard-sanitized-write in the app/JSON viewer and
- * fullscreen in the image viewer, constrained by permissions.ts to trusted
- * app frames.
+ * exceptions are clipboard-sanitized-write in the app shell and fullscreen in
+ * the image viewer, constrained by permissions.ts to trusted app frames.
  */
 function configurePermissions(): void {
   const handlers = createApplicationPermissionHandlers(

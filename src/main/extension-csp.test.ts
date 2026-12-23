@@ -65,7 +65,7 @@ function manifestFixture(): Record<string, unknown> {
     baseline: baseDirectives(),
     extensions: {
       'drawio-editor': drawioDirectives(),
-      'json-viewer': baseDirectives(),
+      'text-editor': baseDirectives(),
     },
   };
 }
@@ -135,7 +135,7 @@ describe('extension CSP manifest parsing', () => {
     for (const directive of REQUIRED_DIRECTIVES) {
       const fixture = manifestFixture();
       delete (
-        (fixture.extensions as Record<string, Record<string, unknown>>)['json-viewer']
+        (fixture.extensions as Record<string, Record<string, unknown>>)['text-editor']
       )[directive];
       assert.equal(parseCspManifest(fixture), null, directive);
     }
@@ -175,13 +175,13 @@ describe('extension CSP header synthesis', () => {
   });
 
   it('does not leak another extension privileges', () => {
-    const { csp } = buildExtensionCspHeader(manifest, 'json-viewer', PROD_ANCESTOR);
+    const { csp } = buildExtensionCspHeader(manifest, 'text-editor', PROD_ANCESTOR);
     assert.equal(directiveTokens(csp, 'script-src').includes("'unsafe-eval'"), false);
     assert.equal(directiveTokens(csp, 'script-src').includes("'unsafe-inline'"), false);
   });
 
   it('substitutes the dev-server origin in development', () => {
-    const { csp } = buildExtensionCspHeader(manifest, 'json-viewer', DEV_ANCESTOR);
+    const { csp } = buildExtensionCspHeader(manifest, 'text-editor', DEV_ANCESTOR);
     assert.deepEqual(directiveTokens(csp, 'frame-ancestors'), [
       "'self'",
       DEV_ANCESTOR,

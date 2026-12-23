@@ -210,7 +210,7 @@ describe('extension CSP policy', () => {
   it('reads the shared policy file', () => {
     assert.ok(fs.existsSync(CSP_POLICY_FILE), CSP_POLICY_FILE);
     assert.ok(policy.placeholder.length > 0);
-    assert.ok(ids.length >= 8, `expected the built-in viewers, got ${ids.join(', ')}`);
+    assert.ok(ids.length >= 5, `expected the built-in viewers, got ${ids.join(', ')}`);
   });
 
   it('locks down object/base/frame sinks in the shared baseline', () => {
@@ -299,9 +299,9 @@ describe('extension CSP policy', () => {
       // draw.io ships a legacy Monaco-ish bundle; heic decodes wasm.
       assert.equal(allowsEval, id === 'drawio-editor' || id === 'heic-viewer', `${id}:unsafe-eval`);
       assert.equal(allowsWasmEval, id === 'heic-viewer', `${id}:wasm-unsafe-eval`);
-      // html-viewer renders remote <img>; everything else stays local.
+      // No built-in extension may load remote images.
       const allowsRemoteImages = imgTokens.includes('https:') && imgTokens.includes('http:');
-      assert.equal(allowsRemoteImages, id === 'html-viewer', `${id}:remote-images`);
+      assert.equal(allowsRemoteImages, false, `${id}:remote-images`);
     }
   });
 
@@ -360,7 +360,7 @@ describe('extension CSP header manifest', () => {
     // meta-delivered frame-ancestors (the real-window smoke asserts no console
     // errors), and the header is the only channel that enforces it anyway.
     assert.equal(
-      buildMetaCspForExtension(policy, 'json-viewer').includes('frame-ancestors'),
+      buildMetaCspForExtension(policy, 'text-editor').includes('frame-ancestors'),
       false
     );
   });

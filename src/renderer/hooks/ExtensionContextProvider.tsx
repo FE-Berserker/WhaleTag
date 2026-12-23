@@ -75,6 +75,10 @@ export interface ExtensionTab {
   fileSize?: number;
   title: string;
   lastAccessed: number;
+  /** True while the file read is still in flight. The tab is already
+   *  active so the host (and its cold iframe boot) starts immediately; the
+   *  placeholder `fileContent` must not be posted until the real bytes land. */
+  contentPending?: boolean;
 }
 
 export interface ExtensionContextValue {
@@ -82,9 +86,8 @@ export interface ExtensionContextValue {
   userDefaults: Record<string, string>;
   enabledOverrides: Record<string, boolean>;
   /** Derived from the active tab. Retained for consumers that haven't
-   *  migrated to `tabs`/`activeTabId` yet (MainLayout, DirectoryTree). */
+   *  migrated to `tabs`/`activeTabId` yet. */
   activeView: ActiveExtensionView | null;
-  loading: boolean;
   error: string | null;
   tabs: ExtensionTab[];
   activeTabId: string | null;
@@ -153,6 +156,7 @@ export type ExtensionTabs = Omit<ExtensionContextValue, keyof ExtensionActions>;
 
 const ExtensionActionsContext = createContext<ExtensionActions | null>(null);
 const ExtensionTabsContext = createContext<ExtensionTabs | null>(null);
+const ExtensionHasActiveViewContext = createContext<boolean | null>(null);
 
 function useContextValue<T>(context: React.Context<T | null>, hook: string): T {
   const ctx = useContext(context);
@@ -174,6 +178,19 @@ export function useExtensionActions(): ExtensionActions {
 /** Tab list, active tab and the callbacks bound to it. */
 export function useExtensionTabs(): ExtensionTabs {
   return useContextValue(ExtensionTabsContext, 'useExtensionTabs');
+}
+
+/** Whether any extension tab is active. Changes only when the editor opens
+ *  or closes completely, so layout shells can toggle the panel without
+ *  re-rendering on every tab switch. */
+export function useExtensionHasActiveView(): boolean {
+  const hasActiveView = useContext(ExtensionHasActiveViewContext);
+  if (hasActiveView === null) {
+    throw new Error(
+      'useExtensionHasActiveView must be used within ExtensionContextProvider'
+    );
+  }
+  return hasActiveView;
 }
 
 interface ExtensionContextProviderProps {
@@ -205,7 +222,14 @@ export function ExtensionContextProvider({
   }, [tabs]);
 
   // Tab ids whose content read is still in flight — see openWithExtension.
-  const openingTabIdsRef = useRef(new Set<string>());
+  // The token is checked when the read settles so a tab closed (or evicted)
+  // mid-read can't write its bytes into a later tab reusing the id.
+  const pendingOpensRef = useRef(new Map<string, symbol>());
+  // Latest active tab id for async handlers without re-creating callbacks.
+  const activeTabIdRef = useRef(activeTabId);
+  useEffect(() => {
+    activeTabIdRef.current = activeTabId;
+  }, [activeTabId]);
 
   // A permission change belongs to one location only. Tabs from other roots
   // can remain open in the background and must keep their own readOnly state.
@@ -215,7 +239,6 @@ export function ExtensionContextProvider({
     setTabs((prev) => syncLocationReadOnly(prev, locationId, readOnly));
   }, [currentLocation?.id, currentLocation?.isReadOnly]);
 
-  const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   // Bumped per tab by `reloadContent` so `ExtensionHost` can force a re-post of
   // content that looks unchanged (see `reloadTokens` in the context type).
@@ -371,6 +394,7 @@ export function ExtensionContextProvider({
   }, [activeTab]);
 
   const activateTab = useCallback((tabId: string) => {
+    activeTabIdRef.current = tabId;
     setActiveTabId(tabId);
     setTabs((prev) =>
       prev.map((t) => (t.id === tabId ? { ...t, lastAccessed: Date.now() } : t))
@@ -443,6 +467,8 @@ export function ExtensionContextProvider({
       // path; a stale ref would make openWithExtension think the old tab still
       // exists and just re-activate it (leaving the renamed file unopened).
       tabsRef.current = remaining;
+      // A read still in flight for this tab must not resurrect it later.
+      pendingOpensRef.current.delete(tabId);
       setTabs(remaining);
       // display:none keeps inactive tabs mounted, so ExtensionHost's unmount
       // cleanup only fires now (when the tab leaves the list). Clear edit
@@ -493,47 +519,87 @@ export function ExtensionContextProvider({
       // In-flight dedup: a double click (or key + click) fires two opens before
       // `readExtensionFileContent` resolves, and both pushed the same tab id —
       // two tabs for one document, each with its own editor state.
-      if (openingTabIdsRef.current.has(tabId)) return;
-      openingTabIdsRef.current.add(tabId);
-      setLoading(true);
+      if (pendingOpensRef.current.has(tabId)) return;
+      const token = Symbol(tabId);
+      pendingOpensRef.current.set(tabId, token);
       setError(null);
+      const previousActiveTabId = activeTabIdRef.current;
+      const newTab: ExtensionTab = {
+        id: tabId,
+        locationId: currentLocation?.id ?? null,
+        filePath: entry.path,
+        manifestId: manifest.id,
+        manifest,
+        // Placeholder while the read is in flight: the host mounts right away
+        // so the extension's cold iframe boot overlaps the read. `contentPending`
+        // keeps the placeholder from being posted as the document.
+        fileContent: '',
+        encoding: 'utf8',
+        readOnly: currentLocation?.isReadOnly ?? false,
+        title: basename(entry.path),
+        lastAccessed: Date.now(),
+        contentPending: true,
+      };
+      const dirtyTabIds = new Set(
+        Object.entries(store.getState().extensions.editState)
+          .filter(([, v]) => v?.dirty)
+          .map(([k]) => k)
+      );
+      const inserted = [
+        newTab,
+        ...tabsRef.current.filter((t) => t.id !== tabId),
+      ];
+      let nextTabs = inserted;
+      if (inserted.length > MAX_TABS) {
+        const evictId = pickLruEvict(inserted, newTab.id, dirtyTabIds);
+        if (evictId) {
+          nextTabs = inserted.filter((t) => t.id !== evictId);
+          // An evicted read in flight must not write into a later tab.
+          pendingOpensRef.current.delete(evictId);
+        }
+      }
+      tabsRef.current = nextTabs;
+      setTabs(nextTabs);
+      setActiveTabId(tabId);
+      activeTabIdRef.current = tabId;
       try {
         const { content, encoding, size } = await readExtensionFileContent(entry.path);
-        const newTab: ExtensionTab = {
-          id: tabId,
-          locationId: currentLocation?.id ?? null,
-          filePath: entry.path,
-          manifestId: manifest.id,
-          manifest,
-          fileContent: content,
-          encoding,
-          readOnly: currentLocation?.isReadOnly ?? false,
-          fileSize: size,
-          title: basename(entry.path),
-          lastAccessed: Date.now(),
-        };
-        const dirtyTabIds = new Set(
-          Object.entries(store.getState().extensions.editState)
-            .filter(([, v]) => v?.dirty)
-            .map(([k]) => k)
+        if (pendingOpensRef.current.get(tabId) !== token) return;
+        pendingOpensRef.current.delete(tabId);
+        setTabs((prev) =>
+          prev.map((t) =>
+            t.id === tabId
+              ? {
+                  ...t,
+                  fileContent: content,
+                  encoding,
+                  fileSize: size,
+                  contentPending: false,
+                }
+              : t
+          )
         );
-        setTabs((prev) => {
-          const next = [
-            newTab,
-            ...prev.filter((t) => t.id !== newTab.id),
-          ];
-          if (next.length > MAX_TABS) {
-            const evictId = pickLruEvict(next, newTab.id, dirtyTabIds);
-            if (evictId) return next.filter((t) => t.id !== evictId);
-          }
-          return next;
-        });
-        setActiveTabId(tabId);
       } catch (e) {
+        if (pendingOpensRef.current.get(tabId) !== token) return;
+        pendingOpensRef.current.delete(tabId);
+        // Drop the placeholder tab and return to whatever was being viewed
+        // before this open (unless the user has since focused another tab).
+        const remaining = tabsRef.current.filter((t) => t.id !== tabId);
+        tabsRef.current = remaining;
+        setTabs(remaining);
+        if (activeTabIdRef.current === tabId) {
+          const restored = previousActiveTabId
+            ? remaining.find((t) => t.id === previousActiveTabId)
+            : undefined;
+          const nextActive = restored
+            ? restored.id
+            : remaining.length > 0
+              ? remaining[remaining.length - 1].id
+              : null;
+          activeTabIdRef.current = nextActive;
+          setActiveTabId(nextActive);
+        }
         setError(e instanceof Error ? e.message : String(e));
-      } finally {
-        openingTabIdsRef.current.delete(tabId);
-        setLoading(false);
       }
     },
     [currentLocation, activateTab, store]
@@ -598,7 +664,7 @@ export function ExtensionContextProvider({
 
   const reloadContent = useCallback(async () => {
     const tab = activeTab;
-    if (!tab) return;
+    if (!tab || tab.contentPending) return;
     try {
       const { content, encoding, size } = await readExtensionFileContent(
         tab.filePath
@@ -606,7 +672,13 @@ export function ExtensionContextProvider({
       setTabs((prev) =>
         prev.map((x) =>
           x.id === tab.id
-            ? { ...x, fileContent: content, encoding, fileSize: size }
+            ? {
+                ...x,
+                fileContent: content,
+                encoding,
+                fileSize: size,
+                contentPending: false,
+              }
             : x
         )
       );
@@ -635,7 +707,7 @@ export function ExtensionContextProvider({
   const reloadTabByPath = useCallback(
     async (filePath: string) => {
       const t = findTabForFile(tabsRef.current, filePath);
-      if (!t) return;
+      if (!t || t.contentPending) return;
       // Don't clobber unsaved editor edits — the user's in-progress work wins
       // over a stale-on-disk reload. Query the matched tab's actual path: the
       // watcher may use different casing or separators from the open tab.
@@ -645,7 +717,13 @@ export function ExtensionContextProvider({
         setTabs((prev) =>
           prev.map((x) =>
             x.id === t.id
-              ? { ...x, fileContent: content, encoding, fileSize: size }
+              ? {
+                  ...x,
+                  fileContent: content,
+                  encoding,
+                  fileSize: size,
+                  contentPending: false,
+                }
               : x
           )
         );
@@ -686,12 +764,14 @@ export function ExtensionContextProvider({
 
   // Memoize the context values: every member is already a stable useSelector
   // reference / useState value / useCallback, so without this wrapper ANY
-  // provider render (e.g. every loading toggle) would mint a new object and
-  // force all consumers (MainLayout → FileList et al.) to re-render.
+  // provider render would mint a new object and force all consumers
+  // (MainLayout → FileList et al.) to re-render.
   // The two halves are published on separate contexts so a tab switch (which
   // only changes the second one) leaves list-only consumers alone; the
   // combined value keeps `useExtensionContext` working for consumers that
-  // need both.
+  // need both. `hasActiveView` is a third, boolean context so the layout shell
+  // only re-renders when the editor surface opens or closes — not on every
+  // tab switch.
   const actions = useMemo<ExtensionActions>(
     () => ({
       registry,
@@ -719,7 +799,6 @@ export function ExtensionContextProvider({
   const tabState = useMemo<ExtensionTabs>(
     () => ({
       activeView,
-      loading,
       error,
       tabs,
       activeTabId,
@@ -731,7 +810,6 @@ export function ExtensionContextProvider({
     }),
     [
       activeView,
-      loading,
       error,
       tabs,
       activeTabId,
@@ -746,18 +824,21 @@ export function ExtensionContextProvider({
     () => ({ ...actions, ...tabState }),
     [actions, tabState]
   );
+  const hasActiveView = activeTab !== null;
 
   return (
     <ExtensionActionsContext.Provider value={actions}>
       <ExtensionTabsContext.Provider value={tabState}>
-        <ExtensionContext.Provider value={value}>
-          {children}
-          <ConfirmDiscardDialog
-            open={confirmState !== null}
-            fileName={confirmState?.fileName ?? ''}
-            onChoose={resolveConfirm}
-          />
-        </ExtensionContext.Provider>
+        <ExtensionHasActiveViewContext.Provider value={hasActiveView}>
+          <ExtensionContext.Provider value={value}>
+            {children}
+            <ConfirmDiscardDialog
+              open={confirmState !== null}
+              fileName={confirmState?.fileName ?? ''}
+              onChoose={resolveConfirm}
+            />
+          </ExtensionContext.Provider>
+        </ExtensionHasActiveViewContext.Provider>
       </ExtensionTabsContext.Provider>
     </ExtensionActionsContext.Provider>
   );

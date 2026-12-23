@@ -137,6 +137,10 @@ TagMetaProvider 仅在存在日期族标签时订阅共享 now store;普通/评�
 
 Tier 0–3 全部闭环(P3-1 的 `extractPdfText` 整读内存也已由 `MAX_PDF_BYTES = 128 MiB` 关闭);「2026-12-07 审阅待办」的最后一条(高级搜索的标签过滤)已于 2026-12-20 实施,见下方「2026-12 代码审阅收口」。当前没有未实施的性能项。
 
+### 2026-12-23 双击打开扩展页提速 ✅
+- ✅ **扩展页乐观挂载**:`openWithExtension` 在读盘前插入并激活 `contentPending` 标签，`ExtensionHost` 立即挂载，让扩展 iframe 冷启动与文件读取并行；`useHostEnvelopes` 在读盘完成前扣住占位 `fileContent`，读回后用真实字节更新同一标签。读盘失败回退活动标签，Symbol token 防关闭/淘汰后的旧读盘写进复用 id 的标签，`reloadContent` / `reloadTabByPath` 跳过 pending 标签。见 [docs/07](./07-extensions.md)。
+- ✅ **切换标签不再重渲布局与文件列表**:`ExtensionContextProvider` 删除每次打开都翻转的 `loading` 状态，新增布尔 context `useExtensionHasActiveView`；`MainLayout` 拆出 `ExtensionStage`（标签栏 + `ErrorBoundary` + `Suspense` + 懒加载 `ExtensionViewPanel`），只订阅 `hasActiveView`。`FileList` 自身 memo 挡住外壳重渲，`DirectoryTree` 只订阅 actions context。见 [docs/01](./01-architecture.md) §12。
+
 ### 2026-12 代码审阅收口(资源开销与渲染边界)✅
 - ✅ **目录排序**:`localeCompare` 带 options 每次比较新建 `Collator`(10k 条 ≈ 395ms),主进程 `fs:listDirectory` 与渲染层 `compareEntries` 改用 [name-collator.ts](../src/shared/name-collator.ts) 的模块级 Collator(≈ 7ms,排序结果逐项相同)。
 - ✅ **深度视图的 sidecar 批量守卫**:`sidecar:readForPathsDetailed` 逐个词法校验 + 按父目录去重各做一次 realpath 校验([ipc/meta.ts](../src/main/ipc/meta.ts)),该批读只从路径派生 `<dir>/.whale/`,目录才是真边界。
@@ -147,7 +151,7 @@ Tier 0–3 全部闭环(P3-1 的 `extractPdfText` 整读内存也已由 `MAX_PDF
 - ✅ **缩略图三次 IPC 合一 + 共享 IntersectionObserver**:见 [docs/06 §4](./06-thumbnails.md)。
 - ✅ **`FileList` 的时钟订阅按需开关**:只在 `date:` / `smart:*` 过滤激活时才订阅分钟 ticker(`useNowWhen`),其余过滤根本不订阅;`handleAddTag` 改读 `getNowSnapshot()`,不再把 `now` 经 cellData 传给每一行。
 - ✅ **ExtensionContext 拆成 actions / tabs 两个 context**:`DirectoryTree`、`FileList`、`FileListEntryContextMenu` 等只要动作的消费者不再随 tab 切换 / loading / error 重渲;`FileList` 自身包 `memo`(无 props),挡住 `MainLayout` 在 tab 切换时的重渲。
-- ✅ **灯箱图片经 `whale-file://` 取字节**:保留 Blob + object URL 的 LRU,字节由协议 `fetch` 流式返回([whale-file.ts](../src/renderer/services/whale-file.ts)),不经 IPC 结构化克隆;`Content-Type` 不可用时按扩展名推断 MIME;仍按原分辨率解码(8× 缩放范围有意不降采样);相邻预加载按文件去重,关闭灯箱或切换目录时作废未落地的加载并释放已到的 Blob URL;`<img decoding="async">`;HTTP 错误直接显示在灯箱(`Could not read file (HTTP 404): name`)。
+- ✅ **灯箱图片经 `whale-file://` 取字节**:保留 Blob + object URL 的 LRU,字节由协议 `fetch` 流式返回([whale-file.ts](../src/renderer/services/whale-file.ts);协议注册含 `corsEnabled`,见 [docs/13](./13-security.md) §3),不经 IPC 结构化克隆;`Content-Type` 不可用时按扩展名推断 MIME;仍按原分辨率解码(8× 缩放范围有意不降采样);相邻预加载按文件去重,关闭灯箱或切换目录时作废未落地的加载并释放已到的 Blob URL;`<img decoding="async">`;HTTP 错误直接显示在灯箱(`Could not read file (HTTP 404): name`)。
 - ✅ **启动语言在挂载前同步**:`redux-persist` 门控放行前就把 i18n 切到持久化的语言([configureStore.ts](../src/renderer/store/configureStore.ts)),首帧不再先渲染英文再切换。
 - ✅ **删除死代码 `FileSelectionContextProvider`**:唯一使用者是 `FileList` 写回去的 effect;选择集仍以 `useFileListSelection` 为准。`FolderViz.buildTree` 的子节点查找由线性 `find` 改为每节点 `Map`;`GalleryView` 的 `selected ?? new Set()` 改为模块级空集。
 - **评估保留**:列表 / 画廊各自自带的 `ResizeObserver`(与 react-window 的 `onResize` 并存,两个写入者宽度一致;注释写明是为属性托盘开合时列数即时更新而加,无 GUI 无法验证删除后 `onResize` 覆盖同一时机);网格卡片上的 MUI `Tooltip`(可访问性需要,替换成原生 `title` 是样式变更)。

@@ -214,13 +214,19 @@ describe('ExtensionHost revision protocol', () => {
   };
 
   function renderHost(
-    overrides: { readOnly?: boolean; filePath?: string; fileContent?: string } = {}
+    overrides: {
+      readOnly?: boolean;
+      filePath?: string;
+      fileContent?: string;
+      contentPending?: boolean;
+    } = {}
   ) {
     const props = {
       tabId: 'tab-1',
       manifest,
       filePath: overrides.filePath ?? filePath,
       fileContent: overrides.fileContent ?? 'disk',
+      contentPending: overrides.contentPending,
       encoding: 'utf8' as const,
       readOnly: overrides.readOnly ?? false,
       theme: 'light' as const,
@@ -271,6 +277,33 @@ describe('ExtensionHost revision protocol', () => {
 
     assert.deepEqual(posted, [{ type: 'setReadOnly', readOnly: true }]);
     assert.equal(posted.some((msg) => msg.type === 'fileContent'), false);
+  });
+
+  it('withholds the placeholder fileContent until the pending read settles', () => {
+    const { view, props, posted } = renderHost({
+      fileContent: '',
+      contentPending: true,
+    });
+    assert.equal(
+      posted.some((msg) => msg.type === 'fileContent'),
+      false,
+      'the empty placeholder must not be posted as the document'
+    );
+
+    view.rerender(
+      createElement(ExtensionHostComponent, {
+        ...props,
+        fileContent: 'loaded bytes',
+        contentPending: false,
+      })
+    );
+
+    const contents = posted.filter((msg) => msg.type === 'fileContent');
+    assert.equal(contents.length, 1);
+    assert.equal(
+      contents[0].type === 'fileContent' && contents[0].content,
+      'loaded bytes'
+    );
   });
 
   it('skips the identical fs.watch readback after save but loads real external edits', async () => {

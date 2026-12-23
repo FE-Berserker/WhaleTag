@@ -114,10 +114,10 @@ export const DRAWIO_EXT = new Set(['drawio', 'dio']);
 export const HEIC_EXT = new Set(['heic', 'heif']);
 
 /**
- * Font extensions the `font-viewer` extension can render. Chromium's FontFace
- * API loads these directly from bytes (TrueType / OpenType / WOFF / WOFF2).
+ * Font extensions Whale can render thumbnails for. Chromium's FontFace API
+ * loads these directly from bytes (TrueType / OpenType / WOFF / WOFF2).
  * `.eot` is excluded — it's a legacy IE format Chromium can't parse. Members
- * must also live in `BINARY_EXT` so the host pushes the bytes as base64.
+ * also live in `BINARY_EXT` so any extension receiving a font gets base64.
  */
 export const FONT_EXT = new Set(['ttf', 'otf', 'woff', 'woff2']);
 

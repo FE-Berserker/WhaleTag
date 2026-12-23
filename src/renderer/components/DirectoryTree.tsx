@@ -8,7 +8,10 @@ import { RootState } from '-/reducers';
 import { useCurrentLocationContext } from '-/hooks/CurrentLocationContextProvider';
 import { useDirectoryUI } from '-/hooks/DirectoryContentContextProvider';
 import { useIOActionsContext } from '-/hooks/IOActionsContextProvider';
-import { useExtensionContext } from '-/hooks/ExtensionContextProvider';
+import {
+  useExtensionActions,
+  useExtensionHasActiveView,
+} from '-/hooks/ExtensionContextProvider';
 import { useConfirm } from '-/components/ConfirmDialogProvider';
 import { COLUMN_HEADER_HEIGHT } from '-/theme';
 import {
@@ -53,7 +56,8 @@ export default function DirectoryTree({ embedded = false }: { embedded?: boolean
     useCurrentLocationContext();
   const { createFolder, createFile, deleteEntry } = useIOActionsContext();
   const { refresh } = useDirectoryUI();
-  const { openEntryInTab, activeView } = useExtensionContext();
+  const { openEntryInTab } = useExtensionActions();
+  const hasActiveView = useExtensionHasActiveView();
   const confirm = useConfirm();
   // Always list files in the tree so they can be double-clicked to open (and
   // dragged into an editor). The tree is virtualized, so a directory full of
@@ -175,7 +179,7 @@ export default function DirectoryTree({ embedded = false }: { embedded?: boolean
             entries={childrenByPath.get(n.path)}
             showFiles={showFiles}
             showHiddenFiles={showHiddenFiles}
-            title={activeView ? t('dragIntoEditor') : undefined}
+            title={hasActiveView ? t('dragIntoEditor') : undefined}
             onOpen={() => navigateTo(n.path)}
             onToggle={() => toggle(n.path)}
             onContextMenu={(x, y) => openEntryMenu(x, y, n.path, true)}
@@ -204,7 +208,7 @@ export default function DirectoryTree({ embedded = false }: { embedded?: boolean
         ),
       }) as any,
     [
-      activeView,
+      hasActiveView,
       childrenByPath,
       currentDirectoryPath,
       expanded,

@@ -1,8 +1,8 @@
 /**
  * zoom / shared — unit tests for the pure-math helpers.
  *
- * Mirrors the style of `image-viewer/keymap.test.ts` and
- * `html-viewer/html-stats.test.ts`: `node:test` + `node:assert/strict`,
+ * Mirrors the style of `image-viewer/keymap.test.ts`: `node:test` +
+ * `node:assert/strict`,
  * DOM-free. The controller factory (`createViewportController`) is
  * integration-tested separately if needed (see the dedicated `*.test.ts`
  * pattern for DOM-required tests in `image-viewer/` — currently no DOM
