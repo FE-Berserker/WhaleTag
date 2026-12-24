@@ -1,6 +1,6 @@
 import path from 'path';
 import { promises as fsp } from 'fs';
-import { META_DIR } from '../shared/whale-meta';
+import { LOCATION_TAG_LIBRARY_FILE, META_DIR } from '../shared/whale-meta';
 import { atomicWriteJson } from './atomic-write';
 import { withLock } from './dir-lock';
 import { readJsonForMerge } from './merge-read';
@@ -27,9 +27,6 @@ import { assertRealMetaPath } from './meta-dir';
  * mid-write leaves the previous file intact — data is sacred).
  */
 
-/** File name of a location's tag library. */
-const TAG_LIBRARY_FILE = 'wtaglib.json';
-
 /** Schema version of `wtaglib.json`. Bump on shape changes. */
 const TAG_LIBRARY_VERSION = 1;
 
@@ -40,7 +37,7 @@ interface LocationTagLibrary {
 
 /** Path of a location root's tag-library file. */
 function wtaglibPath(locationRoot: string): string {
-  return path.join(locationRoot, META_DIR, TAG_LIBRARY_FILE);
+  return path.join(locationRoot, META_DIR, LOCATION_TAG_LIBRARY_FILE);
 }
 
 /** True when a tag library carries nothing worth persisting (keep storage sparse). */

@@ -102,6 +102,11 @@ const whaleApi: WhaleApi = {
     }
     return invokeChannel('fs:importExternal', sources, destDir);
   },
+  writeClipboardFiles: (paths: string[]) =>
+    invokeChannel('clipboard:writeFiles', paths),
+  hasClipboardFiles: () => invokeChannel('clipboard:hasFiles'),
+  importClipboardFiles: (destDir: string, preferInternal: boolean) =>
+    invokeChannel('clipboard:importFiles', destDir, preferInternal),
   deletePath: (targetPath: string, useTrash?: boolean) =>
     invokeChannel('fs:delete', targetPath, useTrash),
   confirmPermanentDelete: (paths: string[]) =>
@@ -205,6 +210,20 @@ const whaleApi: WhaleApi = {
   clearTagLibraryDescription: (locationRoot: string, tag: string) =>
     invokeChannel('tagLibrary:clearDescription', locationRoot, tag),
 
+  // Per-location semantic tag relationships
+  readSemanticRelations: (locationRoot) =>
+    invokeChannel('semanticRelations:read', locationRoot),
+  upsertSemanticRelation: (locationRoot, draft) =>
+    invokeChannel('semanticRelations:upsert', locationRoot, draft),
+  deleteSemanticRelation: (locationRoot, id) =>
+    invokeChannel('semanticRelations:delete', locationRoot, id),
+  deleteSemanticRelations: (locationRoot, ids) =>
+    invokeChannel('semanticRelations:deleteMany', locationRoot, ids),
+  inspectSemanticRelationPaths: (locationRoot, paths) =>
+    invokeChannel('semanticRelations:inspectPaths', locationRoot, paths),
+  openSemanticPathDialog: (locationRoot, kind) =>
+    invokeChannel('dialog:openSemanticPath', locationRoot, kind),
+
   // File thumbnails
   getThumbnail: (filePath: string) =>
     invokeChannel('thumbnail:get', filePath),
@@ -239,6 +258,9 @@ const whaleApi: WhaleApi = {
   getHeicWasm: () => invokeChannel('ext:getHeicWasm'),
 
   saveImageDialog: (defaultPath) => invokeChannel('dialog:saveImage', defaultPath),
+  saveTextDialog: (defaultPath) => invokeChannel('dialog:saveText', defaultPath),
+  writeTextFile: (filePath: string, content: string) =>
+    invokeChannel('fs:writeTextFile', filePath, content),
   writeBinaryFile: (filePath: string, base64: string) =>
     invokeChannel('fs:writeBinaryFile', filePath, base64),
   captureRegion: (rect) => invokeChannel('window:captureRegion', rect),

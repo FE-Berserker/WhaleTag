@@ -48,6 +48,10 @@ export const MIGRATION_STATE_FILE = '_migration-state.json';
  */
 export const FOLDER_SHARE_FILE = 'wss.json';
 
+/** Per-location vocabularies and user-authored semantic relationships. */
+export const LOCATION_TAG_LIBRARY_FILE = 'wtaglib.json';
+export const LOCATION_RELATIONS_FILE = 'wrel.json';
+
 /** Subdirectory of `.whale/` holding per-file image thumbnails (`.jpg`). */
 export const THUMBS_DIR = 'thumbs';
 

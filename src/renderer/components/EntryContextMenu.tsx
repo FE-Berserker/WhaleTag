@@ -115,7 +115,10 @@ export interface EntryContextMenuProps {
   onAddTag: (entry: DirEntry, tag: string) => void;
   onRemoveTag: (entry: DirEntry, tag: string) => void;
   clipboardEntry: DirEntry | null;
-  copyToClipboard: (entry: DirEntry) => void;
+  clipboardEntries?: DirEntry[];
+  selectedEntries?: DirEntry[];
+  canPaste?: boolean;
+  copyToClipboard: (entry: DirEntry, selectedEntries?: DirEntry[]) => void;
   pasteFromClipboard: (destDirPath: string) => Promise<void>;
   handleMove: (entry: DirEntry) => Promise<void> | void;
   setRenameTarget: (entry: DirEntry) => void;
@@ -192,6 +195,8 @@ export default function EntryContextMenu(props: EntryContextMenuProps) {
     onAddTag,
     onRemoveTag,
     clipboardEntry,
+    clipboardEntries,
+    canPaste,
     copyToClipboard,
     pasteFromClipboard,
     handleMove,
@@ -341,6 +346,9 @@ export default function EntryContextMenu(props: EntryContextMenuProps) {
         onAddTag={onAddTag}
         onRemoveTag={onRemoveTag}
         clipboardEntry={clipboardEntry}
+        clipboardEntries={clipboardEntries}
+        selectedEntries={props.selectedEntries}
+        canPaste={canPaste}
         copyToClipboard={copyToClipboard}
         pasteFromClipboard={pasteFromClipboard}
         handleMove={handleMove}

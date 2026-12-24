@@ -116,6 +116,8 @@ export interface AtomicWriteOptions {
    * Ordinary document writes retain the narrower target-only sweep.
    */
   sweepScope?: 'target' | 'directory';
+  /** Synchronous final guard, run with no intervening await before rename. */
+  beforePublish?: (filePath: string) => void;
 }
 
 async function atomicWriteNow(
@@ -140,6 +142,7 @@ async function atomicWriteNow(
     await fd.datasync();
     await fd.close();
     fd = undefined;
+    options.beforePublish?.(filePath);
     await fsp.rename(tmp, filePath);
   } catch (e) {
     if (fd) {

@@ -1,9 +1,9 @@
 /**
  * Provenance record for paths the main process itself handed to the renderer.
  *
- * Two native dialogs return a path the user picked, possibly outside every
+ * Native dialogs return a path the user picked, possibly outside every
  * configured location: `dialog:openImageFile` (the source image for a folder
- * thumbnail / background) and `dialog:saveImage` ("Save image as…"). The
+ * thumbnail / background), `dialog:saveImage` and `dialog:saveText`. The
  * renderer later sends that path back on a channel whose guard would
  * otherwise have to take any string on trust — a compromised renderer could
  * name `C:\Users\x\.ssh\id_rsa` as a thumbnail source and have main decode it
@@ -20,12 +20,14 @@ const GRANT_TTL_MS = 10 * 60 * 1000;
 /** Ceiling on outstanding grants; the oldest is evicted first. */
 const MAX_GRANTS = 8;
 
-/** path → expiry timestamp (ms). Insertion order is the eviction order. */
-const grants = new Map<string, number>();
+export type PickedFilePurpose = 'image-source' | 'image-export' | 'text-export';
+
+/** path → scoped expiry. Insertion order is the eviction order. */
+const grants = new Map<string, { expiresAt: number; purpose: PickedFilePurpose }>();
 
 function prune(now: number): void {
-  for (const [picked, expiresAt] of grants) {
-    if (expiresAt <= now) grants.delete(picked);
+  for (const [picked, grant] of grants) {
+    if (grant.expiresAt <= now) grants.delete(picked);
   }
 }
 
@@ -33,11 +35,11 @@ function prune(now: number): void {
  * Record a path a native dialog just returned to the renderer.
  * Re-picking the same path refreshes its grant.
  */
-export function rememberPickedFile(filePath: string): void {
+export function rememberPickedFile(filePath: string, purpose: PickedFilePurpose = 'image-source'): void {
   const now = Date.now();
   prune(now);
   grants.delete(filePath);
-  grants.set(filePath, now + GRANT_TTL_MS);
+  grants.set(filePath, { expiresAt: now + GRANT_TTL_MS, purpose });
   while (grants.size > MAX_GRANTS) {
     const oldest = grants.keys().next().value;
     if (typeof oldest !== 'string') break;
@@ -49,12 +51,18 @@ export function rememberPickedFile(filePath: string): void {
  * True exactly once for a path that was picked recently and not used since.
  * A hit consumes the grant: one dialog answer authorizes one operation.
  */
-export function isPickedFile(filePath: string, now: number = Date.now()): boolean {
+export function isPickedFile(
+  filePath: string,
+  purposeOrNow: PickedFilePurpose | number = 'image-source',
+  now: number = Date.now()
+): boolean {
   if (typeof filePath !== 'string') return false;
-  const expiresAt = grants.get(filePath);
-  if (expiresAt === undefined) return false;
+  const purpose = typeof purposeOrNow === 'number' ? 'image-source' : purposeOrNow;
+  const timestamp = typeof purposeOrNow === 'number' ? purposeOrNow : now;
+  const grant = grants.get(filePath);
+  if (grant === undefined || grant.purpose !== purpose) return false;
   grants.delete(filePath);
-  return expiresAt > now;
+  return grant.expiresAt > timestamp;
 }
 
 /** Forgets every outstanding grant (tests, and when the window is reloaded). */

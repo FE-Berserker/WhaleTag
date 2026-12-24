@@ -47,6 +47,7 @@ folder/
     ├── wsm.json                # 文件夹元数据(viewMode / entrySize / 颜色 / 视角)
     ├── wsd.json                # 目录级聚合 sidecar(keyed by basename,只存有标签的文件)
     ├── wtaglib.json            # per-location 标签库描述
+    ├── wrel.json               # per-location v2 手工语义关系(标签/文件/文件夹端点,仅位置根)
     ├── index.db                # SQLite FTS5 索引(files + files_fts + fulltext_fts + exif_processed)
     ├── thumbs/                 # 单文件缩略图(256px JPEG)
     ├── wst.jpg                 # 文件夹缩略图
@@ -81,7 +82,7 @@ folder/
 
 [src/main/preload.ts](../src/main/preload.ts) 暴露 `window.whale`:
 
-- **所有 FS 操作** = `invoke('fs:*' | 'sidecar:*' | 'thumbnail:*' | ...)`
+- **所有 FS 操作** = `invoke('fs:*' | 'sidecar:*' | 'thumbnail:*' | ...)`;Windows 文件剪贴板另有固定的 `clipboard:writeFiles` / `clipboard:hasFiles` / `clipboard:importFiles`,分别只接受位置内路径、返回布尔存在性,或由主进程校验系统来源、经原生确认与快照复核后直接交给既有外部导入实现
 - **主进程 → 渲染层事件**:`index:progress` / `fs:dirChanged` / `window:maximizeChange` / `app:update-*` / `app:request-flush`,preload 各自暴露 `onX(cb)` 返回 unsubscribe。**均为固定通道,不泛化整桥**
 - **redux-persist**:`persistRead/persistWrite/persistDelete` 异步 IPC,主进程 `atomicWriteText` 原子落盘(Chromium localStorage 异步 flush 在 OS 强杀 / 8s close-fallback 时会丢数据);读失败 / `.bak` / localStorage 迁移等语义见 [docs/02 §8](./02-file-io.md)
 
@@ -104,7 +105,7 @@ CurrentLocation → DirectoryContent → DirectoryTreeRefresh
 
 - `contextIsolation: true` `nodeIntegration: false` `sandbox: true`
 - 渲染层**永不**直接碰 Node,只经 `window.whale`
-- 文件 IO 的 IPC 入口在 [src/main/ipc/](../src/main/ipc/)(按域拆分:fs-read / fs-write / fs-roots / dialogs / shell / search-index / meta / thumbnails / extensions / window / persist / win-share / app / mcp([src/main/mcp/ipc-mcp.ts](../src/main/mcp/ipc-mcp.ts)));`fs-roots` 在 `setAllowedRoots` 之前先经 known-roots(`acceptRootsFromRenderer`)过滤,只有用户实际选取过的目录才成为位置 root;读写**核心**在 [src/main/services/](../src/main/services/)(`fs-read.ts` / `fs-write.ts`,桌面 IPC 与 MCP 工具共用同一实现,写侧的 `assertWithinAllowedRoot` / 只读 / 自身子树守卫留在核心函数内)。通道的参数 / 返回值契约在 [ipc-types.ts](../src/shared/ipc-types.ts) 的 `IpcChannels`(94 个通道,即应用的全部 `invoke` 通道):主进程用 [typed.ts](../src/main/ipc/typed.ts) 的 `typedHandle` 注册、preload 一律用 `invokeChannel` 调用,渲染层 `WhaleApi` 的对应方法都是 `IpcInvoke<'…'>`(仍手写的只剩事件订阅、即发即弃调用,以及渲染层签名不同于线上的 `importExternalFiles` / `setUserCommandTemplates`);`ipc-contract.typecheck.ts` 在 `npm run type-check` 里钉住传错参数 / 写错返回值的反例,`typed.test.ts` 断言 `src/main` 下裸 `ipcMain.handle('…'` 的注册数为 0——新通道只能从契约表开始
+- 文件 IO 的 IPC 入口在 [src/main/ipc/](../src/main/ipc/)(按域拆分:fs-read / fs-write / fs-roots / clipboard / dialogs / shell / search-index / meta / thumbnails / extensions / window / persist / win-share / app / mcp([src/main/mcp/ipc-mcp.ts](../src/main/mcp/ipc-mcp.ts)));`fs-roots` 在 `setAllowedRoots` 之前先经 known-roots(`acceptRootsFromRenderer`)过滤,只有用户实际选取过的目录才成为位置 root;读写**核心**在 [src/main/services/](../src/main/services/)(`fs-read.ts` / `fs-write.ts`,桌面 IPC 与 MCP 工具共用同一实现,写侧的 `assertWithinAllowedRoot` / 只读 / 自身子树守卫留在核心函数内)。通道的参数 / 返回值契约在 [ipc-types.ts](../src/shared/ipc-types.ts) 的 `IpcChannels`(100 个通道,即应用的全部 `invoke` 通道):主进程用 [typed.ts](../src/main/ipc/typed.ts) 的 `typedHandle` 注册、preload 一律用 `invokeChannel` 调用,渲染层 `WhaleApi` 的对应方法都是 `IpcInvoke<'…'>`(仍手写的只剩事件订阅、即发即弃调用,以及渲染层签名不同于线上的 `importExternalFiles` / `setUserCommandTemplates`);`ipc-contract.typecheck.ts` 在 `npm run type-check` 里钉住传错参数 / 写错返回值的反例,`typed.test.ts` 断言 `src/main` 下裸 `ipcMain.handle('…'` 的注册数为 0——新通道只能从契约表开始
 - 扩展 iframe sandbox = `allow-same-origin allow-scripts allow-modals allow-downloads`;渲染层宿主只接受 `event.source === iframe.contentWindow` **且** `event.origin === whale-extension://<extId>` 的消息(共享层 `extensionOrigin`),主进程 `will-frame-navigate` 把子 frame 钉在 `whale-extension:` / `about:` / `blob:` / `data:`
 - 外部链接走 `shell.openExternal` / 系统浏览器,不在扩展内跳转
 - Windows 文件夹共享([docs/22](./22-win-share.md))不是应用自带的网络面:主进程只在用户点「应用」时以 UAC 提权跑一段 PowerShell,把文件夹交给 Windows 自己的 SMB 服务共享(共享名 / 访问用户 / 密码),局域网访问由系统提供;WhaleTag 自身除回环地址上的本地 MCP 服务外没有任何网络监听(「添加网络位置」的计算机发现是主进程主动发起的出站 TCP 连接——本机网段各地址的 445 端口,只连不监听)
@@ -126,7 +127,7 @@ npm test             # pretest 先跑 type-check，再由 electron 执行 node:t
 
 `.erb/configs/` 下 main / renderer / extensions 各一份 webpack 配置,main 与 renderer 再分 dev / prod;原生模块靠 webpack externals + builder `asarUnpack`。基础配置在 [`webpack.config.base.ts`](../.erb/configs/webpack.config.base.ts) 的 `createBase({ esnext })`——**renderer 传 `esnext: true`**(让动态 `import()` 成为分割点);**主进程 / 扩展必须 CommonJS**(ESM 下 webpack 会把 `createRequire(__filename)` stub 成 undefined,详见 [docs/09 §19](./09-known-issues.md))。dev / prod 两份配置只在真正不同的地方分叉:`webpack.config.main.dev.ts` 是 `merge(prod, { mode, devtool, output: { clean: false } })`,prod 文件是 entries / output / externals 的唯一来源(renderer 的 dev / prod 因 style-loader / HMR / devServer 与 MiniCss / contenthash / CSP 而有意分开)。类型检查不走 webpack:`npm run type-check` 跑 `tsconfig.node.json`(主进程 + shared + scripts + `.erb/configs`,只加载 ECMAScript 库)与 `tsconfig.web.json`(renderer + extensions + shared,`moduleResolution: bundler`)两个 project;根 `tsconfig.json` 只给 ts-node(测试)与 ts-loader(transpileOnly)用。lint 是 ESLint 9 flat config(`eslint.config.js`),非测试源码开着 type-aware 规则,同样以这两个 project 为准。
 
-**renderer 代码分割**:`FileList` / `TaskView` / `SettingsDialogProvider` / `MainLayout` 里的视角组件 `React.lazy` + `<Suspense>`;`SearchBar` 的 `AdvancedSearchDialog` 首次点击才 `lazy` 加载,`advancedEverOpened` 让它在首次打开后保持挂载(关闭再开保留已填输入);`MainLayout` 的 `ExtensionViewPanel` 仅在 `activeView` 为扩展页时加载。这些 lazy 边界都有失败恢复:高级搜索加载失败时工具栏按钮改为重试,扩展页加载失败时保留 `ExtensionTabBar` 并可切换标签或点重试,设置页加载失败时在弹窗内给出重试/关闭(重试会重新创建 lazy 组件,失败不缓存);`Suspense` 的 fallback 不铺白屏,避免一次 chunk 404 把主界面卡死。echarts(Calendar / TagCloud / FolderViz)、leaflet(Mapique)、@xyflow(KnowledgeGraph)各自独立异步 chunk。`webpack.config.renderer.prod.ts` 的 `output.clean: true` 每次构建清掉旧 contenthash chunk,不累积进安装包。
+**renderer 代码分割**:`FileList` / `TaskView` / `SettingsDialogProvider` / `MainLayout` 里的视角组件 `React.lazy` + `<Suspense>`;`SearchBar` 的 `AdvancedSearchDialog` 首次点击才 `lazy` 加载,`advancedEverOpened` 让它在首次打开后保持挂载(关闭再开保留已填输入);`MainLayout` 的 `ExtensionViewPanel` 仅在 `activeView` 为扩展页时加载。这些 lazy 边界都有失败恢复:高级搜索加载失败时工具栏按钮改为重试,扩展页加载失败时保留 `ExtensionTabBar` 并可切换标签或点重试,设置页加载失败时在弹窗内给出重试/关闭(重试会重新创建 lazy 组件,失败不缓存);`Suspense` 的 fallback 不铺白屏,避免一次 chunk 404 把主界面卡死。echarts(Calendar / TagCloud / FolderViz / KnowledgeGraph)、leaflet(Mapique)各自独立异步 chunk；KnowledgeGraph 大图再按需加载 `@antv/layout` 的 ForceAtlas2 Worker chunk，可回退旧版仍按需加载 @xyflow。`webpack.config.renderer.prod.ts` 的 `output.clean: true` 每次构建清掉旧 contenthash chunk,不累积进安装包。
 
 **dev 启动硬约束**(反复踩过的坑):
 

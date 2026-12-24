@@ -9,6 +9,8 @@ import {
   FOLDER_FULLTEXT_FILE,
   MIGRATION_STATE_FILE,
   FOLDER_SHARE_FILE,
+  LOCATION_TAG_LIBRARY_FILE,
+  LOCATION_RELATIONS_FILE,
   SIDECAR_VERSION,
   type SidecarMeta,
   type AggregatedSidecar,
@@ -21,6 +23,7 @@ import {
   isReadOnlyPath,
 } from './allowed-roots';
 import { assertRealMetaPath, metaPathIsReal } from './meta-dir';
+import { CASE_INSENSITIVE_FS } from './path-fold';
 import type {
   RecoverCorruptSidecarRequest,
   RecoverCorruptSidecarResult,
@@ -69,7 +72,15 @@ const RESERVED_META_FILES = new Set([
   // The share description of a shared folder only looks like a legacy sidecar
   // too. Folding it away took the member-side share board with it.
   FOLDER_SHARE_FILE,
+  // Location-owned documents likewise live beside per-directory sidecars.
+  LOCATION_TAG_LIBRARY_FILE,
+  LOCATION_RELATIONS_FILE,
 ]);
+const RESERVED_META_FILES_FOLDED = new Set([...RESERVED_META_FILES].map((name) => name.toLowerCase()));
+
+function isReservedMetaFile(name: string): boolean {
+  return CASE_INSENSITIVE_FS ? RESERVED_META_FILES_FOLDED.has(name.toLowerCase()) : RESERVED_META_FILES.has(name);
+}
 
 /** Path of a directory's aggregated sidecar file. */
 function wsdPath(dirPath: string): string {
@@ -339,7 +350,7 @@ async function readLegacySidecars(dirPath: string): Promise<LegacySidecarSnapsho
   // Old sidecars were `<basename>.json`; skip the reserved index/meta files and
   // anything that isn't `.json` (e.g. wsft.jsonl, thumbnails).
   const paths = names
-    .filter((n) => n.endsWith('.json') && !RESERVED_META_FILES.has(n))
+    .filter((n) => n.endsWith('.json') && !isReservedMetaFile(n))
     .map((n) => path.join(metaDir, n));
   const files: Record<string, SidecarMeta> = {};
   const parsedPaths: string[] = [];

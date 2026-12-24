@@ -492,6 +492,25 @@ describe('EntryContextMenu #4: Commands flyout', () => {
     assert.ok(queryByRole('dialog') === null, 'Copy must not open a prompt');
   });
 
+  it('Copy inside a bulk selection passes every selected entry', async () => {
+    cleanup();
+    const selected = [entry('a.txt'), entry('b.txt')];
+    const copied: DirEntry[][] = [];
+    const view = renderMenu(
+      { x: 10, y: 10, entry: selected[0] },
+      {},
+      {
+        isInBulkContext: () => true,
+        overrides: {
+          selectedEntries: selected,
+          copyToClipboard: (_item, entries) => copied.push(entries ?? []),
+        },
+      }
+    );
+    fireEvent.click(await view.findByText('copy'));
+    assert.deepEqual(copied, [selected]);
+  });
+
   it('Paste on a folder targets that folder', async () => {
     cleanup();
     const destinations: string[] = [];
@@ -572,7 +591,16 @@ describe('EntryContextMenu #4: Commands flyout', () => {
     const { findByText } = renderMenu(
       { x: 0, y: 0, entry: destination },
       {},
-      { overrides: { clipboardEntry: source } }
+      {
+        overrides: {
+          clipboardEntry: entry('other-folder', {
+            path: '/root/other-folder',
+            isFile: false,
+            isDirectory: true,
+          }),
+          clipboardEntries: [entry('other-folder'), source],
+        },
+      }
     );
     assert.equal(
       (await findByText('paste'))

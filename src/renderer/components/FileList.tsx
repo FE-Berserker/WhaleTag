@@ -38,6 +38,7 @@ import { useFileListCellActions } from './file-list/useFileListCellActions';
 import { useFileListLayout } from './file-list/useFileListLayout';
 import FileListView from './file-list/FileListView';
 import FolderBackground from './file-list/FolderBackground';
+import { shouldFocusFileListContainer } from './file-list/focus';
 import FileListDialogs from './file-list/FileListDialogs';
 import FileListEntryContextMenu from './file-list/FileListEntryContextMenu';
 import FileListLightbox from './file-list/FileListLightbox';
@@ -54,6 +55,7 @@ import FileListHeader from '-/components/FileListHeader';
 import { RowColumnLabels } from '-/components/file-list-header/RowColumnLabels';
 import { TagChipContextMenu } from '-/components/entry-menu/TagChipContextMenu';
 import { basename } from '-/services/path-util';
+import { ipcApi } from '-/services/ipc-api';
 import { useNewExcalidraw } from '-/hooks/useNewExcalidraw';
 import { useNewDrawio } from '-/hooks/useNewDrawio';
 import {
@@ -227,12 +229,71 @@ function FileList() {
     cancelInlineRename,
     commitInlineRename,
   } = useFileListDialogs({ io: { renameEntry }, showNotice });
-  const { clipboardEntry, copyToClipboard, pasteFromClipboard } =
-    useFileListClipboard({
-      io: { copyEntry },
-      copySuffix: t('copySuffix'),
-      showNotice,
-    });
+  const systemClipboard = useMemo(
+    () => ({
+      writeFiles: ipcApi.writeClipboardFiles,
+      hasFiles: ipcApi.hasClipboardFiles,
+      importFiles: ipcApi.importClipboardFiles,
+    }),
+    []
+  );
+  const handleSystemClipboardError = useCallback(
+    (operation: 'copy' | 'paste', error: unknown) => {
+      const detail = error instanceof Error ? error.message : String(error);
+      showNotice(
+        t(
+          operation === 'copy'
+            ? 'systemClipboardCopyFailed'
+            : 'systemClipboardPasteFailed',
+          { error: detail }
+        ),
+        'warning'
+      );
+    },
+    [showNotice, t]
+  );
+  const handleSystemClipboardImported = useCallback(
+    async (
+      destDir: string,
+      outcome: {
+        sourceCount: number;
+        result: { copied: number; errors: string[] };
+      }
+    ) => {
+      const { copied, errors } = outcome.result;
+      if (copied > 0) {
+        refreshTree(destDir);
+        await refresh();
+      }
+      if (errors.length > 0 || copied < outcome.sourceCount) {
+        showNotice(
+          t('importPartial', {
+            count: copied,
+            total: outcome.sourceCount,
+          }),
+          'warning'
+        );
+      } else if (copied > 0) {
+        showNotice(t('importedItems', { count: copied }), 'success');
+      }
+    },
+    [refresh, refreshTree, showNotice, t]
+  );
+  const {
+    clipboardEntry,
+    clipboardEntries,
+    hasSystemClipboardFiles,
+    copyToClipboard,
+    pasteFromClipboard,
+    refreshSystemClipboard,
+  } = useFileListClipboard({
+    io: { copyEntry },
+    copySuffix: t('copySuffix'),
+    showNotice,
+    systemClipboard,
+    onSystemClipboardError: handleSystemClipboardError,
+    onSystemClipboardImported: handleSystemClipboardImported,
+  });
   const handleRecoverSidecar = useSidecarRecovery({ refresh, showNotice, t });
   // Context menu: entry === null means a right-click on blank space.
   const [ctxMenu, setCtxMenu] = useState<{
@@ -240,6 +301,11 @@ function FileList() {
     y: number;
     entry: DirEntry | null;
   } | null>(null);
+  // Probe only for a visible menu; paste itself re-reads the current list in
+  // main, so a later Explorer Copy can never be hidden by stale menu state.
+  useEffect(() => {
+    if (ctxMenu) void refreshSystemClipboard();
+  }, [ctxMenu, refreshSystemClipboard]);
   // Per-tag context menu (right-click a tag chip on a row): remove that tag.
   const [tagCtx, setTagCtx] = useState<{
     x: number;
@@ -257,6 +323,22 @@ function FileList() {
     tagsByName,
     activeTag,
   });
+
+  // The graph explores the current location/depth before the global tag
+  // filter. Its lookup likewise includes files hidden from the list, so a
+  // graph detail can still open them after an explicit list filter.
+  const graphEntriesByPath = useMemo(
+    () => new Map(entries.map((entry) => [entry.path, entry])),
+    [entries]
+  );
+  const resolveGraphEntry = useCallback(
+    (path: string) => graphEntriesByPath.get(path),
+    [graphEntriesByPath]
+  );
+  const knowledgeGraph = useMemo(
+    () => ({ entries, resolveEntry: resolveGraphEntry }),
+    [entries, resolveGraphEntry]
+  );
 
   // Selection + keyboard focus (P0-3 / H.23 P1-1) live in
   // ./file-list/useFileListSelection: the Set is mutated in place, a tick
@@ -489,6 +571,7 @@ function FileList() {
   // renders; `selectedPaths` stays the live, mutated-in-place Set.
   const cellData = useFileListCellData({
     visible,
+    knowledgeGraph,
     thumbCache: thumbCache.current,
     tagsByName,
     descByName,
@@ -512,7 +595,16 @@ function FileList() {
       onCreateTagged,
       onMoreFileActions: handleMoreFileActions,
     },
-    setters: { onCopy: copyToClipboard, onRename: setRenameTarget },
+    setters: {
+      onCopy: (entry) =>
+        copyToClipboard(
+          entry,
+          selectedPathsRef.current.has(entry.path) && selectedEntries.length > 1
+            ? selectedEntries
+            : undefined
+        ),
+      onRename: setRenameTarget,
+    },
     lookups: { resolveEntry, entryIndex },
     layout: {
       columnWidths,
@@ -552,7 +644,10 @@ function FileList() {
       }}
       data-testid="file-list"
       tabIndex={-1}
-      onMouseDown={() => containerRef.current?.focus()}
+      onMouseDown={(event) => {
+        if (!shouldFocusFileListContainer(event.target)) return;
+        containerRef.current?.focus();
+      }}
       onKeyDown={handleKeyDown}
       onContextMenu={(e) => {
         e.preventDefault();
@@ -750,7 +845,9 @@ function FileList() {
         showNotice={showNotice}
         setCreateKind={setCreateKind}
         setPackageOpen={setPackageOpen}
-        clipboardEntry={clipboardEntry}
+          clipboardEntry={clipboardEntry}
+          clipboardEntries={clipboardEntries}
+          canPaste={clipboardEntry !== null || hasSystemClipboardFiles}
         copyToClipboard={copyToClipboard}
         pasteFromClipboard={pasteFromClipboard}
         setRenameTarget={setRenameTarget}

@@ -1,0 +1,335 @@
+import type { Theme } from '@mui/material/styles';
+import { alpha } from '@mui/material/styles';
+import type { TFunction } from 'i18next';
+import type { TagGroup } from '-/domain/tag-library';
+import type { KnowledgeNetwork } from '-/domain/knowledge-network';
+import { getTagColor } from '-/domain/tag-colors';
+import { escapeHtml } from '-/services/escape-html';
+import { KNOWLEDGE_GRAPH_MAX_ZOOM, KNOWLEDGE_GRAPH_MIN_ZOOM, type KnowledgeGraphViewport } from './graphFit';
+import type { KnowledgeLayoutPositions } from './layoutWorkerProtocol';
+import { semanticRelationArrow, semanticRelationTypeLabel } from './semanticRelationType';
+
+export { clampKnowledgeGraphZoom } from './graphFit';
+
+interface ChartNodeDatum {
+  id: string;
+  x?: number;
+  y?: number;
+  name: string;
+  kind: string;
+  tag?: string;
+  path?: string;
+  missing?: boolean;
+  count: number;
+  symbol: string;
+  symbolSize: number;
+  itemStyle: Record<string, unknown>;
+  label: Record<string, unknown>;
+}
+
+interface ChartEdgeDatum {
+  id: string;
+  source: string;
+  target: string;
+  weight: number;
+  kind: string;
+  relationType?: KnowledgeNetwork['edges'][number]['relationType'];
+  sourceLabel?: string;
+  targetLabel?: string;
+  symbol?: string[];
+  symbolSize?: number[];
+  label?: Record<string, unknown>;
+  emphasis?: Record<string, unknown>;
+  lineStyle: Record<string, unknown>;
+}
+
+interface TooltipParams {
+  dataType?: 'node' | 'edge';
+  data?: ChartNodeDatum | ChartEdgeDatum;
+}
+
+function isNodeDatum(data: TooltipParams['data']): data is ChartNodeDatum {
+  return !!data && 'count' in data;
+}
+
+export function buildKnowledgeNetworkOption({
+  network,
+  selectedNodeId,
+  selectedEdgeId,
+  tagColors,
+  groups,
+  theme,
+  t,
+  layoutMode = 'wide',
+  viewport,
+  localFocus = false,
+  positions = null,
+}: {
+  network: KnowledgeNetwork;
+  selectedNodeId: string | null;
+  selectedEdgeId: string | null;
+  tagColors: Record<string, string>;
+  groups: TagGroup[];
+  theme: Theme;
+  t: TFunction;
+  layoutMode?: 'wide' | 'compact' | 'narrow';
+  viewport?: KnowledgeGraphViewport | null;
+  /** A projected local neighborhood is already filtered; do not blur its context. */
+  localFocus?: boolean;
+  /** Coordinates computed by AntV ForceAtlas2 in a Web Worker. */
+  positions?: KnowledgeLayoutPositions | null;
+}) {
+  const selectedEdge = network.edges.find((edge) => edge.id === selectedEdgeId) ?? null;
+  const selectedEdgeEndpoints = new Set(selectedEdge ? [selectedEdge.source, selectedEdge.target] : []);
+  const activeIds = new Set<string>();
+  if (selectedNodeId) {
+    activeIds.add(selectedNodeId);
+    for (const edge of network.edges) {
+      if (edge.source === selectedNodeId) activeIds.add(edge.target);
+      if (edge.target === selectedNodeId) activeIds.add(edge.source);
+    }
+  }
+  if (selectedEdge) {
+    activeIds.add(selectedEdge.source);
+    activeIds.add(selectedEdge.target);
+  }
+  if (localFocus) {
+    for (const node of network.nodes) activeIds.add(node.id);
+  }
+  const hasFocus = activeIds.size > 0;
+  const reducedMotion = network.nodes.length > 120 || network.edges.length > 3000;
+  const positionedNodes = positions ? Object.values(positions) : [];
+  const positionsCenter: [number, number] | null = positionedNodes.length > 0 ? [
+    (Math.min(...positionedNodes.map((point) => point.x)) + Math.max(...positionedNodes.map((point) => point.x))) / 2,
+    (Math.min(...positionedNodes.map((point) => point.y)) + Math.max(...positionedNodes.map((point) => point.y))) / 2,
+  ] : null;
+  const tagCount = network.nodes.filter((node) => node.kind === 'tag').length;
+  const pathCount = network.nodes.length - tagCount;
+  const connectedNodeIds = new Set(network.edges.flatMap((edge) => [edge.source, edge.target]));
+  const labelBudget = tagCount <= 35 ? tagCount : tagCount <= 120 ? 12 : 0;
+  const importantLabelIds = new Set(
+    network.nodes
+      .filter((node) => node.kind === 'tag' && (tagCount <= 120 || connectedNodeIds.has(node.id)))
+      .sort((left, right) => right.count - left.count || left.id.localeCompare(right.id))
+      .slice(0, tagCount > 120 ? 12 : labelBudget)
+      .map((node) => node.id)
+  );
+
+  const data: ChartNodeDatum[] = network.nodes.map((node) => {
+    const point = positions?.[node.id];
+    const focused = !hasFocus || activeIds.has(node.id);
+    const selected = node.id === selectedNodeId;
+    const color = node.missing
+      ? theme.palette.text.disabled
+      : node.kind === 'tag'
+      ? getTagColor(node.tag ?? node.label, tagColors, groups) ?? theme.palette.primary.main
+      : node.kind === 'directory'
+        ? theme.palette.warning.main
+        : theme.palette.text.secondary;
+    const baseSymbolSize = node.kind === 'tag'
+      ? Math.min(64, 32 + Math.sqrt(Math.max(1, node.count)) * 7)
+      : node.kind === 'directory' ? 25 : 22;
+    const isolatedOverviewNode = reducedMotion && node.kind === 'tag' && !connectedNodeIds.has(node.id);
+    return {
+      id: node.id,
+      ...(point ? { x: point.x, y: point.y } : {}),
+      name: node.missing ? `${node.label} · ${t('kgRelMissingShort')}` : node.label,
+      kind: node.kind,
+      tag: node.tag,
+      path: node.path,
+      missing: node.missing,
+      count: node.count,
+      symbol: node.kind === 'tag' ? 'circle' : node.kind === 'directory' ? 'diamond' : 'roundRect',
+      // ECharts keeps graph symbols at screen size while roaming. A full
+      // 1,000-tag overview therefore needs genuinely small isolate markers;
+      // connected nodes stay prominent and carry the actual topology.
+      symbolSize: reducedMotion
+        ? isolatedOverviewNode ? 3.5 : Math.max(8, baseSymbolSize * 0.25)
+        : baseSymbolSize,
+      itemStyle: {
+        color,
+        opacity: focused ? (isolatedOverviewNode && !hasFocus ? 0.32 : 0.96) : 0.12,
+        borderColor: selected ? theme.palette.text.primary : alpha(theme.palette.common.white, 0.85),
+        borderWidth: selected ? (reducedMotion ? 1.5 : 3) : reducedMotion ? 0.5 : 1,
+        borderType: node.missing ? 'dashed' : 'solid',
+        shadowBlur: selected ? (reducedMotion ? 5 : 14) : focused && !reducedMotion ? 5 : 0,
+        shadowColor: alpha(color, selected ? 0.55 : 0.24),
+      },
+      label: {
+        // Small graphs can afford every label. Medium graphs keep a stable
+        // top-count set; large graphs rely on hover and selection instead of
+        // painting hundreds of labels over a circular fallback layout.
+        show: selected || selectedEdgeEndpoints.has(node.id) || (
+          focused && (node.kind === 'tag'
+            ? importantLabelIds.has(node.id)
+            : pathCount <= 35)
+        ),
+        position: 'bottom',
+        distance: 7,
+        color: focused ? theme.palette.text.primary : theme.palette.text.disabled,
+        opacity: focused ? 1 : 0.15,
+        fontSize: selected ? 12 : 11,
+        fontWeight: selected ? 700 : 500,
+        // A raw user tag is data, not an ECharts `{b}` / `{c}` template.
+        formatter: '{b}',
+      },
+    };
+  });
+
+  const semanticGroups = new Map<string, string[]>();
+  for (const edge of network.edges) {
+    if (edge.kind !== 'semantic') continue;
+    const key = [edge.source, edge.target].sort().join('\u0000');
+    semanticGroups.set(key, [...(semanticGroups.get(key) ?? []), edge.id]);
+  }
+  const semanticCurves = new Map<string, number>();
+  for (const ids of semanticGroups.values()) {
+    ids.forEach((id, index) => {
+      semanticCurves.set(id, ids.length === 1 ? 0.04 : (index - (ids.length - 1) / 2) * 0.16);
+    });
+  }
+  const missingNodeIds = new Set(network.nodes.filter((node) => node.missing).map((node) => node.id));
+  const nodeLabels = new Map(network.nodes.map((node) => [node.id, node.label]));
+  const edges: ChartEdgeDatum[] = network.edges.map((edge) => {
+    const focused = !hasFocus || (
+      activeIds.has(edge.source) && activeIds.has(edge.target) &&
+      (!selectedNodeId || edge.source === selectedNodeId || edge.target === selectedNodeId)
+    );
+    const selected = edge.id === selectedEdgeId;
+    const semanticColor = edge.relationType === 'related'
+      ? theme.palette.secondary.main
+      : edge.relationType === 'broader'
+        ? theme.palette.primary.main
+        : edge.relationType === 'part-of'
+          ? theme.palette.success.main
+          : edge.relationType === 'depends-on'
+            ? theme.palette.warning.main
+            : theme.palette.info.main;
+    const color = edge.kind === 'assignment'
+      ? theme.palette.text.secondary
+      : edge.kind === 'semantic'
+        ? semanticColor
+        : theme.palette.primary.main;
+    return {
+      id: edge.id,
+      source: edge.source,
+      target: edge.target,
+      weight: edge.weight,
+      kind: edge.kind,
+      relationType: edge.relationType,
+      sourceLabel: nodeLabels.get(edge.source),
+      targetLabel: nodeLabels.get(edge.target),
+      ...(edge.kind === 'semantic' && edge.directed ? { symbol: ['none', 'arrow'], symbolSize: [0, 9] } : {}),
+      ...(edge.kind === 'semantic' && edge.relationType ? {
+        label: { show: false, formatter: semanticRelationTypeLabel(t, edge.relationType) },
+        emphasis: { label: { show: true, formatter: `${semanticRelationTypeLabel(t, edge.relationType)} ${semanticRelationArrow(edge.relationType)}` } },
+      } : {}),
+      lineStyle: {
+        color: selected ? theme.palette.secondary.main : color,
+        opacity: selected ? 0.95 : focused ? edge.kind === 'assignment' ? 0.42 : edge.kind === 'semantic' ? 0.62 : 0.28 : 0.035,
+        width: selected ? 4 : edge.kind === 'assignment'
+          ? 1.2
+          : 1 + Math.min(5, Math.log2(edge.weight + 1) * 1.4),
+        type: missingNodeIds.has(edge.source) || missingNodeIds.has(edge.target) ||
+          edge.kind === 'assignment' || edge.relationType === 'depends-on'
+          ? 'dashed'
+          : edge.relationType === 'references' ? 'dotted' : 'solid',
+        curveness: edge.kind === 'cooccurrence' ? 0.08 : edge.kind === 'semantic' ? semanticCurves.get(edge.id) ?? 0.04 : 0,
+      },
+    };
+  });
+  const semanticView = network.edges.some((edge) => edge.kind === 'semantic');
+  return {
+    backgroundColor: theme.palette.background.paper,
+    animation: !reducedMotion,
+    animationDuration: 450,
+    animationDurationUpdate: 350,
+    animationEasingUpdate: 'cubicOut',
+    aria: {
+      enabled: true,
+      label: {
+        enabled: true,
+        description: t(semanticView
+          ? 'kgSemanticNetworkSummary'
+          : network.nodes.some((node) => node.kind !== 'tag') ? 'kgNetworkSummaryExpanded' : 'kgNetworkSummary', {
+          tags: network.nodes.filter((node) => node.kind === 'tag').length,
+          nodes: network.nodes.length,
+          edges: network.edges.filter((edge) => edge.kind === (semanticView ? 'semantic' : 'cooccurrence')).length,
+          files: network.nodes.filter((node) => node.kind !== 'tag').length,
+        }),
+      },
+      decal: { show: false },
+    },
+    tooltip: {
+      trigger: 'item',
+      confine: true,
+      backgroundColor: alpha(theme.palette.background.paper, 0.97),
+      borderColor: theme.palette.divider,
+      textStyle: { color: theme.palette.text.primary, fontSize: 12 },
+      formatter: (raw: TooltipParams) => {
+        const datum = raw.data;
+        if (!datum) return '';
+        if (isNodeDatum(datum)) {
+          const detail = datum.missing
+            ? t('kgRelPathMissing')
+            : datum.path || t('kgNodeResources', { count: datum.count });
+          return `<strong>${escapeHtml(datum.name)}</strong><br/>${escapeHtml(detail)}`;
+        }
+        if (datum.kind === 'semantic' && datum.relationType) {
+          return `<strong>${escapeHtml(datum.sourceLabel ?? '')} ${semanticRelationArrow(datum.relationType)} ${escapeHtml(datum.targetLabel ?? '')}</strong><br/>${escapeHtml(semanticRelationTypeLabel(t, datum.relationType))}`;
+        }
+        return escapeHtml(t(datum.kind === 'assignment' ? 'kgAssignedEntry' : 'tagCloudCooccurrenceCount', { count: datum.weight }));
+      },
+    },
+    series: [{
+      id: 'knowledge-network',
+      type: 'graph',
+      // AntV ForceAtlas2 computes large-graph coordinates off the UI thread.
+      layout: reducedMotion ? 'none' : 'force',
+      data,
+      links: edges,
+      roam: true,
+      // AntV coordinates are controlled React input. Allowing ECharts to drag
+      // them only in its internal layout would snap nodes back on next render.
+      draggable: !reducedMotion,
+      zoom: viewport?.zoom ?? (reducedMotion ? 0.8 : layoutMode === 'narrow' ? 0.72 : layoutMode === 'compact' ? 0.85 : 1),
+      center: viewport?.center ?? positionsCenter ?? ['50%', '50%'],
+      scaleLimit: { min: KNOWLEDGE_GRAPH_MIN_ZOOM, max: KNOWLEDGE_GRAPH_MAX_ZOOM },
+      left: layoutMode === 'narrow' ? 12 : 30,
+      right: layoutMode === 'narrow' ? 12 : 40,
+      top: layoutMode === 'narrow' ? 12 : 24,
+      bottom: 64,
+      selectedMode: 'single',
+      labelLayout: { hideOverlap: true },
+      force: {
+        initLayout: 'circular',
+        repulsion: layoutMode === 'narrow'
+          ? 180
+          : layoutMode === 'compact'
+            ? network.nodes.length > 50 ? 220 : 170
+            : network.nodes.length > 50 ? 300 : 340,
+        gravity: layoutMode === 'narrow' ? 0.14 : layoutMode === 'compact' ? 0.12 : 0.06,
+        edgeLength: layoutMode === 'narrow'
+          ? [65, 115]
+          : layoutMode === 'compact'
+            ? [65, 125]
+            : network.nodes.length > 50 ? [80, 160] : [110, 210],
+        friction: 0.2,
+        // Keep iterating synchronously until the force simulation settles.
+        // Timed iterations would invalidate a completed auto-fit by moving
+        // nodes again after the viewport has been calculated.
+        layoutAnimation: false,
+      },
+      emphasis: {
+        focus: 'adjacency',
+        label: { show: true },
+        lineStyle: { opacity: 0.85 },
+      },
+      blur: {
+        itemStyle: { opacity: 0.12 },
+        label: { opacity: 0.12 },
+        lineStyle: { opacity: 0.04 },
+      },
+    }],
+  };
+}

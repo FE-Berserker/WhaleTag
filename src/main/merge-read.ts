@@ -18,15 +18,22 @@ import { existsSync, promises as fsp } from 'fs';
  *   `<name>.corrupt-<timestamp>` sibling and `null` is returned, so the merge
  *   proceeds without destroying the bytes (they stay recoverable) and without
  *   permanently bricking every later write on an unfixable file;
+ * - over an optional byte safety limit → **throws** — oversized valid data is
+ *   not corruption and must never be quarantined then replaced by one edit;
  * - any other IO error → **throws** — an unreadable file is not an empty one,
  *   and the caller must not write over data it could not read.
  */
 export async function readJsonForMerge(
   filePath: string,
-  isValid: (value: unknown) => boolean
+  isValid: (value: unknown) => boolean,
+  maxBytes?: number
 ): Promise<unknown | null> {
   let raw: string;
   try {
+    if (maxBytes !== undefined) {
+      const stat = await fsp.stat(filePath);
+      if (stat.size > maxBytes) throw new Error(`Metadata file ${filePath} exceeds the ${maxBytes}-byte safety limit`);
+    }
     raw = await fsp.readFile(filePath, 'utf8');
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code === 'ENOENT') return null;
@@ -36,6 +43,9 @@ export async function readJsonForMerge(
       }`,
       { cause: err }
     );
+  }
+  if (maxBytes !== undefined && Buffer.byteLength(raw, 'utf8') > maxBytes) {
+    throw new Error(`Metadata file ${filePath} exceeds the ${maxBytes}-byte safety limit`);
   }
 
   let parsed: unknown;

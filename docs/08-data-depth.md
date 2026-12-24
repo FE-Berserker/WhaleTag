@@ -45,6 +45,8 @@ type DirectoryContentContextValue = DirectoryContentMetaValue & DirectoryUIValue
 
 **Map 全部以 `entry.path` 作 key**,同名跨目录文件互不污染。`FileList`、`PropertiesTray`、`EntryCard`、`GridCell`、`MapiqueView`、`TagCloudView`、`KnowledgeGraphView`、`kanban.ts` 的 `bucketEntries` 等所有消费方都用 `e.path` 查。
 
+**图谱数据与列表筛选分离**：`FileList` 同时把 Provider 的原始 `entries` 放进 `FileCellData.knowledgeGraph.entries`，把经过 `activeTag` 过滤的数组留在 `FileCellData.entries`。新版知识图谱只从 `knowledgeGraph.entries` 构图；点击普通标签 chip、切走再切回图视角或显式从图内应用列表筛选，都不会缩小图的数据全集。旧版图也读取这份原始 entries，避免回退后行为反转。
+
 `aggregateRecursiveEntries(visible, sidecars)` 纯函数保留在 [src/renderer/domain/recursive-entries.ts](../src/renderer/domain/recursive-entries.ts)，仅供测试；生产投影由 Provider 创建。
 
 ## 2. 全局递归深度 `viewDepth`

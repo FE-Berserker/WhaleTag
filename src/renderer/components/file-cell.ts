@@ -38,6 +38,16 @@ export function buildFileDragItem(
 export interface FileCellData {
   /** The current visible (post tag-filter), sorted entries. */
   entries: DirEntry[];
+  /**
+   * Knowledge-graph-only input. Unlike `entries`, this list is intentionally
+   * NOT narrowed by the global activeTag: selecting a node inside the graph
+   * must not collapse the graph to the files that happen to remain visible.
+   * Kept in a per-perspective optional bag so no other view inherits it.
+   */
+  knowledgeGraph?: {
+    entries: readonly DirEntry[];
+    resolveEntry: (path: string) => DirEntry | undefined;
+  };
   tagsByName: Map<string, string[]>;
   descByName: Map<string, string>;
   activeTag: string | null;

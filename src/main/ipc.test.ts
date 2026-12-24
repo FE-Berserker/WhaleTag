@@ -1181,6 +1181,52 @@ describe('paths the user picked in a native dialog', () => {
     assert.equal(await fsp.readFile(target, 'utf8'), 'png-bytes', 'untouched');
   });
 
+  it('dialog:saveText authorizes exactly one atomic JSON write outside locations', async () => {
+    const target = path.join(outside, 'graph.json');
+    rig.saveDialogPaths.push(target);
+    const save = rig.ipcHandlers.get('dialog:saveText')!;
+    const write = rig.ipcHandlers.get('fs:writeTextFile')!;
+    assert.equal(await save({}, path.join(root, 'graph.json')), target);
+    await write({}, target, '{"version":1}\n');
+    assert.equal(await fsp.readFile(target, 'utf8'), '{"version":1}\n');
+    await assert.rejects(async () => write({}, target, '{"version":2}\n'), /Refused/);
+    assert.equal(await fsp.readFile(target, 'utf8'), '{"version":1}\n');
+  });
+
+  it('an image-source pick cannot be upgraded into a text-export overwrite', async () => {
+    const target = path.join(outside, 'private.json');
+    await fsp.writeFile(target, 'original', 'utf8');
+    rig.imageDialogPaths.push(target);
+    assert.equal(await rig.ipcHandlers.get('dialog:openImageFile')!({}), target);
+    await assert.rejects(
+      async () => rig.ipcHandlers.get('fs:writeTextFile')!({}, target, 'replacement'),
+      /Refused/
+    );
+    assert.equal(await fsp.readFile(target, 'utf8'), 'original');
+    assert.equal(isPickedFile(target, 'image-source'), true, 'wrong-purpose attempt does not spend the grant');
+  });
+
+  it('a picked export junction cannot resolve into a location .whale directory', async () => {
+    const metadata = path.join(root, '.whale');
+    await fsp.mkdir(metadata);
+    const relationStore = path.join(metadata, 'wrel.json');
+    await fsp.writeFile(relationStore, 'original', 'utf8');
+    const link = path.join(outside, 'export-link');
+    await fsp.symlink(metadata, link, process.platform === 'win32' ? 'junction' : 'dir');
+    try {
+      const target = path.join(link, 'wrel.json');
+      rig.saveDialogPaths.push(target);
+      await rig.ipcHandlers.get('dialog:saveText')!({}, path.join(root, 'graph.json'));
+      await assert.rejects(
+        async () => rig.ipcHandlers.get('fs:writeTextFile')!({}, target, 'replacement'),
+        /metadata folder/
+      );
+      assert.equal(await fsp.readFile(relationStore, 'utf8'), 'original');
+    } finally {
+      await fsp.rm(link, { force: true });
+    }
+  });
+
   it('a cancelled save dialog authorizes nothing', async () => {
     const save = rig.ipcHandlers.get('dialog:saveImage')!;
     assert.equal(await save({}, path.join(root, 'chart.png')), null);

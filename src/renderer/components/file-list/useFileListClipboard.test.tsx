@@ -40,6 +40,9 @@ const notices: string[] = [];
 let destinationEntries: DirEntry[] = [];
 let ioError: Error | null = null;
 let firstListBarrier: Promise<void> | null = null;
+let systemClipboard: UseFileListClipboardOptions['systemClipboard'];
+const systemErrors: Array<{ operation: string; error: unknown }> = [];
+const systemImports: Array<{ destDir: string; copied: number }> = [];
 
 function Probe({ seen }: { seen: { current: Clipboard | null } }) {
   const options: UseFileListClipboardOptions = {
@@ -58,6 +61,13 @@ function Probe({ seen }: { seen: { current: Clipboard | null } }) {
       listCalls.push(path);
       if (listCalls.length === 1 && firstListBarrier) await firstListBarrier;
       return destinationEntries;
+    },
+    systemClipboard,
+    onSystemClipboardError: (operation, error) => {
+      systemErrors.push({ operation, error });
+    },
+    onSystemClipboardImported: (destDir, outcome) => {
+      systemImports.push({ destDir, copied: outcome.result.copied });
     },
   };
   seen.current = useFileListClipboard(options);
@@ -87,6 +97,9 @@ afterEach(() => {
   destinationEntries = [];
   ioError = null;
   firstListBarrier = null;
+  systemClipboard = undefined;
+  systemErrors.length = 0;
+  systemImports.length = 0;
 });
 
 after(() => cleanupDom?.());
@@ -118,6 +131,20 @@ describe('useFileListClipboard', () => {
     assert.deepEqual(writes, [
       { source: A.path, name: 'a - copy.txt', destination: '/root' },
     ]);
+  });
+
+  it('copies every entry in a multi-selection and de-duplicates equal basenames', async () => {
+    const otherA = entry('a.txt', '/other');
+    const { current } = mount();
+    act(() => current().copyToClipboard(A, [A, otherA]));
+    await act(async () => {
+      await current().pasteFromClipboard('/elsewhere');
+    });
+    assert.deepEqual(writes, [
+      { source: A.path, name: 'a.txt', destination: '/elsewhere' },
+      { source: otherA.path, name: 'a - copy.txt', destination: '/elsewhere' },
+    ]);
+    assert.equal(current().clipboardEntry, A);
   });
 
   it('keeps the original name when pasting into another directory without a clash', async () => {
@@ -206,5 +233,225 @@ describe('useFileListClipboard', () => {
     });
     assert.deepEqual(notices, ['disk full']);
     assert.equal(current().clipboardEntry, A);
+  });
+
+  it('writes the real path to Windows while retaining the local copy', async () => {
+    const written: string[][] = [];
+    systemClipboard = {
+      writeFiles: async (paths) => {
+        written.push(paths);
+      },
+      hasFiles: async () => true,
+      importFiles: async () => ({ kind: 'empty' }),
+    };
+    const { current } = mount();
+    await act(async () => {
+      current().copyToClipboard(A);
+      await Promise.resolve();
+    });
+    assert.equal(current().clipboardEntry, A);
+    assert.equal(current().hasSystemClipboardFiles, true);
+    assert.deepEqual(written, [[A.path]]);
+    assert.deepEqual(writes, [], 'Copy itself still performs no filesystem IO');
+  });
+
+  it('keeps a failed Windows copy usable through the app-local fallback', async () => {
+    const failure = new Error('clipboard busy');
+    let imports = 0;
+    systemClipboard = {
+      writeFiles: async () => {
+        throw failure;
+      },
+      hasFiles: async () => false,
+      importFiles: async () => {
+        imports += 1;
+        return { kind: 'empty' };
+      },
+    };
+    const { current } = mount();
+    await act(async () => {
+      current().copyToClipboard(A);
+      await Promise.resolve();
+    });
+    await act(async () => {
+      await current().pasteFromClipboard('/elsewhere');
+    });
+    assert.equal(imports, 1, 'an empty OS result falls back to the local copy');
+    assert.deepEqual(writes, [
+      { source: A.path, name: 'a.txt', destination: '/elsewhere' },
+    ]);
+    assert.deepEqual(systemErrors, [{ operation: 'copy', error: failure }]);
+    assert.equal(current().clipboardEntry, A);
+  });
+
+  it('honors an external Windows copy made after an own write failed', async () => {
+    systemClipboard = {
+      writeFiles: async () => {
+        throw new Error('clipboard busy');
+      },
+      hasFiles: async () => true,
+      importFiles: async () => ({
+        kind: 'imported',
+        sourceCount: 1,
+        result: { copied: 1, errors: [], importedPaths: ['external.txt'] },
+      }),
+    };
+    const { current } = mount();
+    await act(async () => {
+      current().copyToClipboard(A);
+      await Promise.resolve();
+    });
+    await act(async () => {
+      await current().pasteFromClipboard('/elsewhere');
+    });
+    assert.deepEqual(systemImports, [{ destDir: '/elsewhere', copied: 1 }]);
+    assert.deepEqual(writes, [], 'the stale app-local entry must not win');
+  });
+
+  it('serializes rapid Copy gestures in gesture order', async () => {
+    const B = entry('b.txt');
+    const written: string[][] = [];
+    let releaseFirst: (() => void) | undefined;
+    systemClipboard = {
+      writeFiles: (paths) => {
+        written.push(paths);
+        if (written.length === 1) {
+          return new Promise<void>((resolve) => {
+            releaseFirst = resolve;
+          });
+        }
+        return Promise.resolve();
+      },
+      hasFiles: async () => true,
+      importFiles: async () => ({ kind: 'empty' }),
+    };
+    const { current } = mount();
+    act(() => current().copyToClipboard(A));
+    await act(async () => {
+      await Promise.resolve();
+    });
+    act(() => current().copyToClipboard(B));
+    await act(async () => {
+      await Promise.resolve();
+    });
+    assert.deepEqual(written, [[A.path]], 'B waits for A to finish');
+    await act(async () => {
+      releaseFirst?.();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    assert.deepEqual(written, [[A.path], [B.path]]);
+    assert.equal(current().clipboardEntry, B);
+  });
+
+  it('imports an external Windows file list without routing paths through React', async () => {
+    systemClipboard = {
+      writeFiles: async () => undefined,
+      hasFiles: async () => true,
+      importFiles: async (destDir, preferInternal) => {
+        assert.equal(destDir, '/elsewhere');
+        assert.equal(preferInternal, false);
+        return {
+          kind: 'imported',
+          sourceCount: 2,
+          result: { copied: 2, errors: [], importedPaths: ['a', 'b'] },
+        };
+      },
+    };
+    const { current } = mount();
+    await act(async () => {
+      await current().pasteFromClipboard('/elsewhere');
+    });
+    assert.deepEqual(systemImports, [{ destDir: '/elsewhere', copied: 2 }]);
+    assert.deepEqual(writes, []);
+    assert.deepEqual(listCalls, []);
+  });
+
+  it('uses the internal naming path only when main recognizes its own write', async () => {
+    destinationEntries = [A];
+    systemClipboard = {
+      writeFiles: async () => undefined,
+      hasFiles: async () => true,
+      importFiles: async (_destDir, preferInternal) => {
+        assert.equal(preferInternal, true);
+        return { kind: 'internal' };
+      },
+    };
+    const { current } = mount();
+    await act(async () => {
+      current().copyToClipboard(A);
+      await Promise.resolve();
+    });
+    await act(async () => {
+      await current().pasteFromClipboard('/root');
+    });
+    assert.deepEqual(writes, [
+      { source: A.path, name: 'a - copy.txt', destination: '/root' },
+    ]);
+    assert.deepEqual(systemImports, []);
+  });
+
+  it('reports a system read failure and retains the local paste fallback', async () => {
+    const failure = new Error('external source disappeared');
+    systemClipboard = {
+      writeFiles: async () => undefined,
+      hasFiles: async () => true,
+      importFiles: async () => {
+        throw failure;
+      },
+    };
+    const { current } = mount();
+    await act(async () => {
+      current().copyToClipboard(A);
+      await Promise.resolve();
+    });
+    await act(async () => {
+      await current().pasteFromClipboard('/elsewhere');
+    });
+    assert.deepEqual(writes, [
+      { source: A.path, name: 'a.txt', destination: '/elsewhere' },
+    ]);
+    assert.deepEqual(systemErrors, [{ operation: 'paste', error: failure }]);
+  });
+
+  it('probes for the menu but still re-reads the source list at paste time', async () => {
+    let imports = 0;
+    systemClipboard = {
+      writeFiles: async () => undefined,
+      hasFiles: async () => true,
+      importFiles: async () => {
+        imports += 1;
+        return { kind: 'empty' };
+      },
+    };
+    const { current } = mount();
+    assert.equal(current().hasSystemClipboardFiles, false);
+    await act(async () => {
+      await current().refreshSystemClipboard();
+    });
+    assert.equal(current().hasSystemClipboardFiles, true);
+    await act(async () => {
+      await current().pasteFromClipboard('/elsewhere');
+    });
+    assert.equal(imports, 1);
+    assert.deepEqual(writes, []);
+  });
+
+  it('does not fall back to a stale local entry after external paste is cancelled', async () => {
+    systemClipboard = {
+      writeFiles: async () => undefined,
+      hasFiles: async () => true,
+      importFiles: async () => ({ kind: 'cancelled' }),
+    };
+    const { current } = mount();
+    await act(async () => {
+      current().copyToClipboard(A);
+      await Promise.resolve();
+    });
+    await act(async () => {
+      await current().pasteFromClipboard('/elsewhere');
+    });
+    assert.deepEqual(writes, []);
+    assert.deepEqual(systemImports, []);
   });
 });
