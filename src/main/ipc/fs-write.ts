@@ -18,6 +18,7 @@ import {
   moveEntry,
   renameEntry,
   writeBinaryFile,
+  writeTextFile,
   zipDirectory,
   zipEntries,
 } from '../services/fs-write';
@@ -141,6 +142,12 @@ export function registerFsWriteHandlers(): void {
     'fs:createTextFile',
     (_event, filePath: string, content: string) =>
       createTextFile(filePath, content)
+  );
+
+  typedHandle(
+    'fs:writeTextFile',
+    (_event, filePath: string, content: string) =>
+      writeTextFile(filePath, content)
   );
 
   typedHandle(

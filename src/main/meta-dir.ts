@@ -61,9 +61,16 @@ export function hasMetaDirSegment(
     // Not a string: nothing may be touched for it, so report the risky kind.
     return true;
   }
-  return resolved.split(path.sep).some((segment) =>
-    caseInsensitive ? segment.toLowerCase() === META_DIR : segment === META_DIR
-  );
+  return resolved.split(path.sep).some((segment) => {
+    // Win32 strips trailing dots/spaces in ordinary path spellings. Without
+    // this fold `.whale.` and `.whale ` would bypass the guard and address the
+    // real metadata directory on Windows.
+    const winSegment =
+      process.platform === 'win32' ? segment.replace(/[. ]+$/u, '') : segment;
+    return caseInsensitive
+      ? winSegment.toLowerCase() === META_DIR
+      : winSegment === META_DIR;
+  });
 }
 
 /** Thrown by {@link assertRealMetaPath}; `.link` is the offending entry. */

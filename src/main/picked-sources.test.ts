@@ -23,6 +23,15 @@ describe('picked-sources', () => {
     assert.equal(isPickedFile(null as unknown as string), false);
   });
 
+  it('binds a grant to its purpose without consuming it on a cross-channel attempt', () => {
+    rememberPickedFile('/tmp/report.json', 'image-source');
+    assert.equal(isPickedFile('/tmp/report.json', 'text-export'), false);
+    assert.equal(isPickedFile('/tmp/report.json', 'image-source'), true);
+    rememberPickedFile('/tmp/chart.png', 'image-export');
+    assert.equal(isPickedFile('/tmp/chart.png', 'image-source'), false);
+    assert.equal(isPickedFile('/tmp/chart.png', 'image-export'), true);
+  });
+
   it('expires a grant that sat unused for ten minutes', () => {
     const tenMinutesLater = Date.now() + 10 * 60 * 1000 + 1_000;
     rememberPickedFile('/tmp/report.png');

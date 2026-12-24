@@ -23,6 +23,7 @@ import type { FileListTagActions } from './useFileListTagActions';
 export interface UseFileListCellDataOptions {
   /** Current visible (post tag-filter), sorted entries. */
   visible: DirEntry[];
+  knowledgeGraph: FileCellData['knowledgeGraph'];
   thumbCache: Map<string, string>;
   tagsByName: Map<string, string[]>;
   descByName: Map<string, string>;
@@ -86,6 +87,7 @@ export interface UseFileListCellDataOptions {
 
 export function useFileListCellData({
   visible,
+  knowledgeGraph,
   thumbCache,
   tagsByName,
   descByName,
@@ -106,6 +108,7 @@ export function useFileListCellData({
 }: UseFileListCellDataOptions): FileCellData {
   return useStableBag<FileCellData>({
     entries: visible,
+    knowledgeGraph,
     thumbCache,
     tagsByName,
     descByName,

@@ -14,6 +14,14 @@ import {
   clearTagLibraryDescription,
 } from '../tag-library';
 import {
+  deleteSemanticRelation,
+  deleteSemanticRelations,
+  readSemanticRelations,
+  inspectSemanticRelationPaths,
+  upsertSemanticRelation,
+} from '../semantic-relations';
+import { normalizeSemanticRelationDraft } from '../../shared/semantic-relations';
+import {
   assertLexicallyWithinAllowedRoot,
   assertNotLocationRoot,
   assertWritable,
@@ -180,4 +188,30 @@ export function registerMetaHandlers(): void {
       return clearTagLibraryDescription(locationRoot, tag);
     }
   );
+
+  // ---- User-authored tag relationships (`.whale/wrel.json`) ----
+  typedHandle('semanticRelations:read', (_event, locationRoot: string) => {
+    assertWithinAllowedRoot(locationRoot);
+    return readSemanticRelations(locationRoot);
+  });
+  typedHandle('semanticRelations:upsert', (_event, locationRoot: string, draft) => {
+    assertWithinAllowedRoot(locationRoot);
+    assertWritable(locationRoot);
+    return upsertSemanticRelation(locationRoot, normalizeSemanticRelationDraft(draft));
+  });
+  typedHandle('semanticRelations:delete', (_event, locationRoot: string, id: string) => {
+    assertWithinAllowedRoot(locationRoot);
+    assertWritable(locationRoot);
+    if (typeof id !== 'string' || !id) throw new Error('Refused: relationship id is required');
+    return deleteSemanticRelation(locationRoot, id);
+  });
+  typedHandle('semanticRelations:deleteMany', (_event, locationRoot: string, ids: string[]) => {
+    assertWithinAllowedRoot(locationRoot);
+    assertWritable(locationRoot);
+    return deleteSemanticRelations(locationRoot, ids);
+  });
+  typedHandle('semanticRelations:inspectPaths', (_event, locationRoot: string, paths: string[]) => {
+    assertWithinAllowedRoot(locationRoot);
+    return inspectSemanticRelationPaths(locationRoot, paths);
+  });
 }

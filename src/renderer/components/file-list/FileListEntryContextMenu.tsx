@@ -38,7 +38,9 @@ export interface FileListEntryContextMenuProps {
   setCreateKind: (kind: 'folder' | 'file' | null) => void;
   setPackageOpen: (open: boolean) => void;
   clipboardEntry: DirEntry | null;
-  copyToClipboard: (entry: DirEntry) => void;
+  clipboardEntries?: DirEntry[];
+  canPaste?: boolean;
+  copyToClipboard: (entry: DirEntry, selectedEntries?: DirEntry[]) => void;
   pasteFromClipboard: (destDirPath: string) => Promise<void>;
   setRenameTarget: (entry: DirEntry | null) => void;
   refresh: () => Promise<void>;
@@ -63,6 +65,8 @@ export default function FileListEntryContextMenu({
   setCreateKind,
   setPackageOpen,
   clipboardEntry,
+  clipboardEntries,
+  canPaste,
   copyToClipboard,
   pasteFromClipboard,
   setRenameTarget,
@@ -179,6 +183,9 @@ export default function FileListEntryContextMenu({
       onAddTag={onAddTag}
       onRemoveTag={onRemoveTag}
       clipboardEntry={clipboardEntry}
+      clipboardEntries={clipboardEntries}
+      selectedEntries={selectedEntries}
+      canPaste={canPaste}
       copyToClipboard={copyToClipboard}
       pasteFromClipboard={pasteFromClipboard}
       handleMove={commands.handleMove}

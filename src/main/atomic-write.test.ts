@@ -81,6 +81,24 @@ describe('atomic write helpers', () => {
     }
   });
 
+  it('runs the final guard before rename and preserves the old file when it fails', async () => {
+    const dir = await tmpDir();
+    try {
+      const file = path.join(dir, 'guarded.json');
+      await fsp.writeFile(file, 'old');
+      await assert.rejects(atomicWriteText(file, 'new', {
+        beforePublish: (target) => {
+          assert.equal(target, file);
+          throw new Error('redirect detected');
+        },
+      }), /redirect detected/);
+      assert.equal(await fsp.readFile(file, 'utf8'), 'old');
+      assert.deepEqual((await fsp.readdir(dir)).filter((name) => name.endsWith('.tmp')), []);
+    } finally {
+      await fsp.rm(dir, { recursive: true, force: true });
+    }
+  });
+
   it('serializes same-target writes across path aliases and the stale-temp sweep', async () => {
     const dir = await tmpDir();
     try {

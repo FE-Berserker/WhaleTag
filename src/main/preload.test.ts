@@ -148,6 +148,9 @@ describe('preload bridge — exposed shape', () => {
       'listDirectory',
       'setAllowedRoots',
       'importExternalFiles',
+      'writeClipboardFiles',
+      'hasClipboardFiles',
+      'importClipboardFiles',
       'setUserCommandTemplates',
       'runCommand',
       'openNative',
@@ -185,6 +188,9 @@ describe('preload bridge — exposed shape', () => {
       'onMcpAddLocationRequest',
       'reportRendererError',
       'startFileDrag',
+      'saveTextDialog',
+      'writeTextFile',
+      'deleteSemanticRelations',
       'onAppUpdateEvent',
     ];
     for (const name of expected) {
@@ -213,6 +219,9 @@ describe('preload bridge — invoke channels', () => {
     await api.listDirectory('/dir');
     await api.setAllowedRoots(['/root']);
     await api.importExternalFiles([{ path: '/src/a.png' }], '/dest');
+    await api.writeClipboardFiles(['/src/a.png']);
+    await api.hasClipboardFiles();
+    await api.importClipboardFiles('/dest', true);
     await api.zipEntries(['/a.txt'], '/out.zip');
     await api.writeSidecar('/a.txt', { tags: ['x'] });
     await api.writeSidecars([
@@ -220,6 +229,9 @@ describe('preload bridge — invoke channels', () => {
       { filePath: '/b.txt', meta: { tags: ['x'] } },
     ]);
     await api.persistWrite('wtag-persist', '{}');
+    await api.saveTextDialog('/root/graph.json');
+    await api.writeTextFile('/root/graph.json', '{}');
+    await api.deleteSemanticRelations('/root', ['rel_a', 'rel_b']);
 
     assert.deepEqual(
       invokes.map((c) => c.channel),
@@ -227,20 +239,32 @@ describe('preload bridge — invoke channels', () => {
         'fs:listDirectory',
         'fs:setAllowedRoots',
         'fs:importExternal',
+        'clipboard:writeFiles',
+        'clipboard:hasFiles',
+        'clipboard:importFiles',
         'fs:zipEntries',
         'sidecar:write',
         'sidecar:writeMany',
         'persist:write',
+        'dialog:saveText',
+        'fs:writeTextFile',
+        'semanticRelations:deleteMany',
       ]
     );
     assert.deepEqual(invokes[2].args, [['/src/a.png'], '/dest']);
-    assert.deepEqual(invokes[4].args, ['/a.txt', { tags: ['x'] }]);
-    assert.deepEqual(invokes[5].args, [
+    assert.deepEqual(invokes[3].args, [['/src/a.png']]);
+    assert.deepEqual(invokes[4].args, []);
+    assert.deepEqual(invokes[5].args, ['/dest', true]);
+    assert.deepEqual(invokes[12].args, ['/root', ['rel_a', 'rel_b']]);
+    assert.deepEqual(invokes[7].args, ['/a.txt', { tags: ['x'] }]);
+    assert.deepEqual(invokes[8].args, [
       [
         { filePath: '/a.txt', meta: { tags: ['x'] } },
         { filePath: '/b.txt', meta: { tags: ['x'] } },
       ],
     ]);
+    assert.deepEqual(invokes[10].args, ['/root/graph.json']);
+    assert.deepEqual(invokes[11].args, ['/root/graph.json', '{}']);
   });
 
   it('maps command, MCP and revision calls to their channels', async () => {

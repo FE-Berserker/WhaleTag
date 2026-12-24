@@ -349,6 +349,7 @@ export default function FileToolbar() {
               {t('viewDepth')}
             </Typography>
             <Slider
+              aria-label={t('viewDepth')}
               size="small"
               value={viewDepth}
               min={MIN_VIEW_DEPTH}

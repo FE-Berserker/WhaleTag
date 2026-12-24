@@ -5,6 +5,13 @@
 import type { LocationType, SidecarMeta, FolderMeta } from './whale-meta';
 import type { SearchQuery } from './search-query';
 import type {
+  SemanticPathInspection,
+  SemanticPathKind,
+  SemanticRelationBatchDeleteResult,
+  SemanticRelation,
+  SemanticRelationDraft,
+} from './semantic-relations';
+import type {
   ShareDeleteRequest,
   ShareIdentityRequest,
   ShareMessagesRequest,
@@ -213,11 +220,25 @@ export interface IpcChannels {
     args: [sources: string[], destDir: string];
     result: ImportExternalResult;
   };
+  /** Write Whale-owned paths to the Windows FileDrop clipboard. */
+  'clipboard:writeFiles': { args: [paths: string[]]; result: void };
+  /** Cheap menu-state probe; the paste handler always re-reads the clipboard. */
+  'clipboard:hasFiles': { args: []; result: boolean };
+  /**
+    * Main reads OS clipboard sources itself and imports them into destDir.
+    * `preferInternal` preserves copyEntry's rename-on-paste semantics only
+    * while the clipboard still contains WhaleTag's own most recent write.
+    */
+  'clipboard:importFiles': {
+    args: [destDir: string, preferInternal: boolean];
+    result: ClipboardImportResult;
+  };
   'fs:delete': { args: [targetPath: string, useTrash?: boolean]; result: void };
   'fs:confirmPermanentDelete': { args: [paths: string[]]; result: boolean };
   'fs:trashAvailable': { args: [paths: string[]]; result: boolean };
   'fs:mkdir': { args: [dirPath: string]; result: void };
   'fs:createTextFile': { args: [filePath: string, content: string]; result: void };
+  'fs:writeTextFile': { args: [filePath: string, content: string]; result: void };
   'fs:writeBinaryFile': { args: [filePath: string, base64: string]; result: void };
   'fs:openNative': { args: [targetPath: string]; result: void };
   'fs:zipDirectory': { args: [dirPath: string]; result: string };
@@ -274,6 +295,21 @@ export interface IpcChannels {
     result: void;
   };
   'tagLibrary:clearDescription': { args: [locationRoot: string, tag: string]; result: void };
+  'semanticRelations:read': { args: [locationRoot: string]; result: SemanticRelation[] };
+  'semanticRelations:upsert': {
+    args: [locationRoot: string, draft: SemanticRelationDraft];
+    result: SemanticRelation;
+  };
+  'semanticRelations:delete': { args: [locationRoot: string, id: string]; result: void };
+  'semanticRelations:deleteMany': { args: [locationRoot: string, ids: string[]]; result: SemanticRelationBatchDeleteResult };
+  'semanticRelations:inspectPaths': {
+    args: [locationRoot: string, paths: string[]];
+    result: SemanticPathInspection[];
+  };
+  'dialog:openSemanticPath': {
+    args: [locationRoot: string, kind: SemanticPathKind];
+    result: string | null;
+  };
   'thumbnail:get': { args: [filePath: string]; result: string | null };
   'thumbnail:loadFolder': { args: [dirPath: string]; result: string | null };
   'thumbnail:loadFolderBackground': { args: [dirPath: string]; result: string | null };
@@ -313,6 +349,7 @@ export interface IpcChannels {
   'dialog:openDirectory': { args: []; result: string | null };
   'dialog:openImageFile': { args: []; result: string | null };
   'dialog:saveImage': { args: [defaultPath: string]; result: string | null };
+  'dialog:saveText': { args: [defaultPath: string]; result: string | null };
   'window:captureRegion': { args: [rect: CaptureRegionRect]; result: string };
   'window:minimize': { args: []; result: void };
   'window:maximizeToggle': { args: []; result: void };
@@ -354,6 +391,16 @@ export interface ImportExternalResult {
   errors: string[];
   importedPaths: string[];
 }
+
+export type ClipboardImportResult =
+  | { kind: 'empty' }
+  | { kind: 'internal' }
+  | { kind: 'cancelled' }
+  | {
+      kind: 'imported';
+      sourceCount: number;
+      result: ImportExternalResult;
+    };
 
 /** `index:status`: an index that cannot be used (`.whale` is a link) reads as
  *  not built, with `error` saying what to fix. */
@@ -416,6 +463,12 @@ export interface WhaleApi {
     files: File[],
     destDir: string
   ) => Promise<ImportExternalResult>;
+  /** Copy the given Whale entries to the real Windows file clipboard. */
+  writeClipboardFiles: IpcInvoke<'clipboard:writeFiles'>;
+  /** Whether Windows currently offers files (not text or virtual streams). */
+  hasClipboardFiles: IpcInvoke<'clipboard:hasFiles'>;
+  /** Paste current Windows files without exposing their source paths to React. */
+  importClipboardFiles: IpcInvoke<'clipboard:importFiles'>;
   /**
    * `useTrash=false` erases for good, so main asks the user in a NATIVE dialog
    * unless the path was confirmed first (`confirmPermanentDelete`); a decline
@@ -550,6 +603,14 @@ export interface WhaleApi {
   setTagLibraryDescription: IpcInvoke<'tagLibrary:setDescription'>;
   clearTagLibraryDescription: IpcInvoke<'tagLibrary:clearDescription'>;
 
+  // Per-location, user-authored tag relationships (`.whale/wrel.json`).
+  readSemanticRelations: IpcInvoke<'semanticRelations:read'>;
+  upsertSemanticRelation: IpcInvoke<'semanticRelations:upsert'>;
+  deleteSemanticRelation: IpcInvoke<'semanticRelations:delete'>;
+  deleteSemanticRelations: IpcInvoke<'semanticRelations:deleteMany'>;
+  inspectSemanticRelationPaths: IpcInvoke<'semanticRelations:inspectPaths'>;
+  openSemanticPathDialog: IpcInvoke<'dialog:openSemanticPath'>;
+
   // File thumbnails (`.whale/thumbs/<file>.jpg`): `getThumbnail` returns the
   // cached data: URL, generating the thumbnail first when there is none yet
   // (null when the file yields no thumbnail). See plan §6.6 P1.
@@ -577,6 +638,10 @@ export interface WhaleApi {
   getHeicWasm: IpcInvoke<'ext:getHeicWasm'>;
   /** Native "save as" dialog for images; resolves to the chosen path or null. */
   saveImageDialog: IpcInvoke<'dialog:saveImage'>;
+  /** Native JSON save dialog; the chosen path receives a one-shot write grant. */
+  saveTextDialog: IpcInvoke<'dialog:saveText'>;
+  /** Atomically overwrite a .json export at an allowed or native-picked path. */
+  writeTextFile: IpcInvoke<'fs:writeTextFile'>;
   /** Write a base64-encoded file (e.g. an exported chart image) to disk. */
   writeBinaryFile: IpcInvoke<'fs:writeBinaryFile'>;
   /** Capture a rectangle of the focused BrowserWindow as a base64 PNG.

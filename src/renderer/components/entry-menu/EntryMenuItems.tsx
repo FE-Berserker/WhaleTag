@@ -106,7 +106,12 @@ export interface EntryMenuItemsProps {
   onAddTag: (entry: DirEntry, tag: string) => void;
   onRemoveTag: (entry: DirEntry, tag: string) => void;
   clipboardEntry: DirEntry | null;
-  copyToClipboard: (entry: DirEntry) => void;
+  clipboardEntries?: DirEntry[];
+  /** Current bulk selection; a right-click inside it copies every item. */
+  selectedEntries?: DirEntry[];
+  /** Includes Windows FileDrop entries; paste still revalidates on click. */
+  canPaste?: boolean;
+  copyToClipboard: (entry: DirEntry, selectedEntries?: DirEntry[]) => void;
   pasteFromClipboard: (destDirPath: string) => Promise<void>;
   handleMove: (entry: DirEntry) => Promise<void> | void;
   setRenameTarget: (entry: DirEntry) => void;
@@ -175,6 +180,9 @@ export default function EntryMenuItems(props: EntryMenuItemsProps) {
     onAddTag,
     onRemoveTag,
     clipboardEntry,
+    clipboardEntries,
+    canPaste,
+    selectedEntries,
     copyToClipboard,
     pasteFromClipboard,
     handleMove,
@@ -194,8 +202,9 @@ export default function EntryMenuItems(props: EntryMenuItemsProps) {
     scheduleCmdClose,
   } = props;
   const isOwnFolderSubtree = (destination: string) =>
-    clipboardEntry?.isDirectory === true &&
-    isSameOrDescendant(clipboardEntry.path, destination);
+    (clipboardEntries ?? (clipboardEntry ? [clipboardEntry] : [])).some(
+      (source) => source.isDirectory && isSameOrDescendant(source.path, destination)
+    );
 
   return (
     <>
@@ -255,7 +264,7 @@ export default function EntryMenuItems(props: EntryMenuItemsProps) {
           <MenuItem
             disabled={
               readOnly ||
-              clipboardEntry === null ||
+              !(canPaste ?? clipboardEntry !== null) ||
               isOwnFolderSubtree(currentDirectoryPath)
             }
             onClick={() => {
@@ -309,6 +318,17 @@ export default function EntryMenuItems(props: EntryMenuItemsProps) {
           if (bulk) {
             return (
               <>
+                <MenuItem
+                  onClick={() => {
+                    copyToClipboard(entry, selectedEntries);
+                    onClose();
+                  }}
+                >
+                  <ListItemIcon>
+                    <ContentCopyIcon fontSize="small" />
+                  </ListItemIcon>
+                  <ListItemText>{t('copy')}</ListItemText>
+                </MenuItem>
                 <MenuItem
                   disabled={readOnly}
                   onClick={() => {
@@ -615,7 +635,10 @@ export default function EntryMenuItems(props: EntryMenuItemsProps) {
               <Divider />
               <MenuItem
                 onClick={() => {
-                  copyToClipboard(entry);
+                copyToClipboard(
+                  entry,
+                  isInBulkContext(entry) ? props.selectedEntries : undefined
+                );
                   onClose();
                 }}
               >
@@ -628,7 +651,7 @@ export default function EntryMenuItems(props: EntryMenuItemsProps) {
                 <MenuItem
                   disabled={
                     readOnly ||
-                    clipboardEntry === null ||
+                    !(canPaste ?? clipboardEntry !== null) ||
                     isOwnFolderSubtree(entry.path)
                   }
                   onClick={() => {

@@ -1,6 +1,9 @@
 import { useCallback, useRef, useState } from 'react';
 
-import type { DirEntry } from '../../../shared/ipc-types';
+import type {
+  ClipboardImportResult,
+  DirEntry,
+} from '../../../shared/ipc-types';
 import { nextAvailableName } from '../../../shared/dedupe-name';
 import type { IOActionsContextValue } from '-/hooks/IOActionsContextProvider';
 import { ipcApi } from '-/services/ipc-api';
@@ -18,6 +21,22 @@ export interface UseFileListClipboardOptions {
   showNotice: ShowNotice;
   /** Test seam; production reads the destination through the preload bridge. */
   listDirectory?: (path: string) => Promise<DirEntry[]>;
+  systemClipboard?: {
+    writeFiles: (paths: string[]) => Promise<void>;
+    hasFiles: () => Promise<boolean>;
+    importFiles: (
+      destDir: string,
+      preferInternal: boolean
+    ) => Promise<ClipboardImportResult>;
+  };
+  onSystemClipboardError?: (
+    operation: 'copy' | 'paste',
+    error: unknown
+  ) => void;
+  onSystemClipboardImported?: (
+    destDir: string,
+    outcome: Extract<ClipboardImportResult, { kind: 'imported' }>
+  ) => void | Promise<void>;
 }
 
 function copyDefaultName(
@@ -63,56 +82,177 @@ function samePath(a: string, b: string): boolean {
 }
 
 /**
- * Session-local file/folder clipboard. Copy only records the source entry;
- * Paste performs the IO into an explicitly supplied destination directory.
- * The source remains on the clipboard after a paste, matching desktop file
- * managers and allowing repeated copies. No source or destination is ever
- * overwritten: a colliding name receives the localized copy suffix.
+ * File/folder clipboard with a session-local fallback and a real Windows
+ * FileDrop bridge. The source remains available after a paste, matching
+ * desktop file managers and allowing repeated copies. No source or destination
+ * is ever overwritten: internal collisions receive the localized copy suffix.
  */
 export function useFileListClipboard({
   io,
   copySuffix,
   showNotice,
   listDirectory,
+  systemClipboard,
+  onSystemClipboardError,
+  onSystemClipboardImported,
 }: UseFileListClipboardOptions) {
   const { copyEntry } = io;
-  const [clipboardEntry, setClipboardEntry] = useState<DirEntry | null>(null);
+  const [clipboardEntries, setClipboardEntries] = useState<DirEntry[]>([]);
+  const clipboardEntry = clipboardEntries[0] ?? null;
+  const [hasSystemClipboardFiles, setHasSystemClipboardFiles] = useState(false);
+  const systemWrite = useRef<Promise<void>>(Promise.resolve());
+  const copyGeneration = useRef(0);
+  const clipboardStateRequest = useRef(0);
   // Serialize pastes so two quick gestures cannot choose the same available
   // name from one stale directory snapshot. Main's no-overwrite guard remains
   // the final authority if another process creates the name concurrently.
   const pasteQueue = useRef<Promise<void>>(Promise.resolve());
 
-  const copyToClipboard = useCallback((entry: DirEntry) => {
-    setClipboardEntry(entry);
-  }, []);
+  const copyToClipboard = useCallback(
+    (entry: DirEntry, selectedEntries?: DirEntry[]) => {
+      const entries =
+        selectedEntries && selectedEntries.length > 0
+          ? selectedEntries
+          : [entry];
+      setClipboardEntries(entries);
+      const generation = ++copyGeneration.current;
+      // Invalidate a menu probe that may have read the previous Windows owner.
+      clipboardStateRequest.current += 1;
+      if (!systemClipboard) {
+        setHasSystemClipboardFiles(false);
+        return;
+      }
+      systemWrite.current = systemWrite.current
+        .then(() => systemClipboard.writeFiles(entries.map((item) => item.path)))
+        .then(() => {
+          if (generation !== copyGeneration.current) return;
+          clipboardStateRequest.current += 1;
+          setHasSystemClipboardFiles(true);
+        })
+        .catch((error: unknown) => {
+          if (generation !== copyGeneration.current) return;
+          // The local entry is still a complete app-internal copy. Never turn
+          // a Windows integration failure into a lost copy gesture.
+          clipboardStateRequest.current += 1;
+          onSystemClipboardError?.('copy', error);
+        });
+    },
+    [onSystemClipboardError, systemClipboard]
+  );
+
+  const refreshSystemClipboard = useCallback(async () => {
+    const request = ++clipboardStateRequest.current;
+    if (!systemClipboard) {
+      setHasSystemClipboardFiles(false);
+      return;
+    }
+    try {
+      // If Copy and menu opening happen together, probe after that write rather
+      // than letting an older clipboard observation disable Paste.
+      await systemWrite.current;
+      const available = await systemClipboard.hasFiles();
+      if (request === clipboardStateRequest.current) {
+        setHasSystemClipboardFiles(available);
+      }
+    } catch {
+      // A busy clipboard must not disable the app-local paste fallback.
+      if (request === clipboardStateRequest.current) {
+        setHasSystemClipboardFiles(false);
+      }
+    }
+  }, [systemClipboard]);
 
   const pasteFromClipboard = useCallback(
     async (destDirPath: string) => {
-      const source = clipboardEntry;
-      if (!source) return;
+      const sources = clipboardEntries;
+      const source = sources[0] ?? null;
+      const sourceGeneration = copyGeneration.current;
+      const sourceWrite = systemWrite.current;
+      if (!source && !systemClipboard) return;
       const run = async () => {
+        // If another Copy superseded this gesture while it was queued, retain
+        // the clicked source through the local path instead of pasting the newer
+        // Windows owner. Otherwise the OS list is authoritative when present.
+        const sourceWasSuperseded =
+          source !== null && sourceGeneration !== copyGeneration.current;
+        if (systemClipboard && !sourceWasSuperseded) {
+          let outcome: ClipboardImportResult | null = null;
+          try {
+            // A paste immediately after Copy observes that copy, not the
+            // previous Windows clipboard owner.
+            await sourceWrite;
+            outcome = await systemClipboard.importFiles(
+              destDirPath,
+              Boolean(source)
+            );
+          } catch (error) {
+            onSystemClipboardError?.('paste', error);
+          }
+          if (outcome?.kind === 'cancelled') return;
+          if (outcome?.kind === 'imported') {
+            try {
+              await onSystemClipboardImported?.(destDirPath, outcome);
+            } catch (error) {
+              // The files are already copied; a refresh/notice failure must
+              // not trigger a second, different paste through the fallback.
+              onSystemClipboardError?.('paste', error);
+            }
+            return;
+          }
+        }
+        if (sources.length === 0) return;
+        let destinationEntries: DirEntry[];
         try {
-          const destinationEntries = listDirectory
+          destinationEntries = listDirectory
             ? await listDirectory(destDirPath)
             : await ipcApi.listDirectory(destDirPath);
-          const newName = nextPasteName(
-            source.name,
-            destinationEntries,
-            copySuffix,
-            samePath(parentDir(source.path), destDirPath),
-            source.isDirectory
-          );
-          await copyEntry(source.path, newName, destDirPath);
         } catch (error) {
           showNotice(error instanceof Error ? error.message : String(error));
+          return;
         }
+        const errors: string[] = [];
+        for (const item of sources) {
+          try {
+            const newName = nextPasteName(
+              item.name,
+              destinationEntries,
+              copySuffix,
+              samePath(parentDir(item.path), destDirPath),
+              item.isDirectory
+            );
+            await copyEntry(item.path, newName, destDirPath);
+            // Reserve the chosen name before naming the next source: a
+            // recursive selection can contain equal basenames from different
+            // folders, and no-overwrite must apply within this batch too.
+            destinationEntries.push({ ...item, name: newName });
+          } catch (error) {
+            errors.push(error instanceof Error ? error.message : String(error));
+          }
+        }
+        if (errors.length > 0) showNotice(errors.slice(0, 3).join('\n'));
       };
       const queued = pasteQueue.current.then(run, run);
       pasteQueue.current = queued;
       await queued;
     },
-    [clipboardEntry, copyEntry, copySuffix, listDirectory, showNotice]
+    [
+      clipboardEntries,
+      copyEntry,
+      copySuffix,
+      listDirectory,
+      onSystemClipboardError,
+      onSystemClipboardImported,
+      showNotice,
+      systemClipboard,
+    ]
   );
 
-  return { clipboardEntry, copyToClipboard, pasteFromClipboard };
+  return {
+    clipboardEntry,
+    clipboardEntries,
+    hasSystemClipboardFiles,
+    copyToClipboard,
+    pasteFromClipboard,
+    refreshSystemClipboard,
+  };
 }

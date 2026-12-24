@@ -8,7 +8,7 @@
 
 - **本地文件夹位置**(本地路径,CRUD:`createLocation` / `updateLocation` / `removeLocation`)
 - **切换最近**:LRU([reducers/recent.ts](../src/renderer/reducers/recent.ts)),前进 / 后退栈
-- **只读位置**:**两道闸**。渲染层 `IOActionsContextProvider.runAndRefresh` 早 throw + FileList/useListCommands 守卫 + 写按钮 disabled;主进程同批接收只读子集(`Root.tsx` 经 `setAllowedRootsAndWait(roots, readOnlyRoots)` 推送,只读子集走 IPC `fs:setAllowedRoots` 的第二个参数;主进程 handler 先过 known-roots 过滤,再分别调用 `setAllowedRoots` / `setReadOnlyRoots`,见 [fs-roots.ts](../src/main/ipc/fs-roots.ts)),`assertWritable(target)` 对只读位置内的**任何**用户数据 / 可见元数据写入抛 ``Refused: the location containing this path is read-only``——文件创建、改写、删除、移动/复制目的端、建目录、打包、sidecar/标签/目录元数据/标签库描述、修订备份与恢复都在内。MCP 变更工具走同一批函数,因此同样被拒。Whale 自身的索引缓存(`.whale/index.db`)与缩略图缓存不在此闸内(纯缓存,删了可重建)。
+- **只读位置**:**两道闸**。渲染层 `IOActionsContextProvider.runAndRefresh` 早 throw + FileList/useListCommands 守卫 + 写按钮 disabled;主进程同批接收只读子集(`Root.tsx` 经 `setAllowedRootsAndWait(roots, readOnlyRoots)` 推送,只读子集走 IPC `fs:setAllowedRoots` 的第二个参数;主进程 handler 先过 known-roots 过滤,再分别调用 `setAllowedRoots` / `setReadOnlyRoots`,见 [fs-roots.ts](../src/main/ipc/fs-roots.ts)),`assertWritable(target)` 对只读位置内的**任何**用户数据 / 可见元数据写入抛 ``Refused: the location containing this path is read-only``——文件创建、改写、删除、移动/复制目的端、建目录、打包、sidecar/标签/目录元数据/标签库描述/语义关系、修订备份与恢复都在内。MCP 变更工具走同一批函数,因此同样被拒。Whale 自身的索引缓存(`.whale/index.db`)与缩略图缓存不在此闸内(纯缓存,删了可重建)。
 
 云存储(S3 / WebDAV)、导入导出、`.ts → .whale` 迁移工具均**不在范围**。详见 [docs/09-known-issues.md](./09-known-issues.md)。
 
@@ -36,7 +36,7 @@
 | 打开 | 优先内置扩展(dispatch 选 `selectExtension`);无匹配走 `shell.openPath`;程序 / 脚本 / 安装包 / 快捷方式(exe、bat、cmd、msi、ps1、js、lnk、url…,按扩展名 + Windows `PATHEXT` + 尾随点空格 / ADS 伪装判定,见 [executable-launch.ts](../src/main/executable-launch.ts))先弹原生确认框,取消则不打开 |
 | 从外部拖入 | `importExternalFiles(files, destDir)`:preload 用 `webUtils.getPathForFile` 取真实拖入项的路径,页面不能传字符串源路径;目标目录过 `assertWithinAllowedRoot`,同名不覆盖:同名项经 [`nextAvailableName`](../src/shared/dedupe-name.ts) 自动改名为 `名字 (n).扩展名`,每个主进程批次的复制并发上限 4;渲染层首批固定为 8 个拖入项,后续批量随已处理数递增,兼顾早期可见反馈与目标目录去重快照的扫描次数;每批完成就更新进度并刷新,不再等数百项全部复制完才有反馈;没有路径的拖入项在 preload 被跳过,渲染层按拖入数与结果数之差提示跳过了几项([docs/10](./10-ui.md)) |
 
-**批量导入的缓存失效**：`importExternal` 对每个文件并行复制 sidecar / 缩略图，整批结束后只要至少一个文件复制成功，就用首个导入文件路径执行一次 `invalidateRecursiveScan(importedPaths[0])`；该路径的目标父目录与其他成功项相同，因此一次调用会清理目标目录自身及其祖先缓存。全部失败时不新增失效；失效自身失败只记录警告并上抛原有逐文件结果，不会把已复制成功的数据改算成失败。
+**批量导入的缓存失效**：`importExternal` 对每个文件并行复制 sidecar / 缩略图，整批结束后只要至少一个文件复制成功，就用首个导入文件路径执行一次 `invalidateRecursiveScan(importedPaths[0])`；该路径的目标父目录与其他成功项相同，因此一次调用会清理目标目录自身及其祖先缓存。系统拖放与 Windows 文件剪贴板导入共用这条路径。全部失败时不新增失效；失效自身失败只记录警告并上抛原有逐文件结果，不会把已复制成功的数据改算成失败。
 
 **批量导入的标签写入**：任务视角给每个拖入项补同一张标签时，渲染层按复制批次调用一次 `sidecar:writeMany`，不再为每个文件单独执行一次 `wsd.json` 的读改写。主进程先校验完整批次的路径与元数据形状，再按父目录分组；同目录在同一目录锁内只加载一次聚合、逐项使用与单写相同的替换语义，最后仍经 `persistWsd` 原子落盘。批写失败会逐文件重试以保留部分成功并报告实际失败数；不同目录不组成一个全局事务，沿用单写 API 的独立提交边界。
 
@@ -59,7 +59,7 @@
 - 行 / 多选 / 空白 / 目录树节点 / 位置条目 — 各自适用的子集
 - 「在资源管理器中打开」 = `shell.showItemInFolder` / macOS `open -R <path>`(Win10+ 会高亮 + 选中文件)
 - 「Open With…」子菜单列出所有匹配扩展 + 系统应用
-- 「复制 / 粘贴」= 应用内文件 / 文件夹剪贴板:[useFileListClipboard.ts](../src/renderer/components/file-list/useFileListClipboard.ts) 的「复制」只记录源条目,不写 OS 剪贴板、不弹命名框;随后在目标文件夹或当前目录空白处右键「粘贴」才执行 `fs:copy`。目标目录先经 `fs:listDirectory` 读取,同目录粘贴或目标同名时自动使用 `copySuffix` 与 `nextAvailableName` 生成空闲名,不覆盖已有条目;粘贴后源条目保留在应用内剪贴板,可重复粘贴。复制在只读位置仍可用,粘贴受目标位置只读闸约束;源已消失、目标是源文件夹自身子树、目标越界或发生重名竞态时,主进程错误原样上报且不覆盖数据。
+- 「复制 / 粘贴」= 应用内文件 / 文件夹剪贴板 + Windows 系统文件剪贴板:[useFileListClipboard.ts](../src/renderer/components/file-list/useFileListClipboard.ts) 的单条 / 多选「复制」仍记录全部源条目、不弹命名框,Windows 上同时经 `clipboard:writeFiles` 把真实路径写入系统 `FileDrop`,因此可直接在资源管理器等支持文件粘贴的应用中粘贴;系统写入失败只提示警告,应用内复制仍可继续。随后在 WhaleTag 目标文件夹或当前目录空白处右键「粘贴」:主进程仍认得自己刚写入且未变化的剪贴板时走原有 `fs:copy`,目标目录先经 `fs:listDirectory` 读取,同目录粘贴或目标同名时自动使用 `copySuffix` 与 `nextAvailableName` 生成空闲名,不覆盖已有条目;粘贴后源条目保留在应用内剪贴板,可重复粘贴。Windows 系统里复制的文件 / 文件夹则经 `clipboard:importFiles` 在粘贴时读取,先在原生确认框中列出规范化完整来源路径与目标目录（同一窗口同时只开一个确认框）,用户确认后再次读取并核对剪贴板快照未变化,再复用拖拽的 `fs:importExternal`,不会与 `copySuffix` 混成双重后缀;目标已有同名条目时逐项报错且不覆盖,递归复制会过滤源文件夹内嵌的 `.whale` 元数据目录。复制在只读位置仍可用,粘贴受目标位置只读闸约束;源已消失、目标是任一源文件夹自身子树、目标越界或发生重名竞态时,主进程错误原样上报且不覆盖数据。系统剪贴板探测、读写或外部源导入失败不会抹掉可用的应用内回退。
 - 「复制路径」 = `navigator.clipboard.writeText(entry.path)`(OS-native 绝对路径;粘贴到 Finder / 资源管理器 / 终端均可) —— 主列表 [EntryContextMenu](../src/renderer/components/EntryContextMenu.tsx) 单文件分支与目录树 [DirectoryTree](../src/renderer/components/DirectoryTree.tsx) 的节点右键菜单（实现在 [directory-tree/](../src/renderer/components/directory-tree/) 的 `TreeMenus.tsx` 与 `useDirectoryTreeActions.ts`）都提供;目录树的菜单额外挂本地 Snackbar(底部左侧)反馈成功 / 失败,使用 i18n key `copyPathDone` / `clipboardUnavailable`
 
 ## 5. 目录导航历史
@@ -79,7 +79,7 @@
 - **读取也受限**:`fs:listDirectory` / `fs:listDirectoryRecursive` / `folderMeta:read` 与文件读取一样过 `assertWithinAllowedRoot` —— 目录枚举能揭示位置外有哪些文件,递归扫描还会把缓存写进 `<dir>/.whale/`,所以不能只防"读内容"。`fs:pathExists` 这类无校验通道不存在(`ipc.test.ts` 钉住不再暴露,暴露面只减不增)。渲染层首次挂载时子 effect 早于 Root 的 `setAllowedRoots`,因此列目录前先 `await waitForAllowedRoots()`(见下文 helper)。侧车批量读(`sidecar:readManyDetailed` / `sidecar:readForPathsDetailed`)同样受限:目录参数过 `assertWithinAllowedRoot`,路径列表逐个校验,任一路径在位置之外整批拒绝。
 - **位置必须来自用户的选择**:`fs:setAllowedRoots` 不直接信任渲染层传来的数组。[known-roots.ts](../src/main/known-roots.ts) 在 `<userData>/known-roots.json` 记录"用户真的在原生对话框里选过的目录"(`dialog:openDirectory` 处理器用 `rememberPickedRoot` 记),或主进程在「添加网络位置」原生确认且连接成功后登记的 UNC 地址;推送时只放行已知目录。持久化里若还有主进程记录缺失的合法 UNC 共享根,主进程只在启动后的首次位置同步列出准确地址并给一次默认取消的批量原生恢复确认(最多 8 个,同批去重);之后推送的未知 UNC、拒绝的地址、子路径、`IPC$` 与本地未知目录仍只丢弃并记 `console.warn`,不再弹窗。UNC 信任键只做词法归一与大小写折叠,不随共享暂时可达/不可达改变,也不在批准前触盘。升级/首装第一次推送做一次性 seed(TOFU)并落盘,首次推送即使是空的也会关闭 seed 窗口(否则首装无位置时被注入者还能后手以 `/` 完成 seed);记录损坏/不可读时按未 seed 重来,路径被目录占用时先改名为 `.corrupt-<时间戳>` 再记录。这样渲染层即使被注入也注册不了 `/` 或未经确认的共享。
 - **move / copy 两端都校验**：`fs:move` 的 `oldPath` ↔ `newPath`、`fs:copy` 的 `sourcePath` ↔ `destPath` 都过 `assertWithinAllowedRoot`，与 `fs:rename` 对齐。`fs:importExternal` 的 `cp` 使用 `force:false`，避免覆盖 readdir 快照之后出现的同名文件。
-- **元数据目录与位置根不可当作操作对象**:所有文件操作拒绝路径里含 `.whale` 段的用户路径(`assertNotMetaDirPath`);删除 / 重命名 / 移动 / 复制都拒绝 location root 本身(`assertNotLocationRoot`),避免把整个位置当作一个条目挪走。sidecar、folderMeta、tagLibrary、缩略图与递归缓存这些**派生路径**写入前另过 [meta-dir.ts](../src/main/meta-dir.ts) 的 `assertRealMetaPath`:从所属目录到目标逐段 `lstat`,途中有 symlink / junction 就拒绝写入(抛 `MetaDirRedirectedError`);读取与清理用不抛错的 `metaPathIsReal`,经链接到达的索引或缓存按不存在处理。
+- **元数据目录与位置根不可当作操作对象**:所有文件操作拒绝路径里含 `.whale` 段的用户路径(`assertNotMetaDirPath`);删除 / 重命名 / 移动 / 复制都拒绝 location root 本身(`assertNotLocationRoot`),避免把整个位置当作一个条目挪走。sidecar、folderMeta、tagLibrary、semanticRelations、缩略图与递归缓存这些**派生路径**写入前另过 [meta-dir.ts](../src/main/meta-dir.ts) 的 `assertRealMetaPath`:从所属目录到目标逐段 `lstat`,途中有 symlink / junction 就拒绝写入(抛 `MetaDirRedirectedError`);读取与清理用不抛错的 `metaPathIsReal`,经链接到达的索引或缓存按不存在处理。
 
 **renderer 侧 await helper**(`src/renderer/services/allowed-roots.ts`):
 
@@ -122,6 +122,8 @@ atomicWriteText(path, data, { mode? }) / atomicWriteJson(path, value, { mode? })
 **损坏可见、恢复需确认**:UI 使用 detailed read,在健康数据正常展示的同时报告 `corrupt`(非法 JSON/结构,含 SHA-256)或 `unreadable`(IO)并保留持久 warning。只有用户对 corrupt 项确认后才调用恢复:Main 在 allowedRoots 与目录锁内重读并核对指纹,以 `wx` 排他写入 `wsd.json.corrupt-<时间>-<指纹>.bak` 保存捕获的原字节,再把可读取的 legacy 标签合并进新的有效聚合(legacy 文件本身不删除/不改动);指纹变化、已合法/空白/缺失均零写。失败保留原件和备份;成功后 UI 可定位备份并刷新。恢复保留 legacy 原文件时,删除最后一个标签会保留空聚合作为屏障,避免下次读取重新导入 legacy;无 legacy 的空目录仍删除空聚合。**legacy 迁移只删"确实解析成功"的文件**:[sidecar.ts](../src/main/sidecar.ts) 的 `readLegacySidecars` 把非法 JSON / 非对象文档归入 `corrupt`,迁移时只 `rm` 已解析路径,并把坏文件重命名为 `<name>.json.corrupt-<时间戳>`(字节原样保留,改名后不再匹配 `.json` 扫描,迁移不会反复重跑);重命名失败则留在原地并记录 warning,下次读取再试,绝不删除。
 
 **读-改-写路径:损坏 ≠ 空**。`wsm.json`(folder-meta)的展示读取仍是宽松策略:缺失 / 非法都返回空(`folder-meta.ts`),它只是视图偏好。`wtaglib.json`(per-location 标签库)的展示读取只把**缺失**当空(`tag-library.ts` 的 `readTagLibrary`);文件不可读 / JSON 损坏 / 外形不符一律带路径抛错,渲染层 `LocationTagLibraryContextProvider` 捕获后清空展示并提示(`tagLibraryLoadFailed`),不把损坏的标签库伪装成"没有描述"。但**写入路径不复用宽松读取**:`writeFolderMeta` / `setTagLibraryDescription` / `clearTagLibraryDescription` 经 [merge-read.ts](../src/main/merge-read.ts) 的 `readJsonForMerge` 取合并基底 —— 文件缺失返回 `null`(从空开始);JSON 损坏或外形不符时把原文件**隔离**为同目录 `<name>.corrupt-<ISO 时间戳>`(字节原样保留,永不删除),记录 warning 后从空开始,因此一次单字段修改不会把其余 tags / color / description / perspective 一起抹掉;非 ENOENT 的 IO 错误(权限 / EIO / 共享冲突)直接**上抛**,绝不当"空"覆盖。`wsd.json` 承载文件级标签,沿用更严格的 §7 策略(损坏上抛 + UI 确认恢复),不容许任何降级。
+
+**位置级语义关系**：用户创建的标签关系保存在 `<locationRoot>/.whale/wrel.json`（`{version:1,relations:[...]}`），与逐文件 `wsd.json`、可重建索引和界面偏好分离。缺文件读取为空且不创建文件；损坏、不可读或版本 / 结构不符会在图谱中显示错误，不会伪装成“没有关系”。创建 / 编辑在同一位置锁内重新读取并只修改目标记录，再经 `atomicWriteJson` 落盘；显式保存遇到损坏文件时先保留唯一 `.corrupt-<时间戳>` 备份。删除要求现有文档可正常读取，最后一条删除后移除稀疏存储；`.whale` 为链接、位置只读或路径越界时主进程拒绝写入。`wrel.json` 与 `wtaglib.json` 均登记在 legacy sidecar 保留名单，不会被折叠进 `wsd.json`。
 
 ## 8. redux-persist(主进程 IO)
 

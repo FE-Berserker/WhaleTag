@@ -15,8 +15,15 @@ import {
   copySidecar,
   updateFileTags,
 } from './sidecar';
-import { META_DIR, MIGRATION_STATE_FILE, SIDECAR_VERSION } from '../shared/whale-meta';
+import {
+  LOCATION_RELATIONS_FILE,
+  LOCATION_TAG_LIBRARY_FILE,
+  META_DIR,
+  MIGRATION_STATE_FILE,
+  SIDECAR_VERSION,
+} from '../shared/whale-meta';
 import { setReadOnlyRoots } from './allowed-roots';
+import { CASE_INSENSITIVE_FS } from './path-fold';
 
 /** Per-test scratch directory under the OS temp root. */
 async function tmpDir(): Promise<string> {
@@ -325,6 +332,30 @@ describe('aggregated sidecar store (wsd.json)', () => {
         false,
         'no phantom file entry'
       );
+    } finally {
+      await fsp.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('never folds location tag libraries or semantic relationships into legacy sidecars', async () => {
+    const dir = await tmpDir();
+    try {
+      const metaDir = path.join(dir, META_DIR);
+      await fsp.mkdir(metaDir, { recursive: true });
+      await fsp.writeFile(path.join(metaDir, 'legacy.txt.json'), JSON.stringify({ tags: ['old'] }));
+      const tagLibraryName = CASE_INSENSITIVE_FS ? LOCATION_TAG_LIBRARY_FILE.toUpperCase() : LOCATION_TAG_LIBRARY_FILE;
+      const relationsName = CASE_INSENSITIVE_FS ? LOCATION_RELATIONS_FILE.toUpperCase() : LOCATION_RELATIONS_FILE;
+      const bodies = {
+        [tagLibraryName]: JSON.stringify({ version: 1, descriptions: { old: 'description' } }),
+        [relationsName]: JSON.stringify({ version: 1, relations: [] }),
+      };
+      for (const [name, body] of Object.entries(bodies)) await fsp.writeFile(path.join(metaDir, name), body);
+      await readSidecar(filePath(dir, 'legacy.txt'));
+      for (const [name, body] of Object.entries(bodies)) {
+        assert.equal(await fsp.readFile(path.join(metaDir, name), 'utf8'), body, `${name} survives verbatim`);
+      }
+      const migrated = JSON.parse(await fsp.readFile(wsd(dir), 'utf8'));
+      assert.deepEqual(Object.keys(migrated.files), ['legacy.txt']);
     } finally {
       await fsp.rm(dir, { recursive: true, force: true });
     }

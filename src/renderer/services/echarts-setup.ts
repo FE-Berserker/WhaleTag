@@ -1,12 +1,14 @@
 import * as echarts from 'echarts/core';
 import {
   BarChart,
+  GraphChart,
   HeatmapChart,
   SunburstChart,
   TreeChart,
   TreemapChart,
 } from 'echarts/charts';
 import {
+  AriaComponent,
   GraphicComponent,
   GridComponent,
   LegendComponent,
@@ -14,6 +16,7 @@ import {
   TooltipComponent,
   VisualMapComponent,
 } from 'echarts/components';
+import { LabelLayout } from 'echarts/features';
 import { CanvasRenderer, SVGRenderer } from 'echarts/renderers';
 
 // `echarts-wordcloud` is the odd one out: it ships as a side-effect-only
@@ -41,16 +44,19 @@ import 'echarts-wordcloud';
 //    (~60 KB) and removes a "which-renderer" coupling.
 echarts.use([
   BarChart,
+  GraphChart,
   HeatmapChart,
   SunburstChart,
   TreeChart,
   TreemapChart,
+  AriaComponent,
   GraphicComponent,
   GridComponent,
   LegendComponent,
   TitleComponent,
   TooltipComponent,
   VisualMapComponent,
+  LabelLayout,
   CanvasRenderer,
   SVGRenderer,
 ]);

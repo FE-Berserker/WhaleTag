@@ -14,7 +14,7 @@
  */
 
 import path from 'path';
-import { constants, existsSync, statSync, promises as fsp } from 'fs';
+import { constants, existsSync, realpathSync, statSync, promises as fsp } from 'fs';
 import { shell } from 'electron';
 import { execFile, type ExecFileOptions } from 'child_process';
 import { nextAvailableName } from '../../shared/dedupe-name';
@@ -22,7 +22,7 @@ import { TRASH_UNAVAILABLE } from '../../shared/trash';
 import { removeSidecar, moveSidecar, copySidecar } from '../sidecar';
 import { removeThumbnail, moveThumbnail, copyThumbnail } from '../thumbnail';
 import { invalidateRecursiveScan } from '../recursive-cache';
-import { atomicWriteBytes } from '../atomic-write';
+import { atomicWriteBytes, atomicWriteText } from '../atomic-write';
 import { mapWithConcurrency } from '../concurrency';
 import { withLock } from '../dir-lock';
 import { hasMetaDirSegment } from '../meta-dir';
@@ -44,7 +44,7 @@ import { isPickedFile } from '../picked-sources';
  * hand-written IPC or MCP call reaches these entry points with such a path;
  * the gate is lexical and runs before anything touches the filesystem.
  */
-function assertNotMetaDirPath(target: string): void {
+export function assertNotMetaDirPath(target: string): void {
   if (hasMetaDirSegment(target)) {
     throw new Error(
       `Refused: ${target} is WhaleTag's metadata folder (.whale) or lies inside it, ` +
@@ -84,6 +84,12 @@ export async function createTextFile(filePath: string, content: string): Promise
   }
 }
 
+/** Re-resolve the parent at publish time so an export junction cannot land in .whale. */
+function assertExportTargetNotMeta(filePath: string): void {
+  const realParent = realpathSync.native(path.dirname(filePath));
+  assertNotMetaDirPath(path.join(realParent, path.basename(filePath)));
+}
+
 /**
  * Writes a base64-encoded file (e.g. exported chart image) to disk.
  *
@@ -95,7 +101,7 @@ export async function createTextFile(filePath: string, content: string): Promise
  */
 export async function writeBinaryFile(filePath: string, base64: string): Promise<void> {
   assertNotMetaDirPath(filePath);
-  if (isPickedFile(filePath)) {
+  if (isPickedFile(filePath, 'image-export')) {
     // Deliberately outside every location: no lexical fence. Resolve the path
     // instead, so the read-only mark holds wherever the write really lands.
     assertWritableResolved(filePath);
@@ -103,7 +109,21 @@ export async function writeBinaryFile(filePath: string, base64: string): Promise
     assertWithinAllowedRoot(filePath);
     assertWritable(filePath);
   }
-  await atomicWriteBytes(filePath, Buffer.from(base64, 'base64'));
+  assertExportTargetNotMeta(filePath);
+  await atomicWriteBytes(filePath, Buffer.from(base64, 'base64'), { beforePublish: assertExportTargetNotMeta });
+}
+
+/** UTF-8 counterpart of writeBinaryFile for user-named JSON exports. */
+export async function writeTextFile(filePath: string, content: string): Promise<void> {
+  if (path.extname(filePath).toLowerCase() !== '.json') throw new Error('Text exports must use the .json extension');
+  assertNotMetaDirPath(filePath);
+  if (isPickedFile(filePath, 'text-export')) assertWritableResolved(filePath);
+  else {
+    assertWithinAllowedRoot(filePath);
+    assertWritable(filePath);
+  }
+  assertExportTargetNotMeta(filePath);
+  await atomicWriteText(filePath, content, { beforePublish: assertExportTargetNotMeta });
 }
 
 /**
@@ -762,15 +782,16 @@ export async function copyEntry(sourcePath: string, destPath: string): Promise<v
  * effort per file so one failure doesn't abort the batch.
  *
  * Source provenance: the renderer cannot reach this handler with a path of
- * its own. `window.whale` only exposes `importExternalFiles(files, destDir)`,
- * and the preload turns each dropped File into a path with webUtils before
- * invoking this channel (docs/13 §10). So a source is always something the
- * user really dragged in.
+ * its own. The preload turns each dropped File into a path with webUtils;
+ * Windows clipboard paths are read in main and require a native confirmation
+ * before they reach this importer (docs/13 §10).
  */
 export async function importExternal(
   sources: string[],
   destDir: string,
-  invalidate: (changedPath: string) => Promise<void> = invalidateRecursiveScan
+  invalidate: (changedPath: string) => Promise<void> = invalidateRecursiveScan,
+  formatError: (source: string, error: unknown) => string = (_source, error) =>
+    error instanceof Error ? error.message : String(error)
 ): Promise<{ copied: number; errors: string[]; importedPaths: string[] }> {
   assertNotMetaDirPath(destDir);
   assertWithinAllowedRoot(destDir);
@@ -784,9 +805,10 @@ export async function importExternal(
   }
   // Seed the taken-name set from the directory so dropped names never clash
   // with existing files or with each other within this batch.
-  const taken = new Set<string>(
-    await fsp.readdir(destDir).catch(() => [] as string[])
-  );
+  // A drop/paste destination is an existing folder chosen by the user. Do not
+  // let a crafted source such as `C:\..` turn a missing destination into an
+  // implicit directory creation or a copy into its parent.
+  const taken = new Set<string>(await fsp.readdir(destDir));
   // P3-5 (perf audit): copy in parallel (cap 4) instead of serially — a
   // multi-hundred-file drag-drop used to copy one at a time. Name dedup stays
   // race-free: `nextAvailableName` + `taken.add` run synchronously before the
@@ -794,10 +816,28 @@ export async function importExternal(
   // single-threaded; nothing interleaves between them).
   const outcomes = await mapWithConcurrency(sources, 4, async (source) => {
     try {
-      const name = nextAvailableName(path.basename(source), taken);
+      // External drops and clipboard imports must not manufacture a fresh
+      // .whale metadata directory that WhaleTag would subsequently trust.
+      assertNotMetaDirPath(source);
+      const resolvedSource = path.resolve(source);
+      assertNotMetaDirPath(resolvedSource);
+      const sourceName = path.basename(resolvedSource);
+      if (
+        resolvedSource === path.parse(resolvedSource).root ||
+        !sourceName ||
+        sourceName === '.' ||
+        sourceName === '..'
+      ) {
+        throw new Error('Refused: external import source must name a file or folder');
+      }
+      const name = nextAvailableName(sourceName, taken);
       taken.add(name);
-      const destPath = path.join(destDir, name);
-      await fsp.cp(source, destPath, {
+      const destPath = path.resolve(destDir, name);
+      if (path.dirname(destPath) !== path.resolve(destDir)) {
+        throw new Error('Refused: external import destination escapes its folder');
+      }
+      assertNotMetaDirPath(destPath);
+      await fsp.cp(resolvedSource, destPath, {
         recursive: true,
         // `force: false` is what makes `errorOnExist` effective: Node defaults
         // `force` to true and would silently replace a file that appeared
@@ -806,11 +846,18 @@ export async function importExternal(
         errorOnExist: true,
         // Keep relative symlinks relative — see moveEntry.
         verbatimSymlinks: true,
+        // A normal-looking folder can itself contain metadata from another
+        // Whale location (or an untrusted archive). Import user content only;
+        // never materialize a nested `.whale` that the app would later trust.
+        filter: (candidate) => {
+          const relative = path.relative(resolvedSource, candidate);
+          return relative === '' || !hasMetaDirSegment(relative);
+        },
       });
       try {
         await Promise.all([
-          copySidecar(source, destPath),
-          copyThumbnail(source, destPath),
+          copySidecar(resolvedSource, destPath),
+          copyThumbnail(resolvedSource, destPath),
         ]);
       } catch (error) {
         // Non-critical for the copy itself, but never silent: a failed
@@ -824,7 +871,7 @@ export async function importExternal(
       }
       return { destPath };
     } catch (e) {
-      return { error: e instanceof Error ? e.message : String(e) };
+      return { error: formatError(source, e) };
     }
   });
   const importedPaths: string[] = [];

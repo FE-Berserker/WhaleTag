@@ -19,6 +19,7 @@ import {
   moveEntry,
   renameEntry,
   runOsZip,
+  writeTextFile,
   type OsZipRunner,
   zipDirectory,
   zipEntries,
@@ -56,6 +57,62 @@ describe('fs-write createTextFile', () => {
       assert.equal(results.filter((r) => r.status === 'fulfilled').length, 1);
       assert.equal(results.filter((r) => r.status === 'rejected').length, 1);
       assert.ok(['first', 'second'].includes(await fsp.readFile(file, 'utf8')));
+    } finally {
+      setAllowedRoots([]);
+      await fsp.rm(scratch, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('fs-write writeTextFile exports', () => {
+  it('atomically overwrites UTF-8 inside a writable location and rejects outside paths', async () => {
+    const scratch = await fsp.mkdtemp(path.join(os.tmpdir(), 'whale-text-export-'));
+    const root = await fsp.realpath(scratch);
+    const file = path.join(root, 'graph.json');
+    setAllowedRoots([root]);
+    try {
+      await fsp.writeFile(file, 'old', 'utf8');
+      await writeTextFile(file, '{"format":"whale-knowledge-graph-view"}\n');
+      assert.match(await fsp.readFile(file, 'utf8'), /whale-knowledge-graph-view/);
+      await assert.rejects(writeTextFile(path.join(root, 'graph.txt'), '{}'), /\.json/);
+      await assert.rejects(writeTextFile(path.join(root, '.whale', 'graph.json'), '{}'), /metadata folder/);
+      await assert.rejects(writeTextFile(path.join(scratch, '..', 'outside.json'), '{}'));
+    } finally {
+      setAllowedRoots([]);
+      await fsp.rm(scratch, { recursive: true, force: true });
+    }
+  });
+
+  it('refuses a read-only location without modifying the old export', async () => {
+    const scratch = await fsp.mkdtemp(path.join(os.tmpdir(), 'whale-text-export-ro-'));
+    const root = await fsp.realpath(scratch);
+    const file = path.join(root, 'graph.json');
+    await fsp.writeFile(file, 'original', 'utf8');
+    setAllowedRoots([root]);
+    setReadOnlyRoots([root]);
+    try {
+      await assert.rejects(writeTextFile(file, 'replacement'));
+      assert.equal(await fsp.readFile(file, 'utf8'), 'original');
+    } finally {
+      setReadOnlyRoots([]);
+      setAllowedRoots([]);
+      await fsp.rm(scratch, { recursive: true, force: true });
+    }
+  });
+
+  it('refuses an in-location export junction that resolves into .whale', async () => {
+    const scratch = await fsp.mkdtemp(path.join(os.tmpdir(), 'whale-text-export-link-'));
+    const root = await fsp.realpath(scratch);
+    const metadata = path.join(root, '.whale');
+    await fsp.mkdir(metadata);
+    const relationStore = path.join(metadata, 'wrel.json');
+    await fsp.writeFile(relationStore, 'original', 'utf8');
+    const link = path.join(root, 'export-link');
+    await fsp.symlink(metadata, link, process.platform === 'win32' ? 'junction' : 'dir');
+    setAllowedRoots([root]);
+    try {
+      await assert.rejects(writeTextFile(path.join(link, 'wrel.json'), 'replacement'), /metadata folder/);
+      assert.equal(await fsp.readFile(relationStore, 'utf8'), 'original');
     } finally {
       setAllowedRoots([]);
       await fsp.rm(scratch, { recursive: true, force: true });
@@ -967,6 +1024,9 @@ describe('the .whale metadata folder is off-limits to every file operation', () 
 
       await assert.rejects(copyEntry(meta, path.join(root, 'meta-copy')), META_REFUSED);
       await assert.rejects(zipDirectory(meta), META_REFUSED);
+      const imported = await importExternal([meta], root);
+      assert.equal(imported.copied, 0);
+      assert.match(imported.errors[0], META_REFUSED);
       await assert.rejects(
         zipEntries(
           [path.join(root, 'a.txt'), path.join(meta, 'wsd.json')],
@@ -1022,6 +1082,62 @@ describe('the .whale metadata folder is off-limits to every file operation', () 
       await renameEntry(path.join(root, '.whale.txt'), path.join(root, '.whale-old.txt'));
       assert.equal(existsSync(path.join(root, '.whale-old.txt')), true);
       assert.equal(existsSync(path.join(root, '.whale')), false);
+    } finally {
+      setAllowedRoots([]);
+      await fsp.rm(scratch, { recursive: true, force: true });
+    }
+  });
+
+  it('filters nested metadata from an imported folder', async () => {
+    const scratch = await fsp.mkdtemp(path.join(os.tmpdir(), 'whale-import-meta-'));
+    const rootPath = path.join(scratch, 'location');
+    const source = path.join(scratch, 'outside', 'bundle');
+    await fsp.mkdir(path.join(source, '.whale'), { recursive: true });
+    await fsp.mkdir(rootPath, { recursive: true });
+    await fsp.writeFile(path.join(source, 'keep.txt'), 'keep');
+    await fsp.writeFile(path.join(source, '.whale', 'wsd.json'), '{"files":{}}');
+    const root = await fsp.realpath(rootPath);
+    setAllowedRoots([root]);
+    try {
+      const result = await importExternal([source], root);
+      assert.equal(result.copied, 1);
+      assert.deepEqual(result.errors, []);
+      assert.equal(await fsp.readFile(path.join(root, 'bundle', 'keep.txt'), 'utf8'), 'keep');
+      assert.equal(existsSync(path.join(root, 'bundle', '.whale')), false);
+    } finally {
+      setAllowedRoots([]);
+      await fsp.rm(scratch, { recursive: true, force: true });
+    }
+  });
+
+  it('rejects Win32 metadata aliases and root-shaped import sources', async () => {
+    const scratch = await fsp.mkdtemp(path.join(os.tmpdir(), 'whale-import-alias-'));
+    const root = await fsp.realpath(scratch);
+    setAllowedRoots([root]);
+    try {
+      if (process.platform === 'win32') {
+        await assert.rejects(
+          createTextFile(path.join(root, '.whale.', 'index.db'), 'x'),
+          META_REFUSED
+        );
+        await assert.rejects(
+          createTextFile(path.join(root, '.whale ', 'index.db'), 'x'),
+          META_REFUSED
+        );
+      }
+      const driveRoot = path.parse(root).root;
+      const result = await importExternal(
+        [path.join(driveRoot, '.'), path.join(driveRoot, 'folder', '..')],
+        root
+      );
+      assert.equal(result.copied, 0);
+      assert.equal(result.errors.length, 2);
+      const source = path.join(root, 'source.txt');
+      await fsp.writeFile(source, 'source');
+      await assert.rejects(
+        importExternal([source], path.join(root, 'missing-destination')),
+        /ENOENT/
+      );
     } finally {
       setAllowedRoots([]);
       await fsp.rm(scratch, { recursive: true, force: true });

@@ -1,5 +1,6 @@
 import { registerFsReadHandlers } from './fs-read';
 import { registerFsWriteHandlers } from './fs-write';
+import { registerFileClipboardHandlers } from './file-clipboard';
 import { registerFsRootsHandlers } from './fs-roots';
 import { registerDialogHandlers } from './dialogs';
 import { registerShellHandlers } from './shell';
@@ -30,6 +31,7 @@ export function registerIpcHandlers(appDeps: AppHandlerDeps): void {
   registerAppHandlers(appDeps);
   registerFsReadHandlers();
   registerFsWriteHandlers();
+  registerFileClipboardHandlers();
   registerFsRootsHandlers();
   registerDialogHandlers();
   registerShellHandlers();

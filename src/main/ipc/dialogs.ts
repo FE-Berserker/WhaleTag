@@ -1,7 +1,10 @@
 import { dialog } from 'electron';
+import path from 'path';
+import { assertWithinAllowedRoot } from '../allowed-roots';
 import { rememberPickedRoot } from '../known-roots';
 import { rememberPickedFile } from '../picked-sources';
 import { typedHandle } from './typed';
+import { semanticEntryEndpointFromPath } from '../semantic-relations';
 
 /**
  * Native file/folder dialog handlers (`dialog:*`). Split out of the old
@@ -35,13 +38,24 @@ async function openImageFileDialog(): Promise<string | null> {
   // Provenance for `thumbnail:setFolderThumbnail` / `setFolderBackground`:
   // this is the only way an image outside every location becomes a usable
   // source (picked-sources.ts).
-  rememberPickedFile(picked);
+  rememberPickedFile(picked, 'image-source');
   return picked;
 }
 
 export function registerDialogHandlers(): void {
   typedHandle('dialog:openDirectory', () => openDirectoryDialog());
   typedHandle('dialog:openImageFile', () => openImageFileDialog());
+
+  typedHandle('dialog:openSemanticPath', async (_event, locationRoot, kind) => {
+    assertWithinAllowedRoot(locationRoot);
+    if (kind !== 'file' && kind !== 'directory') throw new Error('Unknown semantic path kind');
+    const result = await dialog.showOpenDialog({
+      defaultPath: locationRoot,
+      properties: [kind === 'file' ? 'openFile' : 'openDirectory'],
+    });
+    if (result.canceled || !result.filePaths[0]) return null;
+    return (await semanticEntryEndpointFromPath(locationRoot, result.filePaths[0], kind)).path;
+  });
 
   typedHandle(
     'dialog:saveImage',
@@ -59,8 +73,20 @@ export function registerDialogHandlers(): void {
       // "Save image as…": the one path outside every location the renderer is
       // allowed to write to, and only because the user named it here
       // (`fs:writeBinaryFile` checks the grant, picked-sources.ts).
-      if (picked) rememberPickedFile(picked);
+      if (picked) rememberPickedFile(picked, 'image-export');
       return picked;
     }
   );
+
+  typedHandle('dialog:saveText', async (_event, defaultPath) => {
+    const result = await dialog.showSaveDialog({
+      defaultPath,
+      filters: [{ name: 'JSON', extensions: ['json'] }],
+    });
+    let picked = result.canceled || !result.filePath ? null : result.filePath;
+    if (picked && !path.extname(picked)) picked = `${picked}.json`;
+    if (picked && path.extname(picked).toLowerCase() !== '.json') throw new Error('Export path must use the .json extension');
+    if (picked) rememberPickedFile(picked, 'text-export');
+    return picked;
+  });
 }
