@@ -1,7 +1,33 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import type { KnowledgeNetwork, KnowledgeNetworkEdge } from '-/domain/knowledge-network';
-import { automaticKnowledgeFocusNodeId, effectiveIsolateHiding, isolatedKnowledgeTagCount, knowledgeNetworkTopologyKey, networkEmptyReason, normalizeNetworkPrefs, retainedNeighborhoodFocus, shouldAutoHideKnowledgeIsolates } from './networkViewState';
+import { automaticKnowledgeFocusNodeId, effectiveIsolateHiding, isolatedKnowledgeTagCount, knowledgeNetworkTopologyKey, networkEmptyReason, nextSidePanelOnSettingsClose, nextSidePanelOnSettingsToggle, normalizeNetworkPrefs, retainedNeighborhoodFocus, shouldAutoHideKnowledgeIsolates } from './networkViewState';
+
+describe('knowledge graph side column', () => {
+  it('opens the settings from a collapsed column and collapses them again', () => {
+    const collapsed = { settingsOpen: false, sideTab: 'details' } as const;
+    const opened = nextSidePanelOnSettingsToggle(collapsed);
+    assert.deepEqual(opened, { settingsOpen: true, sideTab: 'settings' });
+    assert.deepEqual(nextSidePanelOnSettingsToggle(opened), { settingsOpen: false, sideTab: 'settings' });
+  });
+
+  it('switches back to the settings from the details instead of collapsing', () => {
+    const showingDetails = { settingsOpen: true, sideTab: 'details' } as const;
+    const showingSettings = nextSidePanelOnSettingsToggle(showingDetails);
+    assert.deepEqual(showingSettings, { settingsOpen: true, sideTab: 'settings' });
+    assert.deepEqual(nextSidePanelOnSettingsToggle(showingSettings), { settingsOpen: false, sideTab: 'settings' });
+  });
+
+  it('needs only one click after an open selection was cleared and the column fell back to the default details', () => {
+    const defaultDetails = { settingsOpen: true, sideTab: 'details' } as const;
+    assert.deepEqual(nextSidePanelOnSettingsToggle(defaultDetails), { settingsOpen: true, sideTab: 'settings' });
+  });
+
+  it('keeps the selection available when the settings panel is closed', () => {
+    assert.deepEqual(nextSidePanelOnSettingsClose({ settingsOpen: true, sideTab: 'settings' }, true), { settingsOpen: true, sideTab: 'details' });
+    assert.deepEqual(nextSidePanelOnSettingsClose({ settingsOpen: true, sideTab: 'settings' }, false), { settingsOpen: false, sideTab: 'settings' });
+  });
+});
 
 describe('knowledge network view state', () => {
   it('sanitizes persisted values to the available select options', () => {

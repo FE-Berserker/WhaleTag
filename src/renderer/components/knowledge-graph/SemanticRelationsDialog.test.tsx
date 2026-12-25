@@ -108,7 +108,7 @@ describe('SemanticRelationsDialog', () => {
     assert.equal(new Set(deleted[0]).size, 120);
   });
 
-  it('keeps the batch selection when the filter changes and prunes only relations that disappear', async () => {
+  it('drops only the selected relations the filter hides and keeps the rest selected', async () => {
     const second: SemanticRelation = { ...relation, id: 'rel_2', source: { kind: 'tag', tag: 'Opera' }, updatedAt: '2026-01-02' };
     const third: SemanticRelation = { ...relation, id: 'rel_3', source: { kind: 'tag', tag: 'Jazz' }, updatedAt: '2026-01-03' };
     const view = dialog({ relations: [relation, second, third] });
@@ -118,17 +118,27 @@ describe('SemanticRelationsDialog', () => {
     assert.ok(screen.getByTestId('kg-relation-delete-selected'));
     fireEvent.change(screen.getByTestId('kg-relation-filter'), { target: { value: 'Jazz' } });
     assert.equal(screen.getAllByTestId(/^kg-relation-rel_/).length, 1);
-    assert.ok(screen.getByTestId('kg-relation-delete-selected'), 'the selection survives the filter change');
+    // Music and Opera no longer match, so a bulk delete must not be able to reach them.
+    await waitFor(() => assert.ok(screen.queryByTestId('kg-relation-delete-selected') === null, 'the hidden selections are dropped'));
     fireEvent.change(screen.getByTestId('kg-relation-filter'), { target: { value: '' } });
-    assert.equal(checked('rel_1'), true);
-    assert.equal(checked('rel_2'), true);
+    assert.equal(checked('rel_1'), false);
+    assert.equal(checked('rel_2'), false);
     assert.equal(checked('rel_3'), false);
+    // Narrowing the filter keeps every selected relation that still matches.
+    fireEvent.click(screen.getByTestId('kg-relation-select-rel_1'));
+    fireEvent.click(screen.getByTestId('kg-relation-select-rel_3'));
+    fireEvent.change(screen.getByTestId('kg-relation-filter'), { target: { value: 'Jazz' } });
+    assert.ok(screen.getByTestId('kg-relation-delete-selected'), 'the matching selection survives');
+    fireEvent.change(screen.getByTestId('kg-relation-filter'), { target: { value: '' } });
+    assert.equal(checked('rel_1'), false);
+    assert.equal(checked('rel_3'), true);
     // A relation removed elsewhere leaves the selection; the rest stays selected.
+    fireEvent.click(screen.getByTestId('kg-relation-select-rel_1'));
     view.rerender(
       <SemanticRelationsDialog
         open
         availableTags={['Music', 'Classical', 'Score']}
-        relations={[relation, third]}
+        relations={[relation]}
         mutating={false}
         onClose={() => undefined}
         onBrowse={async () => null}
@@ -137,8 +147,7 @@ describe('SemanticRelationsDialog', () => {
         onDeleteMany={async (ids) => ({ deletedIds: ids, missingIds: [] })}
       />
     );
-    await waitFor(() => assert.ok(screen.queryByTestId('kg-relation-select-rel_2') === null, 'the vanished relation is pruned'));
+    await waitFor(() => assert.ok(screen.queryByTestId('kg-relation-select-rel_3') === null, 'the vanished relation is pruned'));
     assert.equal(checked('rel_1'), true);
-    assert.equal(checked('rel_3'), false);
   });
 });

@@ -134,3 +134,28 @@ export function knowledgeNetworkTopologyKey(network: KnowledgeNetwork): string {
     network.edges.map((edge) => [edge.id, edge.source, edge.target, edge.relationType]).sort(),
   ]);
 }
+
+/** Which panel the right-hand column shows when both a selection and the settings are available. */
+export type GraphSideTab = 'settings' | 'details';
+
+export interface GraphSidePanelState {
+  settingsOpen: boolean;
+  sideTab: GraphSideTab;
+}
+
+/**
+ * What the toolbar gear does with the side column: open the settings, switch
+ * back to them when the column is showing the details (an open selection or
+ * the default details after a selection was cleared), or collapse the column
+ * when the settings are already showing. The gear is "selected" exactly while
+ * the settings are showing, so one click always reaches the highlighted state.
+ */
+export function nextSidePanelOnSettingsToggle(state: GraphSidePanelState): GraphSidePanelState {
+  if (!state.settingsOpen || state.sideTab !== 'settings') return { settingsOpen: true, sideTab: 'settings' };
+  return { ...state, settingsOpen: false };
+}
+
+/** Closing the settings from the panel: fall back to the open selection's details, or collapse the column. */
+export function nextSidePanelOnSettingsClose(state: GraphSidePanelState, hasDetails: boolean): GraphSidePanelState {
+  return hasDetails ? { ...state, sideTab: 'details' } : { ...state, settingsOpen: false };
+}

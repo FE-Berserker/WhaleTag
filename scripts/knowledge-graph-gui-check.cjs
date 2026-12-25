@@ -82,10 +82,10 @@ const MIXED_V1_ID = 'rel_mixed_v1_legacy_001';
 const MIXED_FILE_PATH = 'assets/score.txt';
 const MIXED_RENAMED_FILE_PATH = 'assets/score-renamed.txt';
 const MIXED_DIRECTORY_PATH = 'collections/classical';
-const P3_FINAL_MAIN_SHA256 = '5733e16ff687f9f0d9af7c1266197b577f53ca0d0eb9277392b5cd66bf95fd87';
-const P4_RENDERER_FILENAME = 'main.cca4fb0ef1c98090c733.js';
-const P5_RENDERER_FILENAME = 'main.1e5ea6b3753a6d0ea127.js';
-const P7_RENDERER_FILENAME = 'main.420a8ff2ece802cfa309.js';
+const P3_FINAL_MAIN_SHA256 = '0f48e812ae34e7eb45efb17dfb41fda388bda4c067ee0d323eb728f1b8685095';
+const P4_RENDERER_FILENAME = 'main.c37f1296ba5f580e46c6.js';
+const P5_RENDERER_FILENAME = 'main.c37f1296ba5f580e46c6.js';
+const P7_RENDERER_FILENAME = 'main.c37f1296ba5f580e46c6.js';
 
 const FIXTURE_FILES = [
   { name: 'A.txt', tags: ['x', 'y', '5star', 'in-progress'] },
@@ -147,10 +147,19 @@ function writeJson(filePath, value) {
 
 function treeFingerprint(root) {
   const entries = [];
+  // The fingerprint is deliberately strict (path, size, mtime, hash), so a
+  // mode that writes into the real Test root (--p1-acceptance) must never run
+  // concurrently with the read-only modes: their before/after comparison would
+  // report the other instance's temporary files as a protection violation.
+  // SQLite WAL / shm sidecars of the index exist only while some app instance
+  // has the database open (a second harness run sharing the real Test root,
+  // for example); they are not user content and are ignored here.
+  const isIndexSidecar = (name) => /\.db-(wal|shm|journal)$/i.test(name);
   const visit = (directory) => {
     const children = fs.readdirSync(directory, { withFileTypes: true })
       .sort((left, right) => left.name.localeCompare(right.name));
     for (const child of children) {
+      if (child.isFile() && isIndexSidecar(child.name)) continue;
       const absolute = path.join(directory, child.name);
       const relative = path.relative(root, absolute);
       if (child.isDirectory()) {
@@ -917,6 +926,11 @@ async function main() {
     // is strictly read-only. P1 real acceptance has explicit temporary UI
     // permission and restores List view in its mandatory cleanup; all other
     // locations are disposable fixtures.
+    // The read-only route relies on a precondition this harness must not
+    // establish itself: the real Test location already has to be on the
+    // Knowledge graph perspective. --p1-acceptance and --viewport-real switch
+    // it back to the list perspective when they finish, so run them after the
+    // read-only modes (and never concurrently with them).
     let route = alreadyOpen
       ? 'existing knowledge-graph perspective'
       : activeLocationIsReal && !REAL_GRAPH_WRITE_AUTHORIZED
@@ -925,6 +939,8 @@ async function main() {
     if (!alreadyOpen && !(activeLocationIsReal && !REAL_GRAPH_WRITE_AUTHORIZED)) {
       for (let attempt = 0; attempt < 3; attempt += 1) {
         route = await selectView('Knowledge graph');
+        // Park the pointer away from the canvas so no node is hovered on open.
+        await page.mouse.move(2, 2);
         try {
           await view.waitFor({ state: 'visible', timeout: 5_000 });
           break;
@@ -987,6 +1003,43 @@ async function main() {
   };
 
   /**
+   * Filters and exploration controls live in the graph settings: the side
+   * column panel on wide viewports, the gear popover on compact ones. A node
+   * selection or a path result swaps the side column to its details, so make
+   * the settings visible again before touching one of their controls.
+   */
+  const GRAPH_SETTINGS_TESTIDS = new Set([
+    'kg-min-weight',
+    'kg-max-tags',
+    'kg-view-mode',
+    'kg-hide-isolates',
+    'kg-explore-relations',
+    'kg-explore-endpoints',
+    'kg-explore-depth',
+  ]);
+  const graphSettingsPanel = () => page.getByTestId('kg-settings-panel');
+  const showGraphSettings = async () => {
+    if (await graphSettingsPanel().isVisible()) return 'already-visible';
+    await page.getByTestId('kg-graph-settings').click();
+    await graphSettingsPanel().waitFor({ state: 'visible', timeout: 10_000 });
+    return 'reopened';
+  };
+  const closeGraphSettings = async () => {
+    const panel = graphSettingsPanel();
+    if (!(await panel.isVisible())) return 'already-closed';
+    await panel.getByRole('button', { name: 'Close', exact: true }).click();
+    await panel.waitFor({ state: 'hidden', timeout: 10_000 });
+    return 'closed';
+  };
+  /** Copy / save / export / legacy actions sit in the toolbar overflow menu. */
+  const openGraphMoreMenu = async () => {
+    await page.getByTestId('kg-more').click();
+    const menu = page.locator('#kg-more-menu');
+    await menu.waitFor({ state: 'visible', timeout: 10_000 });
+    return menu;
+  };
+
+  /**
    * Include the testid root itself as well as descendants. This supports both a
    * native control carrying data-testid and an MUI wrapper carrying it.
    */
@@ -1001,6 +1054,7 @@ async function main() {
     accessibleOptionName = searchText,
     optionValue
   ) => {
+    if (GRAPH_SETTINGS_TESTIDS.has(testId)) await showGraphSettings();
     const combobox = roleWithin(testId, 'combobox');
     await expect(combobox).toHaveCount(1);
     const tagName = await combobox.evaluate((element) => element.tagName);
@@ -1227,7 +1281,13 @@ async function main() {
     assert.deepEqual(
       snapshot.outOfBoundsCenterIds,
       [],
-      `${label}: auto-fit must keep every node center inside ${snapshot.width}x${snapshot.height}`
+      [
+        `${label}: auto-fit must keep every node center inside ${snapshot.width}x${snapshot.height}`,
+        `viewport zoom=${JSON.stringify(snapshot.debug.optionZoom)} center=${JSON.stringify(snapshot.debug.optionCenter)}`,
+        ...snapshot.nodes
+          .filter((node) => node.centerOutside)
+          .map((node) => `${node.id}@${JSON.stringify(node.center)}`),
+      ].join('; ')
     );
   };
 
@@ -1245,6 +1305,7 @@ async function main() {
     );
 
   const setNumericControl = async (testId, value) => {
+    if (GRAPH_SETTINGS_TESTIDS.has(testId)) await showGraphSettings();
     const text = String(value);
     const native = page.locator(
       `[data-testid="${testId}"] input:not([type="hidden"]):not([aria-hidden="true"]), input[data-testid="${testId}"], select[data-testid="${testId}"]`
@@ -1616,10 +1677,13 @@ async function main() {
       const expandStartedAt = Date.now();
       await hide.click();
       const loadingWindow = await page.evaluate(() => {
-        const labels = ['Smaller', 'Larger', 'Fit to view', 'Copy to clipboard', 'Save image', 'Save image as...'];
+        // Zoom and fit stay in the toolbar; the export actions live in the
+        // more menu and are only in the DOM while that menu is open.
+        const labels = ['Smaller', 'Larger', 'Fit to view'];
         return {
           calculating: document.body.innerText.includes('Calculating ForceAtlas2 layout'),
           canvasCount: document.querySelectorAll('[data-testid="kg-graph-canvas"]').length,
+          moreMenuTrigger: Boolean(document.querySelector('[data-testid="kg-more"]')),
           controls: labels.map((label) => {
             const button = Array.from(document.querySelectorAll('button')).find(
               (candidate) => candidate.getAttribute('aria-label') === label
@@ -1635,8 +1699,32 @@ async function main() {
           assert.ok(control.present, `${control.label}: control must exist during calculation`);
           assert.equal(control.disabled, true, `${control.label}: must be disabled during calculation`);
         }
+        assert.ok(loadingWindow.moreMenuTrigger, 'more menu: trigger must exist during calculation');
       }
       saveResult();
+      if (loadingWindow.calculating) {
+        await openGraphMoreMenu();
+        const loadingMenu = await page.evaluate(() => ({
+          calculating: document.body.innerText.includes('Calculating ForceAtlas2 layout'),
+          items: ['kg-copy', 'kg-save-image', 'kg-save-image-as', 'kg-export-json'].map((id) => {
+            const item = document.querySelector(`[data-testid="${id}"]`);
+            return {
+              id,
+              present: Boolean(item),
+              disabled: item?.getAttribute('aria-disabled') === 'true' || item?.classList.contains('Mui-disabled') === true,
+            };
+          }),
+        }));
+        await page.keyboard.press('Escape');
+        await page.locator('#kg-more-menu').waitFor({ state: 'hidden' });
+        result.stressFull1000.loadingMenu = loadingMenu;
+        if (loadingMenu.calculating) {
+          for (const item of loadingMenu.items) {
+            assert.ok(item.present, `${item.id}: menu item must exist during calculation`);
+            assert.ok(item.disabled, `${item.id}: must be disabled during calculation`);
+          }
+        }
+      }
       await expect(hide).toHaveAttribute('aria-pressed', 'false');
       await expect(autoChip).toHaveCount(0);
       const expanded = await poll(
@@ -2007,16 +2095,12 @@ async function main() {
       await expect(page.getByTestId('kg-details')).toContainText(base);
     };
     const openSettings = async () => {
-      if (await page.getByTestId('kg-explore-relations').count() === 0) {
-        await page.getByRole('button', { name: 'Graph settings', exact: true }).click();
-      }
+      await showGraphSettings();
       await expect(page.getByTestId('kg-explore-relations')).toBeVisible();
     };
+    // Closing hands the side column back to the details / path panel it replaced.
     const closeSettings = async () => {
-      if (await page.getByTestId('kg-explore-relations').count() === 0) return;
-      const button = page.getByRole('button', { name: 'Graph settings', exact: true });
-      if (await button.count() === 0) return; // Wide layouts render these controls inline.
-      await button.click();
+      await closeGraphSettings();
       await expect(page.getByTestId('kg-explore-relations')).toHaveCount(0);
     };
     const setMulti = async (testId, selected, all) => {
@@ -2088,6 +2172,9 @@ async function main() {
     };
     const findPath = async (source, sourceKind, target, targetKind, direction) => {
       if (await page.getByTestId('kg-path-dialog').count() === 0) {
+        // The button lives in the side settings panel; the column shows the
+        // details / previous path panel after a selection or an earlier query.
+        await showGraphSettings();
         await page.getByTestId('kg-find-path').click();
       }
       const dialog = page.getByTestId('kg-path-dialog');
@@ -2495,7 +2582,7 @@ async function main() {
       await page.reload({ waitUntil: 'domcontentloaded' });
       await page.getByTestId('kg-graph-summary').waitFor({ state: 'visible', timeout: 45_000 });
       await selectGraphMode('semantic');
-      await expect(page.getByTestId('kg-saved-views')).toContainText(`(${expectedSavedViewCount})`);
+      await expect(page.getByTestId('kg-saved-views')).toHaveAccessibleName(`Saved views (${expectedSavedViewCount})`);
       return (await page.getByTestId('kg-graph-summary').innerText()).trim();
     };
     const openSavedViews = async () => {
@@ -2575,21 +2662,18 @@ async function main() {
         await page.getByTestId('kg-reset-exploration').click();
         await closeSavedSettings();
       }
+      await openSavedSettings();
       await expect(roleWithin('kg-explore-relations', 'combobox')).toHaveText('5 / 5 selected');
       await expect(roleWithin('kg-explore-endpoints', 'combobox')).toHaveText('3 / 3 selected');
       await expect(roleWithin('kg-explore-depth', 'combobox')).toHaveText('Full network');
+      await closeSavedSettings();
     };
     const openSavedSettings = async () => {
-      if (await page.getByTestId('kg-explore-relations').count() === 0) {
-        await page.getByRole('button', { name: 'Graph settings', exact: true }).click();
-      }
+      await showGraphSettings();
       await expect(page.getByTestId('kg-explore-relations')).toBeVisible();
     };
     const closeSavedSettings = async () => {
-      if (await page.getByTestId('kg-explore-relations').count() === 0) return;
-      const button = page.getByRole('button', { name: 'Graph settings', exact: true });
-      if (await button.count() === 0) return;
-      await button.click();
+      await closeGraphSettings();
       await expect(page.getByTestId('kg-explore-relations')).toHaveCount(0);
     };
     const setSavedFilters = async (relations, nodeKinds) => {
@@ -2657,6 +2741,7 @@ async function main() {
       await expect(input).toHaveValue(label);
     };
     const findSavedPath = async ({ source = 'Music', expectedSteps = 3, screenshotName = 'saved-path-01-dialog-directed-file-endpoint' } = {}) => {
+      await showGraphSettings();
       await page.getByTestId('kg-find-path').click();
       const dialog = page.getByTestId('kg-path-dialog');
       await expect(dialog).toBeVisible();
@@ -2746,9 +2831,14 @@ async function main() {
         .waitFor({ state: 'visible', timeout: 45_000 });
     };
     const assertSemanticControls = async (relations, nodeKinds, depth) => {
+      // Only leave the settings open when they already were: later steps
+      // assert the details / path panel the settings would have replaced.
+      const wasVisible = await graphSettingsPanel().isVisible();
+      await showGraphSettings();
       await expect(roleWithin('kg-explore-relations', 'combobox')).toHaveText(`${relations} / 5 selected`);
       await expect(roleWithin('kg-explore-endpoints', 'combobox')).toHaveText(`${nodeKinds} / 3 selected`);
       await expect(roleWithin('kg-explore-depth', 'combobox')).toHaveText(depth === 0 ? 'Full network' : `${depth} hops`);
+      if (!wasVisible) await closeGraphSettings();
     };
     const inspectPng = (filename, cssBounds) => {
       const bytes = fs.readFileSync(filename);
@@ -2915,9 +3005,10 @@ async function main() {
       };
       const jsonPath = path.join(exportDirectory, 'semantic-path-view.json');
       await armSaveDialog(jsonPath);
-      await expect(page.getByTestId('kg-export-json')).toBeVisible();
+      await openGraphMoreMenu();
       await expect(page.getByTestId('kg-export-json')).toBeEnabled();
       await page.getByTestId('kg-export-json').click();
+      await page.locator('#kg-more-menu').waitFor({ state: 'hidden' });
       await poll(async () => fs.existsSync(jsonPath) && fs.statSync(jsonPath).size > 0, 20_000, 'real JSON save dialog export');
       await page.getByText('Graph JSON exported', { exact: true }).waitFor({ state: 'visible', timeout: 10_000 });
       const exported = JSON.parse(fs.readFileSync(jsonPath, 'utf8'));
@@ -2969,8 +3060,10 @@ async function main() {
       await setSavedFilters([], []);
       await assertEmptySavedFilters();
       await waitSavedSummary(0, 0);
-      await expect(page.getByTestId('kg-export-json')).toBeVisible();
+      await openGraphMoreMenu();
       await expect(page.getByTestId('kg-export-json')).toBeDisabled();
+      await page.keyboard.press('Escape');
+      await page.locator('#kg-more-menu').waitFor({ state: 'hidden' });
       recordCapture(await capture('saved-export-02-json-disabled-empty-network'));
       await resetExploration();
       await waitSavedSummary(6, 5);
@@ -2980,11 +3073,15 @@ async function main() {
       const cssBounds = await page.getByTestId('kg-graph-canvas').boundingBox();
       assert.ok(cssBounds, 'graph canvas must have real dimensions before PNG export');
       const pngsBefore = new Set(fs.readdirSync(savedViewsFixture.fixtureRoot).filter((name) => name.toLowerCase().endsWith('.png')));
-      await page.getByRole('button', { name: 'Save image', exact: true }).click();
+      await openGraphMoreMenu();
+      await page.getByTestId('kg-save-image').click();
+      await page.locator('#kg-more-menu').waitFor({ state: 'hidden' });
       const directPng = await waitForNewFile(savedViewsFixture.fixtureRoot, (name) => name.toLowerCase().endsWith('.png'), pngsBefore);
       const saveAsPath = path.join(exportDirectory, 'semantic-path-view.png');
       await armSaveDialog(saveAsPath);
-      await page.getByRole('button', { name: 'Save image as...', exact: true }).click();
+      await openGraphMoreMenu();
+      await page.getByTestId('kg-save-image-as').click();
+      await page.locator('#kg-more-menu').waitFor({ state: 'hidden' });
       await poll(async () => fs.existsSync(saveAsPath) && fs.statSync(saveAsPath).size > 0, 20_000, 'real PNG Save image as export');
       acceptance.pngExports = [inspectPng(directPng, cssBounds), inspectPng(saveAsPath, cssBounds)];
       const dialogCalls = await app.evaluate(() => globalThis.__p5SaveDialogCalls);
@@ -3213,7 +3310,10 @@ async function main() {
       await warning.waitFor({ state: 'visible', timeout: 10_000 });
       const warningText = await warning.textContent();
       recordCapture(await capture('saved-missing-01-apply-warning'));
-      await expect(page.getByTestId('kg-details')).toContainText('Explore the network');
+      // The focus did not survive, so the side column falls back to the graph
+      // settings page instead of mounting an empty details placeholder.
+      await expect(page.getByTestId('kg-details')).toHaveCount(0);
+      await expect(page.getByTestId('kg-settings-panel')).toBeVisible();
       await expect(page.getByTestId('kg-path-panel')).toHaveCount(0);
       const chart = await readChartSnapshot();
       assert.equal(chart.nodes.length, 4);
@@ -3429,7 +3529,7 @@ async function main() {
       activeLocationIsReal = false;
       await openKnowledgeGraph();
       await selectGraphMode('semantic');
-      await expect(page.getByTestId('kg-saved-views')).toContainText('(20)');
+      await expect(page.getByTestId('kg-saved-views')).toHaveAccessibleName('Saved views (20)');
       assert.deepEqual(await readSavedDocument(), originalBefore, 'cross-location import must not alter the source location collection');
       acceptance.crossLocation = {
         from: savedViewsFixture.fixtureRoot,
@@ -3655,7 +3755,10 @@ async function main() {
       assert.ok(cooccurrence.nodes.every((node) => node.kind === 'tag'));
       assert.ok(cooccurrence.edges.every((edge) => edge.kind === 'cooccurrence'));
       await expect(page.getByTestId('kg-saved-views')).toBeVisible();
+      await openGraphMoreMenu();
       await expect(page.getByTestId('kg-export-json')).toBeEnabled();
+      await page.keyboard.press('Escape');
+      await page.locator('#kg-more-menu').waitFor({ state: 'hidden' });
       await page.getByRole('button', { name: 'Fit to view', exact: true }).click();
       await page.waitForTimeout(650);
       const cooccurrenceCapture = await captureResponsive('saved-visual-05-dark-1024-cooccurrence', false);
@@ -3959,10 +4062,15 @@ async function main() {
 
       await dialog.getByTestId('kg-relation-filter').fill('Bulk');
       await expect(dialog.getByText('236 of 240 relationships match', { exact: true })).toBeVisible();
-      await expect(dialog.getByText(/^\d+ selected$/)).toHaveCount(0);
+      // "What is selected is what can be seen": narrowing the filter keeps every
+      // selection that still matches instead of clearing the whole selection.
+      // 96 of the 100 selected relations match "Bulk"; the four missing-endpoint
+      // relations of the fixture do not and leave the selection.
+      await expect(dialog.getByText('96 selected', { exact: true })).toBeVisible();
       await expectRows(dialog, 50, 'bulk-rel-238');
-      await dialog.getByTestId('kg-relation-select-page').click();
-      await expect(dialog.getByText('50 selected', { exact: true })).toBeVisible();
+      // Every row of the filtered first page is already selected, so the page
+      // checkbox stays checked and only the filtered set is added.
+      await expect(dialog.getByTestId('kg-relation-select-page')).toBeChecked();
       await dialog.getByTestId('kg-relation-select-filtered').click();
       await expect(dialog.getByText('236 selected', { exact: true })).toBeVisible();
       recordCapture(await capture('p7-bulk-236-filtered-selected'));
@@ -4011,7 +4119,7 @@ async function main() {
       acceptance.batch = {
         filter: 'Bulk',
         filteredCount: 236,
-        selectedPageCount: 50,
+        keptAfterFilter: 96,
         selectedAllFiltered: true,
         candidateCount: 236,
         ipcCalls: calls,
@@ -4107,7 +4215,7 @@ async function main() {
         async () => {
           if (!fs.existsSync(wrelPath)) return null;
           const document = JSON.parse(fs.readFileSync(wrelPath, 'utf8'));
-          return document.version === 1 && document.relations.length === expectedCount
+          return document.version === 2 && document.relations.length === expectedCount
             ? document
             : null;
         },
@@ -4695,9 +4803,10 @@ async function main() {
         const stressWrelBefore = fileFingerprint(mixedStressFixture.wrelPath);
         const graphShot = await capture('mixed-stress-02-1000-nodes-2988-edges');
         await openManageRelations();
-        await expect(page.getByTestId('kg-relation-list').locator(':scope > li[data-testid^="kg-relation-"]')).toHaveCount(200);
+        // The manager opens on its default 50-row page, not on the whole document.
+        await expect(page.getByTestId('kg-relation-list').locator(':scope > li[data-testid^="kg-relation-"]')).toHaveCount(50);
         const rows = await page.getByTestId('kg-relation-list').evaluate((list) => Array.from(list.children).filter((child) => child.getAttribute('data-testid')?.startsWith('kg-relation-')).length);
-        assert.equal(rows, 200);
+        assert.equal(rows, 50);
         const managerShot = await capture('mixed-stress-03-manager-200-rows');
         // The relation manager intentionally filters its displayed basename,
         // not the hidden relative parent path.
@@ -4947,7 +5056,7 @@ async function main() {
         async () => {
           const document = JSON.parse(fs.readFileSync(wrelPath, 'utf8'));
           const edited = document.relations.find((relation) => relation.id === related.id);
-          return edited?.sourceTag === 'Classical' && edited.targetTag === 'Score' && edited.type === 'related'
+          return edited?.source?.tag === 'Classical' && edited.target?.tag === 'Score' && edited.type === 'related'
             ? document
             : null;
         },
@@ -5108,6 +5217,7 @@ async function main() {
       assert.equal(chart.nodes.length, 3, 'isolated default co-occurrence must retain all three tags');
       assert.equal(chart.edges.length, 2, 'isolated default co-occurrence must retain its two inferred edges');
       assert.ok(chart.edges.every((edge) => edge.kind === 'cooccurrence'));
+      await showGraphSettings();
       await expect(page.getByTestId('kg-min-weight')).toBeVisible();
       await expect(page.getByTestId('kg-max-tags')).toBeVisible();
       const screenshot = await capture('semantic-final-01-default-cooccurrence-regression');
@@ -5122,12 +5232,17 @@ async function main() {
     await step('semantic-default-details-and-cooccurrence-toggle', async () => {
       await selectGraphMode('semantic');
       await page.getByTestId('kg-manage-relations').waitFor({ state: 'visible' });
+      // Closing the settings page leaves the wide side column on the details
+      // placeholder, which carries the semantic explanation and the relations
+      // entry point even when nothing is selected.
+      await closeGraphSettings();
       const details = page.getByTestId('kg-details');
       await details.waitFor({ state: 'visible' });
-      await expect(details).toContainText('This view shows only the tag relationships you author explicitly');
+      await expect(details).toContainText('This view shows only the relationships you author explicitly');
       await expect(details.getByRole('button', { name: 'Manage relations', exact: true })).toBeVisible();
       const screenshot = await capture('semantic-final-02-default-semantic-details');
       await selectGraphMode('cooccurrence');
+      await showGraphSettings();
       await expect(page.getByTestId('kg-min-weight')).toBeVisible();
       return { detailsVisible: true, cooccurrenceToggle: true, screenshot: screenshot.file };
     });
@@ -5153,6 +5268,8 @@ async function main() {
       await addDialog.getByRole('button', { name: 'Add', exact: true }).click();
       await addDialog.waitFor({ state: 'hidden' });
       await page.getByRole('button', { name: /Knowledge Graph semantic stress/ }).click();
+      // Let the location switch settle before probing for the graph or the file.
+      await delay(2_000);
       await page.getByTitle('stress.txt', { exact: true })
         .or(page.getByTestId('kg-graph-canvas'))
         .first()
@@ -5182,7 +5299,7 @@ async function main() {
       assert.ok(chart.edges.every((edge) => edge.kind === 'semantic'));
       assert.deepEqual(chart.missingCenterIds, [], 'worker layout must provide every displayed node coordinate');
       assertAutoFit(chart, 'semantic stress graph');
-      await expect(page.getByTestId('kg-graph-summary')).toHaveText(/1,?000 tags · 3,?000 semantic relationships/);
+      await expect(page.getByTestId('kg-graph-summary')).toHaveText(/1,?000 nodes · 3,?000 semantic relationships/);
       const hiddenChip = page.locator('.MuiChip-root').filter({ hasText: /200.*600|600.*200/ });
       await expect(hiddenChip).toHaveCount(1);
       const graphScreenshot = await capture('semantic-stress-01-capped-worker-layout');
@@ -5194,8 +5311,8 @@ async function main() {
       const list = page.getByTestId('kg-relation-list');
       await list.waitFor({ state: 'visible', timeout: 30_000 });
       const rows = list.locator('li');
-      await expect(rows).toHaveCount(200, { timeout: 30_000 });
-      await expect(dialog).toContainText(/Showing the first 200 of 3,?600 matches/);
+      await expect(rows).toHaveCount(50, { timeout: 30_000 });
+      await expect(dialog).toContainText(/1–50 of 3,?600/);
       const managerReadyMs = Date.now() - managerStartedAt;
       const managerScreenshot = await capture('semantic-stress-02-manager-200-row-cap');
       const filter = page.getByTestId('kg-relation-filter');
@@ -5209,11 +5326,13 @@ async function main() {
       await expect(dialog).not.toContainText('Showing the first 200');
       const filterScreenshot = await capture('semantic-stress-03-manager-filter-six-matches');
       await closeRelationsDialog();
+      await closeGraphSettings();
       const defaultDetails = page.getByTestId('kg-details');
-      await expect(defaultDetails).toContainText('This view shows only the tag relationships you author explicitly');
+      await expect(defaultDetails).toContainText('This view shows only the relationships you author explicitly');
       await expect(defaultDetails.getByRole('button', { name: 'Manage relations', exact: true })).toBeVisible();
       const defaultDetailsScreenshot = await capture('semantic-stress-04-default-semantic-details');
       await selectGraphMode('cooccurrence');
+      await showGraphSettings();
       await expect(page.getByTestId('kg-min-weight')).toBeVisible();
       await expect(page.getByTestId('kg-graph-summary')).toContainText('0 tags');
       const cooccurrenceScreenshot = await capture('semantic-stress-05-default-cooccurrence-toggle');
@@ -5334,6 +5453,8 @@ async function main() {
       const before = await readChartSnapshot();
       const beforeIsolates = isolatedTagIds(before);
       assert.ok(beforeIsolates.includes('tag:3star'), 'real Test root must include isolated 3star');
+      // Clearing the selection leaves the side column on the default details.
+      await showGraphSettings();
       const hide = page.getByTestId('kg-hide-isolates');
       await expect(hide).toHaveAttribute('aria-pressed', 'false');
       await hide.click();
@@ -5372,6 +5493,7 @@ async function main() {
       await openKnowledgeGraph();
       await delay(6_500);
       await waitForStableGraph();
+      await showGraphSettings();
       await expect(roleWithin('kg-view-mode', 'combobox')).toContainText('1-hop neighborhood');
       await expect(page.getByTestId('kg-hide-isolates')).toHaveAttribute('aria-pressed', 'true');
       const storedPrefs = await page.evaluate(() => {
@@ -5634,7 +5756,8 @@ async function main() {
 
     await step('p1-narrow-settings-three-selects', async () => {
       const viewport = await setContentSize(720, 480);
-      await page.getByRole('button', { name: 'Graph settings', exact: true }).click();
+      // 720px is a compact layout: the gear opens the settings popover.
+      assert.equal(await showGraphSettings(), 'reopened', 'compact layouts start with the settings popover closed');
       const popover = page.locator('.MuiPopover-root').filter({
         has: page.getByTestId('kg-view-mode'),
       });
@@ -5873,11 +5996,11 @@ async function main() {
     if (STRESS) {
       await step('stress-1000-node-reduced-motion', async () => {
         await setNumericControl('kg-max-tags', 0);
+        // The worker layout only runs once the auto-hidden isolates are shown again.
+        await page.getByTestId('kg-show-isolates').click({ timeout: 15_000 });
         const performance = page.getByTestId('kg-performance-mode');
         await performance.waitFor({ state: 'visible', timeout: 60_000 });
-        await expect(performance).toContainText(
-          'Large graph: labels and layout animation reduced'
-        );
+        await expect(performance).toContainText('ForceAtlas2');
         const summary = await poll(
           async () => {
             const text = await page.getByTestId('kg-graph-summary').textContent();
@@ -5970,13 +6093,14 @@ async function main() {
 
         // Closing details must clear both selection and expanded entry nodes.
         await details.getByRole('button', { name: 'Clear selection', exact: true }).click();
-        // Wide layouts keep the details panel mounted as "Explore the network";
-        // only compact layouts remove the overlay from the DOM.
+        // The settings panel is closed in this flow, so wide layouts keep the
+        // details panel mounted as the "Explore the network" placeholder; only
+        // compact layouts remove the overlay from the DOM.
         await expect(details.getByText('x', { exact: true })).toHaveCount(0);
         await expect(details).toContainText('Explore the network');
         await expect(page.getByTestId('kg-expanded-entry-list')).toHaveCount(0);
         const afterClose = await waitForStableGraph();
-        assert.equal(afterClose.summaryNumbers[2], 0);
+        assert.equal(afterClose.summaryNumbers[2] ?? 0, 0);
         const clearedScreenshot = await capture('03c-expanded-entries-cleared');
 
         // Re-establish x for the following relationship-list check.
@@ -6093,7 +6217,9 @@ async function main() {
         // pretending that an unsupported value of two is available.
         const maxMode = await setNumericControl('kg-max-tags', 20);
         const maxState = await readGraphState();
-        assert.deepEqual(maxState.summaryNumbers, minState.summaryNumbers.slice(0, 2).concat(0));
+        // The summary carries no hidden count any more (that moved to the
+        // conditional "hidden" chip), so the two numbers must be unchanged.
+        assert.deepEqual(maxState.summaryNumbers, minState.summaryNumbers.slice(0, 2));
         await capture('09-max-tags-20');
         await page.getByTestId('kg-relayout').click();
         await waitForStableGraph();
@@ -6105,9 +6231,9 @@ async function main() {
       });
 
       await step('legacy-xyflow-and-network-roundtrip', async () => {
-        await page
-          .getByRole('button', { name: 'Legacy graph', exact: true })
-          .click();
+        // The legacy radial graph lives in the toolbar overflow menu.
+        await openGraphMoreMenu();
+        await page.getByTestId('kg-use-legacy').click();
         const useNetwork = page.getByTestId('kgUseNetwork');
         await useNetwork.waitFor({ state: 'visible', timeout: 30_000 });
         await page.locator('.react-flow').waitFor({ state: 'visible', timeout: 30_000 });

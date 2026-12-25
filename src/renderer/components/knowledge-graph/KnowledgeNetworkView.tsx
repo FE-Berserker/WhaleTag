@@ -1,14 +1,19 @@
 import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
+import type { MouseEvent as ReactMouseEvent } from 'react';
 import {
   Alert,
   Autocomplete,
   Box,
+  Badge,
   Button,
   Chip,
   Divider,
   FormControl,
   IconButton,
   InputLabel,
+  ListItemIcon,
+  ListItemText,
+  Menu,
   MenuItem,
   Paper,
   Popover,
@@ -27,11 +32,13 @@ import AccountTreeIcon from '@mui/icons-material/AccountTree';
 import AddLinkIcon from '@mui/icons-material/AddLink';
 import BookmarkIcon from '@mui/icons-material/Bookmark';
 import CenterFocusStrongIcon from '@mui/icons-material/CenterFocusStrong';
+import CloseIcon from '@mui/icons-material/Close';
 import ContentCopyIcon from '@mui/icons-material/ContentCopy';
 import DataObjectIcon from '@mui/icons-material/DataObject';
 import DownloadIcon from '@mui/icons-material/Download';
 import FitScreenIcon from '@mui/icons-material/FitScreen';
 import HistoryIcon from '@mui/icons-material/History';
+import MoreHorizIcon from '@mui/icons-material/MoreHoriz';
 import RestartAltIcon from '@mui/icons-material/RestartAlt';
 import SaveAsIcon from '@mui/icons-material/SaveAs';
 import TuneIcon from '@mui/icons-material/Tune';
@@ -73,6 +80,7 @@ import {
   setKnowledgeGraphViewport,
 } from './graphRuntime';
 import { KnowledgeGraphDetails } from './KnowledgeGraphDetails';
+import { KnowledgeGraphSidePanel } from './KnowledgeGraphSidePanel';
 import { SemanticExplorationControls } from './SemanticExplorationControls';
 import { SemanticPathDialog, type SemanticPathQuery } from './SemanticPathDialog';
 import { SemanticPathPanel } from './SemanticPathPanel';
@@ -102,7 +110,10 @@ import {
   NETWORK_TAG_LIMITS,
   type NetworkPrefs,
   effectiveIsolateHiding,
+  type GraphSidePanelState,
   networkEmptyReason,
+  nextSidePanelOnSettingsClose,
+  nextSidePanelOnSettingsToggle,
   knowledgeNetworkTopologyKey,
   normalizeNetworkPrefs,
   retainedNeighborhoodFocus,
@@ -164,6 +175,9 @@ function KnowledgeNetworkViewContent({ data, onUseLegacy }: { data: FileCellData
   const [chartEpoch, setChartEpoch] = useState(0);
   const [notice, setNotice] = useState<string | null>(null);
   const [settingsAnchor, setSettingsAnchor] = useState<HTMLElement | null>(null);
+  // Wide layouts keep the settings in the side column; a selection takes it over until the gear brings them back.
+  const [graphSidePanel, setGraphSidePanel] = useState<GraphSidePanelState>({ settingsOpen: true, sideTab: 'settings' });
+  const [moreAnchor, setMoreAnchor] = useState<HTMLElement | null>(null);
   const [showLargeGraphIsolates, setShowLargeGraphIsolates] = useState(false);
   const [showFullLargeGraphSelection, setShowFullLargeGraphSelection] = useState(false);
   const [layoutEpoch, setLayoutEpoch] = useState(0);
@@ -350,6 +364,7 @@ function KnowledgeNetworkViewContent({ data, onUseLegacy }: { data: FileCellData
     setShowFullLargeGraphSelection(false);
     setSelectedEdgeId(null);
     setSelectedNodeId(id);
+    if (id) setGraphSidePanel((current) => ({ ...current, sideTab: 'details' }));
     const node = id ? filteredNetwork.nodes.find((candidate) => candidate.id === id) : null;
     setSearch(node?.label ?? '');
     if (id?.startsWith('tag:') && expandedTag && id !== `tag:${expandedTag}`) {
@@ -363,6 +378,7 @@ function KnowledgeNetworkViewContent({ data, onUseLegacy }: { data: FileCellData
     const edge = id ? filteredNetwork.edges.find((candidate) => candidate.id === id) ?? null : null;
     setSelectedNodeId((current) => retainedNeighborhoodFocus(current, edge, graphMode === 'cooccurrence' && neighborhoodMode));
     setSelectedEdgeId(id);
+    if (id) setGraphSidePanel((current) => ({ ...current, sideTab: 'details' }));
     setSearch('');
   }, [filteredNetwork.edges, graphMode, neighborhoodMode]);
 
@@ -591,6 +607,7 @@ function KnowledgeNetworkViewContent({ data, onUseLegacy }: { data: FileCellData
     setShowFullLargeGraphSelection(false);
     setShowLargeGraphIsolates(false);
     setPathQuery(path);
+    if (path) setGraphSidePanel((current) => ({ ...current, sideTab: 'details' }));
     setSavedViewsOpen(false);
     setNotice(t(unavailable ? 'kgSavedViewUnavailable' : 'kgSavedViewApplied', { name: view.name }));
   };
@@ -627,8 +644,7 @@ function KnowledgeNetworkViewContent({ data, onUseLegacy }: { data: FileCellData
     viewportRef.current = setKnowledgeGraphViewport(chart, { ...viewport, zoom: next });
   };
 
-  const fitGraph = useCallback(() => {
-    cancelAutoFit();
+  const applyFit = useCallback((options?: { pin?: boolean }) => {
     const chart = chartRef.current?.getEchartsInstance();
     if (!chart) return;
     // Selection changes emphasis only. Fit always uses the complete displayed
@@ -638,8 +654,12 @@ function KnowledgeNetworkViewContent({ data, onUseLegacy }: { data: FileCellData
     if (!viewport) return;
     const fit = calculateKnowledgeGraphFit(points, chart.getWidth(), chart.getHeight(), viewport.zoom);
     if (!fit) return;
-    viewportRef.current = setKnowledgeGraphViewport(chart, fit);
-  }, [cancelAutoFit]);
+    viewportRef.current = setKnowledgeGraphViewport(chart, fit, options);
+  }, []);
+  const fitGraph = useCallback(() => {
+    cancelAutoFit();
+    applyFit();
+  }, [applyFit, cancelAutoFit]);
 
   const graphReady = !usesAntvLayout || (antvLayout.status === 'ready' && !!antvLayout.positions);
   const graphControlsDisabled = displayNetwork.nodes.length === 0 || !graphReady;
@@ -648,13 +668,22 @@ function KnowledgeNetworkViewContent({ data, onUseLegacy }: { data: FileCellData
     cancelAutoFit();
     if (loading || !graphReady || displayNetwork.nodes.length === 0) return undefined;
     // Force layout and the details-panel resize can both outlive the first
-    // paint. A second pass fits the settled positions; either is cancelled as
-    // soon as the user pans, zooms, or explicitly chooses a viewport.
-    autoFitTimersRef.current = [900, 2500].map((delay) => window.setTimeout(() => {
-      fitGraph();
+    // paint. The first pass only fits, so a force layout that is still
+    // settling keeps moving; the second pass fits the settled positions and
+    // pins them, so later zooms, saved views and reveal do not reshuffle the
+    // graph. Either pass is cancelled as soon as the user pans, zooms, or
+    // explicitly chooses a viewport.
+    // The passes must not cancel each other: they call applyFit directly,
+    // whereas fitGraph (the toolbar button) cancels whatever is still pending.
+    const passes: Array<{ delay: number; pin: boolean }> = [
+      { delay: 900, pin: false },
+      { delay: 2500, pin: true },
+    ];
+    autoFitTimersRef.current = passes.map(({ delay, pin }) => window.setTimeout(() => {
+      applyFit({ pin });
     }, delay));
     return cancelAutoFit;
-  }, [displayTopologyKey, chartEpoch, displayNetwork.nodes.length, fitGraph, cancelAutoFit, loading, graphReady]);
+  }, [displayTopologyKey, chartEpoch, displayNetwork.nodes.length, applyFit, cancelAutoFit, loading, graphReady]);
 
   const hiddenNodeCount = graphMode === 'semantic' ? filteredNetwork.hiddenTagCount : displayNetwork.hiddenTagCount;
   const hiddenRelationCount = graphMode === 'semantic' ? filteredNetwork.hiddenEdgeCount : displayNetwork.hiddenEdgeCount;
@@ -687,7 +716,7 @@ function KnowledgeNetworkViewContent({ data, onUseLegacy }: { data: FileCellData
 
   const limitControls = (
     <>
-      {graphMode === 'cooccurrence' && <FormControl size="small" sx={{ minWidth: 112 }}>
+      <FormControl size="small" fullWidth>
         <InputLabel id="kg-min-weight-label">{t('kgMinWeight')}</InputLabel>
         <Select
           labelId="kg-min-weight-label"
@@ -698,21 +727,8 @@ function KnowledgeNetworkViewContent({ data, onUseLegacy }: { data: FileCellData
         >
           {NETWORK_MIN_WEIGHTS.map((value) => <MenuItem key={value} value={value}>≥ {value}</MenuItem>)}
         </Select>
-      </FormControl>}
-      {graphMode === 'cooccurrence' && <FormControl size="small" sx={{ minWidth: 132 }}>
-        <InputLabel id="kg-view-mode-label">{t('kgViewMode')}</InputLabel>
-        <Select
-          labelId="kg-view-mode-label"
-          label={t('kgViewMode')}
-          value={neighborhoodMode ? 'neighborhood' : 'full'}
-          data-testid="kg-view-mode"
-          onChange={(event) => setNeighborhoodMode(event.target.value === 'neighborhood')}
-        >
-          <MenuItem value="full">{t('kgFullNetwork')}</MenuItem>
-          <MenuItem value="neighborhood">{t('kgNeighborhood')}</MenuItem>
-        </Select>
-      </FormControl>}
-      {graphMode === 'cooccurrence' && <FormControl size="small" sx={{ minWidth: 112 }}>
+      </FormControl>
+      <FormControl size="small" fullWidth>
         <InputLabel id="kg-max-tags-label">{t('kgMaxTags')}</InputLabel>
         <Select
           labelId="kg-max-tags-label"
@@ -725,8 +741,24 @@ function KnowledgeNetworkViewContent({ data, onUseLegacy }: { data: FileCellData
             <MenuItem key={value} value={value}>{value === 0 ? t('kgAllTags') : value}</MenuItem>
           ))}
         </Select>
-      </FormControl>}
+      </FormControl>
     </>
+  );
+
+  const viewScopeControl = (
+    <FormControl size="small" fullWidth>
+      <InputLabel id="kg-view-mode-label">{t('kgViewMode')}</InputLabel>
+      <Select
+        labelId="kg-view-mode-label"
+        label={t('kgViewMode')}
+        value={neighborhoodMode ? 'neighborhood' : 'full'}
+        data-testid="kg-view-mode"
+        onChange={(event) => setNeighborhoodMode(event.target.value === 'neighborhood')}
+      >
+        <MenuItem value="full">{t('kgFullNetwork')}</MenuItem>
+        <MenuItem value="neighborhood">{t('kgNeighborhood')}</MenuItem>
+      </Select>
+    </FormControl>
   );
 
   const categoryControls = (
@@ -786,15 +818,105 @@ function KnowledgeNetworkViewContent({ data, onUseLegacy }: { data: FileCellData
     />
   );
 
+  const hasDetailsSelection = !!(selectedNode || selectedEdge);
+  // A selection or a path result always owns the column; the settings only
+  // claim it while they are open and the user has not switched to the details.
+  const contextualPanel = !!(pathQuery || hasDetailsSelection);
+  // Wide layouts keep the column (details when the settings are closed); only
+  // compact layouts drop it until something is selected.
+  const showSideColumn = !compact || hasSelection;
+  const settingsPanelShowing = !compact && graphSidePanel.settingsOpen && graphSidePanel.sideTab === 'settings';
+  const settingsVisible = compact ? !!settingsAnchor : settingsPanelShowing;
+  // Status chips carry actions that apply to the canvas (show isolates, show
+  // the full network), so they stay in reach whatever the side column shows:
+  // a row under the toolbar on compact layouts, an overlay in the canvas
+  // bottom-left corner on wide ones. They never depend on the settings panel.
+  const hasStatusNotices = autoHideIsolates
+    || ((graphMode !== 'cooccurrence' || !neighborhoodMode) && !!autoFocusNodeId)
+    || hiddenCount > 0
+    || !!displayNetwork.edgeScanTruncated
+    || displayNetwork.hiddenFileCount > 0
+    || (graphMode === 'cooccurrence' && neighborhoodMode);
+
+  const toggleSettings = (event: ReactMouseEvent<HTMLElement>) => {
+    if (compact) {
+      setSettingsAnchor(event.currentTarget);
+      return;
+    }
+    setGraphSidePanel((current) => nextSidePanelOnSettingsToggle(current));
+  };
+  const closeSettings = () => setGraphSidePanel((current) => nextSidePanelOnSettingsClose(current, contextualPanel));
+
+  const statusNotices = (
+    <>
+      {graphMode === 'cooccurrence' && neighborhoodMode && !selectedNode && (
+        <Chip size="small" color="info" variant="outlined" data-testid="kg-neighborhood-hint" label={t('kgNeighborhoodHint')} />
+      )}
+      {graphMode === 'cooccurrence' && neighborhoodMode && selectedNode && (
+        <Chip size="small" color="primary" variant="outlined" data-testid="kg-neighborhood-status" label={t('kgNeighborhoodStatus', { visible: displayTagCount, total: tagNodes.length })} />
+      )}
+      {autoHideIsolates && (
+        <>
+          <Chip size="small" color="primary" variant="outlined" data-testid="kg-auto-isolates" label={t('kgAutoHiddenIsolates', { count: autoHiddenIsolateCount })} />
+          <Button size="small" data-testid="kg-show-isolates" onClick={showIsolates}>{t('kgShowIsolates')}</Button>
+        </>
+      )}
+      {(graphMode !== 'cooccurrence' || !neighborhoodMode) && autoFocusNodeId && (
+        <>
+          <Chip size="small" color="primary" variant="outlined" data-testid="kg-auto-focus" label={t('kgAutoFocus')} />
+          <Button size="small" data-testid="kg-show-full-network" onClick={() => setShowFullLargeGraphSelection(true)}>
+            {t('kgShowFullNetwork')}
+          </Button>
+        </>
+      )}
+      {hiddenCount > 0 && (
+        <Chip size="small" color="warning" variant="outlined" label={t(graphMode === 'semantic' ? 'kgSemanticHiddenSummary' : 'kgHiddenSummary', { tags: hiddenNodeCount, nodes: hiddenNodeCount, edges: hiddenRelationCount })} />
+      )}
+      {displayNetwork.edgeScanTruncated && <Chip size="small" color="warning" variant="outlined" label={t('kgEdgeScanTruncated')} />}
+      {displayNetwork.hiddenFileCount > 0 && <Chip size="small" color="warning" variant="outlined" label={t('kgHiddenFiles', { count: displayNetwork.hiddenFileCount })} />}
+    </>
+  );
+
+  const settingsContent = (
+    <Stack spacing={2}>
+      <Box>
+        <Typography variant="overline" component="div" color="text.secondary">{t(graphMode === 'semantic' ? 'kgSettingsExplore' : 'kgSettingsFilters')}</Typography>
+        <Stack spacing={1} sx={{ mt: 0.5 }}>
+          {graphMode === 'semantic' && semanticExplorationControls}
+          {graphMode === 'cooccurrence' && categoryControls}
+          {graphMode === 'cooccurrence' && limitControls}
+          {graphMode === 'cooccurrence' && isolateControl}
+        </Stack>
+      </Box>
+      {graphMode === 'cooccurrence' && (
+        <Box>
+          <Typography variant="overline" component="div" color="text.secondary">{t('kgSettingsExplore')}</Typography>
+          <Box sx={{ mt: 0.5 }}>{viewScopeControl}</Box>
+        </Box>
+      )}
+      <Divider />
+      <Box>
+        <Typography variant="caption" color="text.secondary" component="div">
+          {t(graphMode === 'semantic' ? 'kgSemanticExplanation' : 'kgCooccurrenceExplanation')}
+        </Typography>
+        {graphMode === 'semantic' && currentLocation?.isReadOnly !== true && (
+          <Button size="small" variant="outlined" startIcon={<AddLinkIcon />} sx={{ mt: 1.5 }} onClick={() => setRelationsOpen(true)}>
+            {t('kgRelManage')}
+          </Button>
+        )}
+      </Box>
+    </Stack>
+  );
+
   return (
     <Box data-testid="knowledge-graph-view" sx={{ height: '100%', minHeight: 0, display: 'flex', flexDirection: 'column', bgcolor: 'background.default' }}>
       <Paper square elevation={0} sx={{ borderBottom: 1, borderColor: 'divider', px: 1.5, py: 1 }}>
-        <Stack direction="row" spacing={1} useFlexGap sx={{ alignItems: 'center', flexWrap: 'wrap' }}>
-          <Stack direction="row" spacing={1} sx={{ alignItems: 'center', mr: 'auto', minWidth: { xs: 150, sm: 180, lg: 210 } }}>
+        <Stack direction="row" spacing={0.75} useFlexGap sx={{ alignItems: 'center', flexWrap: 'wrap', rowGap: 0.75 }}>
+          <Stack direction="row" spacing={1} sx={{ alignItems: 'center', mr: 'auto', minWidth: 0, flex: '1 1 96px' }}>
             <AccountTreeIcon color="primary" />
-            <Box>
-              <Typography variant="subtitle1" sx={{ fontWeight: 650, lineHeight: 1.2 }}>{t('knowledgeGraph')}</Typography>
-              <Typography variant="caption" color="text.secondary" data-testid="kg-graph-summary">
+            <Box sx={{ minWidth: 0 }}>
+              <Typography variant="subtitle1" sx={{ fontWeight: 650, lineHeight: 1.2 }} noWrap>{t('knowledgeGraph')}</Typography>
+              <Typography variant="caption" color="text.secondary" data-testid="kg-graph-summary" component="div" noWrap>
                 {networkSummary}
               </Typography>
             </Box>
@@ -802,7 +924,7 @@ function KnowledgeNetworkViewContent({ data, onUseLegacy }: { data: FileCellData
 
           <Autocomplete
             size="small"
-            sx={{ width: { xs: 160, sm: 200, lg: 220 } }}
+            sx={{ width: { xs: 160, sm: 200, lg: 200 } }}
             options={filteredNetwork.nodes}
             value={selectedNode}
             inputValue={search}
@@ -843,72 +965,75 @@ function KnowledgeNetworkViewContent({ data, onUseLegacy }: { data: FileCellData
             </Select>
           </FormControl>
 
-          {!compact && limitControls}
           {graphMode === 'semantic' && (
             <Tooltip title={currentLocation?.isReadOnly ? t('kgRelReadOnly') : t('kgRelManage')}>
               <span>
-                <Button
+                <IconButton
                   size="small"
-                  variant="outlined"
-                  startIcon={<AddLinkIcon />}
+                  aria-label={t('kgRelManage')}
                   data-testid="kg-manage-relations"
                   disabled={currentLocation?.isReadOnly === true || semanticRelations.status !== 'ready'}
                   onClick={() => setRelationsOpen(true)}
                 >
-                  {t('kgRelManage')}
-                </Button>
+                  <AddLinkIcon />
+                </IconButton>
               </span>
             </Tooltip>
           )}
 
-          <Tooltip title={t('kgResetFocus')}><span><IconButton size="small" aria-label={t('kgResetFocus')} data-testid="kg-reset-focus" disabled={!hasSelection} onClick={resetFocus}><CenterFocusStrongIcon /></IconButton></span></Tooltip>
-          <Tooltip title={t('kgRelayout')}><span><IconButton size="small" aria-label={t('kgRelayout')} data-testid="kg-relayout" disabled={displayNetwork.nodes.length === 0 || (usesAntvLayout && antvLayout.status === 'calculating')} onClick={() => { viewportRef.current = null; setChartEpoch((value) => value + 1); if (usesAntvLayout) setLayoutEpoch((value) => value + 1); if (graphMode === 'semantic') semanticPaths.reload(); }}><RestartAltIcon /></IconButton></span></Tooltip>
-          {compact && <Tooltip title={t('kgGraphSettings')}><IconButton size="small" aria-label={t('kgGraphSettings')} onClick={(event) => setSettingsAnchor(event.currentTarget)}><TuneIcon /></IconButton></Tooltip>}
-          <Tooltip title={t('kgSavedViews')}><Button size="small" startIcon={<BookmarkIcon />} data-testid="kg-saved-views" onClick={() => setSavedViewsOpen(true)}>{t('kgSavedViews')} ({savedViews.length})</Button></Tooltip>
-          <Tooltip title={t('kgUseLegacy')}><IconButton size="small" aria-label={t('kgUseLegacy')} onClick={onUseLegacy}><HistoryIcon /></IconButton></Tooltip>
+          <Stack direction="row" spacing={0.25} sx={{ alignItems: 'center', flexShrink: 0 }}>
+            <Tooltip title={`${t('kgSavedViews')} (${savedViews.length})`}>
+              <IconButton
+                size="small"
+                aria-label={`${t('kgSavedViews')} (${savedViews.length})`}
+                data-testid="kg-saved-views"
+                onClick={() => setSavedViewsOpen(true)}
+              >
+                <Badge color="primary" badgeContent={savedViews.length} max={99}>
+                  <BookmarkIcon />
+                </Badge>
+              </IconButton>
+            </Tooltip>
+            <Tooltip title={t('kgRelayout')}><span><IconButton size="small" aria-label={t('kgRelayout')} data-testid="kg-relayout" disabled={displayNetwork.nodes.length === 0 || (usesAntvLayout && antvLayout.status === 'calculating')} onClick={() => { viewportRef.current = null; setChartEpoch((value) => value + 1); if (usesAntvLayout) setLayoutEpoch((value) => value + 1); if (graphMode === 'semantic') semanticPaths.reload(); }}><RestartAltIcon /></IconButton></span></Tooltip>
+            <Tooltip title={t('kgResetFocus')}><span><IconButton size="small" aria-label={t('kgResetFocus')} data-testid="kg-reset-focus" disabled={!hasSelection} onClick={resetFocus}><CenterFocusStrongIcon /></IconButton></span></Tooltip>
+            <Tooltip title={t('kgGraphSettings')}>
+              <IconButton
+                size="small"
+                aria-label={t('kgGraphSettings')}
+                aria-pressed={settingsVisible}
+                data-testid="kg-graph-settings"
+                onClick={toggleSettings}
+              >
+                <TuneIcon />
+              </IconButton>
+            </Tooltip>
+            <Divider orientation="vertical" flexItem sx={{ mx: 0.25 }} />
+            <Tooltip title={t('zoomOut')}><span><IconButton size="small" aria-label={t('zoomOut')} disabled={graphControlsDisabled} onClick={() => zoom(1 / 1.2)}><ZoomOutIcon /></IconButton></span></Tooltip>
+            <Tooltip title={t('zoomIn')}><span><IconButton size="small" aria-label={t('zoomIn')} disabled={graphControlsDisabled} onClick={() => zoom(1.2)}><ZoomInIcon /></IconButton></span></Tooltip>
+            <Tooltip title={t('fitView')}><span><IconButton size="small" aria-label={t('fitView')} disabled={graphControlsDisabled} onClick={fitGraph}><FitScreenIcon /></IconButton></span></Tooltip>
+            <Divider orientation="vertical" flexItem sx={{ mx: 0.25 }} />
+            <Tooltip title={t('more')}>
+              <IconButton
+                size="small"
+                aria-label={t('more')}
+                aria-haspopup="menu"
+                aria-expanded={moreAnchor ? 'true' : undefined}
+                aria-controls={moreAnchor ? 'kg-more-menu' : undefined}
+                data-testid="kg-more"
+                onClick={(event) => setMoreAnchor(event.currentTarget)}
+              >
+                <MoreHorizIcon />
+              </IconButton>
+            </Tooltip>
+          </Stack>
         </Stack>
 
-        <Stack direction="row" spacing={0.75} useFlexGap sx={{ mt: 1, alignItems: 'center', flexWrap: 'wrap' }}>
-          {!compact && graphMode === 'cooccurrence' && <>{categoryControls}{isolateControl}</>}
-          {!compact && graphMode === 'semantic' && semanticExplorationControls}
-          {graphMode === 'cooccurrence' && neighborhoodMode && !selectedNode && (
-            <Chip size="small" color="info" variant="outlined" data-testid="kg-neighborhood-hint" label={t('kgNeighborhoodHint')} />
-          )}
-          {graphMode === 'cooccurrence' && neighborhoodMode && selectedNode && (
-            <Chip size="small" color="primary" variant="outlined" data-testid="kg-neighborhood-status" label={t('kgNeighborhoodStatus', { visible: displayTagCount, total: tagNodes.length })} />
-          )}
-          {autoHideIsolates && (
-            <>
-              <Chip size="small" color="primary" variant="outlined" data-testid="kg-auto-isolates" label={t('kgAutoHiddenIsolates', { count: autoHiddenIsolateCount })} />
-              <Button size="small" data-testid="kg-show-isolates" onClick={showIsolates}>{t('kgShowIsolates')}</Button>
-            </>
-          )}
-          {(graphMode !== 'cooccurrence' || !neighborhoodMode) && autoFocusNodeId && (
-            <>
-              <Chip size="small" color="primary" variant="outlined" data-testid="kg-auto-focus" label={t('kgAutoFocus')} />
-              <Button size="small" data-testid="kg-show-full-network" onClick={() => setShowFullLargeGraphSelection(true)}>
-                {t('kgShowFullNetwork')}
-              </Button>
-            </>
-          )}
-          {hiddenCount > 0 && (
-              <Chip size="small" color="warning" variant="outlined" label={t(graphMode === 'semantic' ? 'kgSemanticHiddenSummary' : 'kgHiddenSummary', { tags: hiddenNodeCount, nodes: hiddenNodeCount, edges: hiddenRelationCount })} />
-          )}
-          {usesAntvLayout && (
-            <Chip size="small" color="info" variant="outlined" data-testid="kg-performance-mode" label={t('kgForceAtlasLayout')} />
-          )}
-          {displayNetwork.edgeScanTruncated && <Chip size="small" color="warning" variant="outlined" label={t('kgEdgeScanTruncated')} />}
-          {displayNetwork.hiddenFileCount > 0 && <Chip size="small" color="warning" variant="outlined" label={t('kgHiddenFiles', { count: displayNetwork.hiddenFileCount })} />}
-          <Box sx={{ flex: 1 }} />
-          <Tooltip title={t('zoomOut')}><span><IconButton size="small" aria-label={t('zoomOut')} disabled={graphControlsDisabled} onClick={() => zoom(1 / 1.2)}><ZoomOutIcon /></IconButton></span></Tooltip>
-          <Tooltip title={t('zoomIn')}><span><IconButton size="small" aria-label={t('zoomIn')} disabled={graphControlsDisabled} onClick={() => zoom(1.2)}><ZoomInIcon /></IconButton></span></Tooltip>
-          <Tooltip title={t('fitView')}><span><IconButton size="small" aria-label={t('fitView')} disabled={graphControlsDisabled} onClick={fitGraph}><FitScreenIcon /></IconButton></span></Tooltip>
-          <Divider orientation="vertical" flexItem />
-          <Tooltip title={t('tagCloudCopy')}><span><IconButton size="small" aria-label={t('tagCloudCopy')} disabled={saving || graphControlsDisabled} onClick={() => void copy()}><ContentCopyIcon /></IconButton></span></Tooltip>
-          <Tooltip title={t('saveImage')}><span><IconButton size="small" aria-label={t('saveImage')} disabled={saving || graphControlsDisabled} onClick={() => void handleSave()}><DownloadIcon /></IconButton></span></Tooltip>
-          <Tooltip title={t('saveImageAs')}><span><IconButton size="small" aria-label={t('saveImageAs')} disabled={saving || graphControlsDisabled} onClick={() => void handleSaveAs()}><SaveAsIcon /></IconButton></span></Tooltip>
-          <Tooltip title={t('kgExportJson')}><span><IconButton size="small" aria-label={t('kgExportJson')} data-testid="kg-export-json" disabled={jsonSaving || graphControlsDisabled} onClick={() => void exportJson()}><DataObjectIcon /></IconButton></span></Tooltip>
-        </Stack>
+        {compact && (hasStatusNotices || usesAntvLayout) && (
+          <Stack direction="row" spacing={0.75} sx={{ mt: 1, alignItems: 'center', flexWrap: 'wrap' }}>
+            {statusNotices}
+            {usesAntvLayout && <Chip size="small" color="info" variant="outlined" data-testid="kg-performance-mode" label={t('kgForceAtlasLayout')} />}
+          </Stack>
+        )}
       </Paper>
 
       <Box sx={{ position: 'relative', flex: 1, minHeight: 0, p: 1, display: 'flex', gap: 1 }}>
@@ -957,43 +1082,128 @@ function KnowledgeNetworkViewContent({ data, onUseLegacy }: { data: FileCellData
               <Typography variant="caption" color="text.secondary" sx={{ position: 'absolute', left: 12, bottom: 8, pointerEvents: 'none', px: 0.75, borderRadius: 1, bgcolor: 'background.paper', opacity: 0.8 }}>
                 {displayTagCount > 35 ? t('kgLabelHint') : t('kgCanvasHint')}
               </Typography>
+              {!compact && usesAntvLayout && (
+                <Typography variant="caption" color="text.secondary" data-testid="kg-performance-mode" sx={{ position: 'absolute', right: 12, bottom: 8, pointerEvents: 'none', px: 0.75, borderRadius: 1, bgcolor: 'background.paper', opacity: 0.8 }}>
+                  {t('kgForceAtlasLayout')}
+                </Typography>
+              )}
+              {!compact && hasStatusNotices && (
+                <Stack
+                  direction="row"
+                  data-testid="kg-status-overlay"
+                  sx={{
+                    position: 'absolute',
+                    zIndex: 2,
+                    left: 12,
+                    bottom: 36,
+                    maxWidth: 'calc(100% - 24px)',
+                    alignItems: 'center',
+                    flexWrap: 'wrap',
+                    rowGap: 0.5,
+                    pointerEvents: 'none',
+                    '& > *': { pointerEvents: 'auto' },
+                  }}
+                >
+                  {statusNotices}
+                </Stack>
+              )}
             </>
           )}
         </Paper>
 
-        {(!compact || hasSelection) && (
-          <Box sx={compact ? { position: 'absolute', zIndex: 4, top: 12, right: 12, bottom: 12, width: 300, maxWidth: '85%', boxShadow: 8 } : { display: 'contents' }}>
-            {graphMode === 'semantic' && pathQuery ? <SemanticPathPanel
-              overlay={compact}
-              network={filteredNetwork}
-              path={pathResult}
-              direction={pathQuery.direction}
-              limited={filteredNetwork.hiddenTagCount > 0 || filteredNetwork.hiddenEdgeCount > 0}
-              onClose={() => setPathQuery(null)}
-              onFindAnother={() => setPathDialogOpen(true)}
-              onSelectNode={selectNode}
-            /> : <KnowledgeGraphDetails
-              overlay={compact}
-              network={displayNetwork}
-              selectedNode={selectedNode}
-              selectedEdge={selectedEdge}
-              entries={graphEntries}
-              tagsByName={data.tagsByName}
-              activeTag={data.activeTag}
-              expandedTag={expandedTag}
-              onClose={closeDetails}
-              onSelectNode={selectNode}
-              onSelectEdge={selectEdge}
-              onOpenEntry={openEntry}
-              onFilterTag={data.onClickTag}
-              onToggleExpand={(tag) => setExpandedTag((current) => current === tag ? null : tag)}
-              onRevealNode={(node) => { void revealSemanticNode(node); }}
-              semanticMode={graphMode === 'semantic'}
-              onManageRelations={graphMode === 'semantic' && currentLocation?.isReadOnly !== true ? () => setRelationsOpen(true) : undefined}
-            />}
+        {showSideColumn && (
+          <Box
+            data-testid="kg-side-column"
+            sx={compact
+              ? { position: 'absolute', zIndex: 4, top: 12, right: 12, bottom: 12, width: 300, maxWidth: '85%', boxShadow: 8, display: 'flex', flexDirection: 'column' }
+              : { display: 'flex', flexDirection: 'column', gap: 0.75, width: 300, flexShrink: 0, minHeight: 0 }}
+          >
+            {!compact && contextualPanel && (
+              <ToggleButtonGroup
+                exclusive
+                size="small"
+                value={graphSidePanel.sideTab}
+                onChange={(_, next: unknown) => {
+                  if (next === 'settings' || next === 'details') setGraphSidePanel((current) => ({ ...current, sideTab: next }));
+                }}
+                sx={{ flexShrink: 0, '& .MuiToggleButtonGroup-grouped': { flex: 1, px: 1 } }}
+              >
+                <ToggleButton value="settings" data-testid="kg-side-tab-settings">{t('kgGraphSettings')}</ToggleButton>
+                <ToggleButton value="details" data-testid="kg-side-tab-details">{t('kgSideDetails')}</ToggleButton>
+              </ToggleButtonGroup>
+            )}
+            <Box sx={{ display: 'flex', flexDirection: 'column', flex: '1 1 auto', minHeight: 0 }}>
+              {settingsPanelShowing ? (
+                <KnowledgeGraphSidePanel title={t('kgGraphSettings')} testId="kg-settings-panel" onClose={closeSettings}>
+                  {settingsContent}
+                </KnowledgeGraphSidePanel>
+              ) : graphMode === 'semantic' && pathQuery ? (
+                <SemanticPathPanel
+                overlay={compact}
+                network={filteredNetwork}
+                path={pathResult}
+                direction={pathQuery.direction}
+                limited={filteredNetwork.hiddenTagCount > 0 || filteredNetwork.hiddenEdgeCount > 0}
+                onClose={() => setPathQuery(null)}
+                onFindAnother={() => setPathDialogOpen(true)}
+                onSelectNode={selectNode}
+                />
+              ) : (
+                <KnowledgeGraphDetails
+                overlay={compact}
+                network={displayNetwork}
+                selectedNode={selectedNode}
+                selectedEdge={selectedEdge}
+                entries={graphEntries}
+                tagsByName={data.tagsByName}
+                activeTag={data.activeTag}
+                expandedTag={expandedTag}
+                onClose={closeDetails}
+                onSelectNode={selectNode}
+                onSelectEdge={selectEdge}
+                onOpenEntry={openEntry}
+                onFilterTag={data.onClickTag}
+                onToggleExpand={(tag) => setExpandedTag((current) => current === tag ? null : tag)}
+                onRevealNode={(node) => { void revealSemanticNode(node); }}
+                semanticMode={graphMode === 'semantic'}
+                onManageRelations={graphMode === 'semantic' && currentLocation?.isReadOnly !== true ? () => setRelationsOpen(true) : undefined}
+                />
+              )}
+            </Box>
           </Box>
         )}
       </Box>
+
+      <Menu
+        id="kg-more-menu"
+        anchorEl={moreAnchor}
+        open={!!moreAnchor}
+        onClose={() => setMoreAnchor(null)}
+        anchorOrigin={{ vertical: 'bottom', horizontal: 'right' }}
+        transformOrigin={{ vertical: 'top', horizontal: 'right' }}
+      >
+        <MenuItem data-testid="kg-copy" disabled={saving || graphControlsDisabled} onClick={() => { setMoreAnchor(null); void copy(); }}>
+          <ListItemIcon><ContentCopyIcon fontSize="small" /></ListItemIcon>
+          <ListItemText>{t('tagCloudCopy')}</ListItemText>
+        </MenuItem>
+        <MenuItem data-testid="kg-save-image" disabled={saving || graphControlsDisabled} onClick={() => { setMoreAnchor(null); void handleSave(); }}>
+          <ListItemIcon><DownloadIcon fontSize="small" /></ListItemIcon>
+          <ListItemText>{t('saveImage')}</ListItemText>
+        </MenuItem>
+        <MenuItem data-testid="kg-save-image-as" disabled={saving || graphControlsDisabled} onClick={() => { setMoreAnchor(null); void handleSaveAs(); }}>
+          <ListItemIcon><SaveAsIcon fontSize="small" /></ListItemIcon>
+          <ListItemText>{t('saveImageAs')}</ListItemText>
+        </MenuItem>
+        <MenuItem data-testid="kg-export-json" disabled={jsonSaving || graphControlsDisabled} onClick={() => { setMoreAnchor(null); void exportJson(); }}>
+          <ListItemIcon><DataObjectIcon fontSize="small" /></ListItemIcon>
+          <ListItemText>{t('kgExportJson')}</ListItemText>
+        </MenuItem>
+        <Divider />
+        <MenuItem data-testid="kg-use-legacy" onClick={() => { setMoreAnchor(null); onUseLegacy(); }}>
+          <ListItemIcon><HistoryIcon fontSize="small" /></ListItemIcon>
+          <ListItemText>{t('kgUseLegacy')}</ListItemText>
+        </MenuItem>
+      </Menu>
 
       {compact && (
         <Popover
@@ -1002,13 +1212,12 @@ function KnowledgeNetworkViewContent({ data, onUseLegacy }: { data: FileCellData
           onClose={() => setSettingsAnchor(null)}
           anchorOrigin={{ vertical: 'bottom', horizontal: 'right' }}
         >
-          <Stack spacing={2} sx={{ p: 2, width: 300, maxWidth: 'calc(100vw - 32px)' }}>
-            <Typography variant="subtitle2">{t('kgGraphSettings')}</Typography>
-            <Stack direction="row" spacing={1} sx={{ flexWrap: 'wrap' }}>{limitControls}</Stack>
-            {graphMode === 'cooccurrence' && categoryControls}
-            {graphMode === 'cooccurrence' && isolateControl}
-            {graphMode === 'semantic' && semanticExplorationControls}
-            {hiddenCount > 0 && <Chip size="small" color="warning" variant="outlined" label={t(graphMode === 'semantic' ? 'kgSemanticHiddenSummary' : 'kgHiddenSummary', { tags: hiddenNodeCount, nodes: hiddenNodeCount, edges: hiddenRelationCount })} />}
+          <Stack data-testid="kg-settings-panel" spacing={2} sx={{ p: 2, width: 300, maxWidth: 'calc(100vw - 32px)' }}>
+            <Stack direction="row" spacing={1} sx={{ alignItems: 'center' }}>
+              <Typography variant="subtitle2" sx={{ flex: 1 }}>{t('kgGraphSettings')}</Typography>
+              <IconButton size="small" aria-label={t('close')} onClick={() => setSettingsAnchor(null)}><CloseIcon fontSize="small" /></IconButton>
+            </Stack>
+            {settingsContent}
           </Stack>
         </Popover>
       )}
@@ -1052,6 +1261,7 @@ function KnowledgeNetworkViewContent({ data, onUseLegacy }: { data: FileCellData
           setSelectedEdgeId(null);
           setSearch('');
           setPathQuery(query);
+          setGraphSidePanel((current) => ({ ...current, sideTab: 'details' }));
           setPathDialogOpen(false);
         }}
       />

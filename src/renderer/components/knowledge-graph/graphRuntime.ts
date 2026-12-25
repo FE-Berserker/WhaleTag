@@ -3,11 +3,28 @@ import type { GraphFitPoint, KnowledgeGraphViewport } from './graphFit';
 export interface KnowledgeGraphChart {
   getWidth: () => number;
   getHeight: () => number;
+  getOption: () => unknown;
   convertToPixel: (finder: { seriesIndex: number }, value: [number, number]) => unknown;
   setOption: (
-    option: { series: Array<{ id: string; center: [number, number]; zoom: number }> },
+    option: {
+      series: Array<{
+        id: string;
+        center: [number, number];
+        zoom: number;
+        data?: Array<Record<string, unknown> & { fixed: true }>;
+      }>;
+    },
     opts: { lazyUpdate: boolean }
   ) => void;
+}
+
+export interface KnowledgeGraphViewportOptions {
+  /**
+   * Pin every node at its current position in the same update. Defaults to
+   * true; an unpinned update only moves the viewport and lets a force layout
+   * that is still settling keep moving.
+   */
+  pin?: boolean;
 }
 
 interface GraphCoordinateSystem {
@@ -70,14 +87,52 @@ export function readKnowledgeGraphLayoutPoints(
   return points;
 }
 
+function pinnedSeriesData(
+  chart: KnowledgeGraphChart
+): Array<Record<string, unknown> & { fixed: true }> | undefined {
+  const option = chart.getOption() as { series?: unknown } | null | undefined;
+  const series: unknown = option?.series;
+  if (!Array.isArray(series)) return undefined;
+  const items = series.filter((item): item is { id?: unknown; data?: unknown } => typeof item === 'object' && item !== null);
+  const current = items.find((item) => item.id === 'knowledge-network') ?? items[0];
+  if (!Array.isArray(current?.data)) return undefined;
+  const data: Array<Record<string, unknown> & { fixed: true }> = [];
+  for (const item of current.data) {
+    // A bare name or value carries no per-node options to pin; pinning only
+    // the remaining nodes would leave the graph half fixed.
+    if (item === null || typeof item !== 'object') return undefined;
+    data.push({ ...item, fixed: true });
+  }
+  return data;
+}
+
 export function setKnowledgeGraphViewport(
   chart: KnowledgeGraphChart,
-  viewport: KnowledgeGraphViewport
+  viewport: KnowledgeGraphViewport,
+  options: KnowledgeGraphViewportOptions = {}
 ): KnowledgeGraphViewport {
   // graphRoam has update:'none': dispatching it alone changes the model but
   // does not repaint GraphView. setOption performs the real render as well.
+  //
+  // That render also re-runs the force layout, and ECharts restarts its
+  // friction schedule on every run, so an unpinned graph keeps drifting after
+  // the viewport was fitted to the coordinates it had before. Pinning hands
+  // the series its own option items back with fixed set: the viewport then
+  // applies to exactly the positions it was calculated from, and later zooms
+  // or saved views do not reshuffle the graph either. The items are echoed
+  // rather than rebuilt because setOption replaces data wholesale (names,
+  // symbols and the entry fields would be lost) and because ECharts derives
+  // the coordinate system's bounding rect, and with it the meaning of zoom,
+  // from the x/y in those items. Nodes added afterwards start unpinned, and a
+  // relayout (chart remount) clears every pin.
+  const data = options.pin === false ? undefined : pinnedSeriesData(chart);
   chart.setOption({
-    series: [{ id: 'knowledge-network', center: viewport.center, zoom: viewport.zoom }],
+    series: [{
+      id: 'knowledge-network',
+      center: viewport.center,
+      zoom: viewport.zoom,
+      ...(data ? { data } : {}),
+    }],
   }, { lazyUpdate: false });
   return readKnowledgeGraphViewport(chart) ?? viewport;
 }

@@ -116,13 +116,21 @@ export default function SemanticRelationsDialog({
     }
   }, [open]);
 
+  const query = relationFilter.trim().toLocaleLowerCase();
+  const filteredRelations = useMemo(() => relations.filter((relation) =>
+    !query || `${semanticEndpointLabel(relation.source)} ${semanticEndpointLabel(relation.target)} ${semanticRelationTypeLabel(t, relation.type)}`.toLocaleLowerCase().includes(query)
+  ), [query, relations, t]);
+
+  // What is selected is what can be seen: a relation that stops matching the filter (or no
+  // longer exists) leaves the batch selection, so a bulk delete can never reach a row the
+  // user cannot currently inspect. Everything that still matches stays selected.
   useEffect(() => {
-    const existing = new Set(relations.map((relation) => relation.id));
+    const visible = new Set(filteredRelations.map((relation) => relation.id));
     setSelectedIds((current) => {
-      const next = new Set([...current].filter((id) => existing.has(id)));
+      const next = new Set([...current].filter((id) => visible.has(id)));
       return next.size === current.size ? current : next;
     });
-  }, [relations]);
+  }, [filteredRelations]);
 
   const handleSave = async () => {
     setFormError(null);
@@ -184,10 +192,6 @@ export default function SemanticRelationsDialog({
     }
   };
 
-  const query = relationFilter.trim().toLocaleLowerCase();
-  const filteredRelations = useMemo(() => relations.filter((relation) =>
-    !query || `${semanticEndpointLabel(relation.source)} ${semanticEndpointLabel(relation.target)} ${semanticRelationTypeLabel(t, relation.type)}`.toLocaleLowerCase().includes(query)
-  ), [query, relations, t]);
   const sortedRelations = useMemo(() => [...filteredRelations].sort((left, right) => {
     const leftValue = sortKey === 'updatedAt' ? left.updatedAt
       : sortKey === 'source' ? semanticEndpointLabel(left.source)
