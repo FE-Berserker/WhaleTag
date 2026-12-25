@@ -1,7 +1,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import type { KnowledgeNetwork, KnowledgeNetworkEdge } from '-/domain/knowledge-network';
-import { automaticKnowledgeFocusNodeId, isolatedKnowledgeTagCount, knowledgeNetworkTopologyKey, networkEmptyState, normalizeNetworkPrefs, retainedNeighborhoodFocus, shouldAutoHideKnowledgeIsolates } from './networkViewState';
+import { automaticKnowledgeFocusNodeId, effectiveIsolateHiding, isolatedKnowledgeTagCount, knowledgeNetworkTopologyKey, networkEmptyReason, normalizeNetworkPrefs, retainedNeighborhoodFocus, shouldAutoHideKnowledgeIsolates } from './networkViewState';
 
 describe('knowledge network view state', () => {
   it('sanitizes persisted values to the available select options', () => {
@@ -44,10 +44,24 @@ describe('knowledge network view state', () => {
     assert.equal(retainedNeighborhoodFocus('tag:x', incident, false), null);
   });
 
-  it('distinguishes no tags, excluded categories, and removed isolates', () => {
-    assert.equal(networkEmptyState({ hasTaggedEntries: false, totalTagCount: 0, hideIsolates: true }), 'empty');
-    assert.equal(networkEmptyState({ hasTaggedEntries: true, totalTagCount: 0, hideIsolates: true }), 'noMatching');
-    assert.equal(networkEmptyState({ hasTaggedEntries: true, totalTagCount: 4, hideIsolates: true }), 'allIsolated');
+  it('keeps the manual isolate pref out of the semantic graph, where no toggle can undo it', () => {
+    assert.equal(effectiveIsolateHiding({ graphMode: 'cooccurrence', hideIsolates: true, autoHideIsolates: false }), true);
+    assert.equal(effectiveIsolateHiding({ graphMode: 'cooccurrence', hideIsolates: false, autoHideIsolates: false }), false);
+    assert.equal(effectiveIsolateHiding({ graphMode: 'semantic', hideIsolates: true, autoHideIsolates: false }), false);
+    assert.equal(effectiveIsolateHiding({ graphMode: 'semantic', hideIsolates: false, autoHideIsolates: true }), true);
+  });
+
+  it('names the reason the canvas is empty so the empty state can offer the matching action', () => {
+    const base = { hasTaggedEntries: true, unfilteredNodeCount: 0, exploredNodeCount: 0, hideIsolates: false };
+    assert.equal(networkEmptyReason({ ...base, graphMode: 'cooccurrence', hasTaggedEntries: false }), 'noTaggedEntries');
+    assert.equal(networkEmptyReason({ ...base, graphMode: 'cooccurrence' }), 'noMatchingTags');
+    assert.equal(networkEmptyReason({ ...base, graphMode: 'cooccurrence', hideIsolates: true }), 'noMatchingTags');
+    assert.equal(networkEmptyReason({ ...base, graphMode: 'cooccurrence', exploredNodeCount: 3, hideIsolates: true }), 'isolatesHidden');
+    assert.equal(networkEmptyReason({ ...base, graphMode: 'cooccurrence', exploredNodeCount: 3 }), 'noMatchingTags');
+    assert.equal(networkEmptyReason({ ...base, graphMode: 'semantic' }), 'noRelations');
+    assert.equal(networkEmptyReason({ ...base, graphMode: 'semantic', unfilteredNodeCount: 4 }), 'noMatchingRelations');
+    assert.equal(networkEmptyReason({ ...base, graphMode: 'semantic', exploredNodeCount: 4, hideIsolates: true }), 'isolatesHidden');
+    assert.equal(networkEmptyReason({ ...base, graphMode: 'semantic', exploredNodeCount: 4 }), 'noMatchingRelations');
   });
 
   it('keys auto-fit by graph membership rather than object identity or node order', () => {

@@ -55,14 +55,47 @@ export function retainedNeighborhoodFocus(
   return edge.source === currentFocusId || edge.target === currentFocusId ? currentFocusId : null;
 }
 
-export function networkEmptyState(options: {
-  hasTaggedEntries: boolean;
-  totalTagCount: number;
+/**
+ * The isolate toggle exists only in the co-occurrence explorer. A pref saved
+ * there must not thin out the semantic graph, where nothing lets the user undo
+ * it; hiding a large mostly-isolated graph automatically applies to both modes.
+ */
+export function effectiveIsolateHiding(options: {
+  graphMode: NetworkPrefs['graphMode'];
   hideIsolates: boolean;
-}): 'empty' | 'noMatching' | 'allIsolated' {
-  if (!options.hasTaggedEntries) return 'empty';
-  if (options.totalTagCount === 0) return 'noMatching';
-  return options.hideIsolates ? 'allIsolated' : 'noMatching';
+  autoHideIsolates: boolean;
+}): boolean {
+  return options.autoHideIsolates || (options.graphMode === 'cooccurrence' && options.hideIsolates);
+}
+
+export type NetworkEmptyReason =
+  | 'noTaggedEntries'
+  | 'noMatchingTags'
+  | 'isolatesHidden'
+  | 'noRelations'
+  | 'noMatchingRelations';
+
+/**
+ * Why the canvas is empty, so the empty state can offer the one action that
+ * fixes it instead of a reset that changes nothing. `exploredNodeCount` counts
+ * the nodes the explorer keeps before isolate hiding, `unfilteredNodeCount`
+ * the nodes before the semantic relation / kind filters.
+ */
+export function networkEmptyReason(options: {
+  graphMode: NetworkPrefs['graphMode'];
+  hasTaggedEntries: boolean;
+  unfilteredNodeCount: number;
+  exploredNodeCount: number;
+  hideIsolates: boolean;
+}): NetworkEmptyReason {
+  if (options.exploredNodeCount > 0) {
+    if (options.hideIsolates) return 'isolatesHidden';
+    return options.graphMode === 'semantic' ? 'noMatchingRelations' : 'noMatchingTags';
+  }
+  if (options.graphMode === 'semantic') {
+    return options.unfilteredNodeCount > 0 ? 'noMatchingRelations' : 'noRelations';
+  }
+  return options.hasTaggedEntries ? 'noMatchingTags' : 'noTaggedEntries';
 }
 
 /** Large sparse graphs must not turn hundreds of unrelated tags into a ring. */

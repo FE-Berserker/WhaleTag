@@ -19,7 +19,7 @@ const t = ((key: string) => key) as unknown as TFunction;
 const theme = { palette: { background: { paper: '#fff' } } } as Theme;
 const chartRef: { current: ReactECharts | null } = { current: null };
 let exportOptions: { capture: () => Promise<string | null> } | undefined;
-const calls = { savePath: '', writePath: '', content: '', refresh: 0, notices: [] as string[], cancel: false, fail: false };
+const calls = { savePath: '', writePath: '', content: '', refresh: 0, notices: [] as string[], cancel: false, fail: false, refreshFails: false };
 
 function fakeModule(id: string, exports: unknown) {
   require_.cache[id] = { id, filename: id, loaded: true, exports, children: [], paths: [] } as unknown as NodeJS.Module;
@@ -33,7 +33,7 @@ function installFakes() {
     base64FromDataUrl: (url: string) => url.slice(url.indexOf(',') + 1),
   });
   fakeModule(require_.resolve('-/hooks/CurrentLocationContextProvider'), { useCurrentLocationContext: () => ({ currentDirectoryPath: 'C:\\root' }) });
-  fakeModule(require_.resolve('-/hooks/DirectoryContentContextProvider'), { useDirectoryUI: () => ({ refresh: async () => { calls.refresh += 1; } }) });
+  fakeModule(require_.resolve('-/hooks/DirectoryContentContextProvider'), { useDirectoryUI: () => ({ refresh: async () => { calls.refresh += 1; if (calls.refreshFails) throw new Error('list unreadable'); } }) });
   fakeModule(require_.resolve('-/services/ipc-api'), { ipcApi: {
     saveTextDialog: async (value: string) => { calls.savePath = value; return calls.cancel ? null : 'D:\\exports\\graph.json'; },
     writeTextFile: async (filePath: string, content: string) => { if (calls.fail) throw new Error('disk full'); calls.writePath = filePath; calls.content = content; },
@@ -59,7 +59,7 @@ before(async () => {
 });
 afterEach(() => {
   cleanup(); chartRef.current = null;
-  Object.assign(calls, { savePath: '', writePath: '', content: '', refresh: 0, notices: [], cancel: false, fail: false });
+  Object.assign(calls, { savePath: '', writePath: '', content: '', refresh: 0, notices: [], cancel: false, fail: false, refreshFails: false });
 });
 after(() => cleanupDom?.());
 
@@ -93,5 +93,14 @@ describe('useKnowledgeGraphExport', () => {
     current = mount();
     await act(async () => { await current().exportJson(); });
     assert.equal(calls.notices.at(-1), 'disk full');
+  });
+
+  it('reports the export as done even when the list refresh fails afterwards', async () => {
+    const current = mount();
+    calls.refreshFails = true;
+    await act(async () => { await current().exportJson(); });
+    assert.equal(calls.writePath, 'D:\\exports\\graph.json');
+    assert.equal(calls.refresh, 1);
+    assert.deepEqual(calls.notices, ['kgJsonExported']);
   });
 });

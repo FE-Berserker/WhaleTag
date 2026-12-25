@@ -325,7 +325,7 @@ export default function SemanticRelationsDialog({
                 fullWidth
                 label={t('kgRelFilter')}
                 value={relationFilter}
-                onChange={(event) => { setRelationFilter(event.target.value); setPage(0); setSelectedIds(new Set()); }}
+                onChange={(event) => { setRelationFilter(event.target.value); setPage(0); }}
                 slotProps={{ htmlInput: { 'data-testid': 'kg-relation-filter' } }}
               />
               <TextField

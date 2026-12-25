@@ -107,4 +107,38 @@ describe('SemanticRelationsDialog', () => {
     assert.equal(deleted[0].length, 120);
     assert.equal(new Set(deleted[0]).size, 120);
   });
+
+  it('keeps the batch selection when the filter changes and prunes only relations that disappear', async () => {
+    const second: SemanticRelation = { ...relation, id: 'rel_2', source: { kind: 'tag', tag: 'Opera' }, updatedAt: '2026-01-02' };
+    const third: SemanticRelation = { ...relation, id: 'rel_3', source: { kind: 'tag', tag: 'Jazz' }, updatedAt: '2026-01-03' };
+    const view = dialog({ relations: [relation, second, third] });
+    const checked = (id: string) => (screen.getByTestId(`kg-relation-select-${id}`) as HTMLInputElement).checked;
+    fireEvent.click(screen.getByTestId('kg-relation-select-rel_1'));
+    fireEvent.click(screen.getByTestId('kg-relation-select-rel_2'));
+    assert.ok(screen.getByTestId('kg-relation-delete-selected'));
+    fireEvent.change(screen.getByTestId('kg-relation-filter'), { target: { value: 'Jazz' } });
+    assert.equal(screen.getAllByTestId(/^kg-relation-rel_/).length, 1);
+    assert.ok(screen.getByTestId('kg-relation-delete-selected'), 'the selection survives the filter change');
+    fireEvent.change(screen.getByTestId('kg-relation-filter'), { target: { value: '' } });
+    assert.equal(checked('rel_1'), true);
+    assert.equal(checked('rel_2'), true);
+    assert.equal(checked('rel_3'), false);
+    // A relation removed elsewhere leaves the selection; the rest stays selected.
+    view.rerender(
+      <SemanticRelationsDialog
+        open
+        availableTags={['Music', 'Classical', 'Score']}
+        relations={[relation, third]}
+        mutating={false}
+        onClose={() => undefined}
+        onBrowse={async () => null}
+        onSave={async (draft) => ({ ...relation, ...draft, id: draft.id ?? 'rel_new' })}
+        onDelete={async () => undefined}
+        onDeleteMany={async (ids) => ({ deletedIds: ids, missingIds: [] })}
+      />
+    );
+    await waitFor(() => assert.ok(screen.queryByTestId('kg-relation-select-rel_2') === null, 'the vanished relation is pruned'));
+    assert.equal(checked('rel_1'), true);
+    assert.equal(checked('rel_3'), false);
+  });
 });

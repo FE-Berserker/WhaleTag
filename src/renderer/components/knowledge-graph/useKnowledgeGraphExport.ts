@@ -58,13 +58,17 @@ export function useKnowledgeGraphExport({
       const destPath = await ipcApi.saveTextDialog(defaultPath);
       if (!destPath) return;
       await ipcApi.writeTextFile(destPath, content);
-      await refresh();
-      setNotice(t('kgJsonExported'));
     } catch (cause) {
       setNotice(cause instanceof Error ? cause.message : String(cause));
+      return;
     } finally {
       setJsonSaving(false);
     }
+    // The file is on disk from here on, so the export counts as done. The list
+    // refresh that follows only shows the new file; the list reports its own
+    // failures, and they must not be shown as a failed export.
+    setNotice(t('kgJsonExported'));
+    await refresh().catch(() => undefined);
   }, [currentDirectoryPath, getJson, jsonSaving, locationId, refresh, setNotice, t]);
 
   return { saving, jsonSaving, error, clearError, handleSave, handleSaveAs, copy, exportJson };

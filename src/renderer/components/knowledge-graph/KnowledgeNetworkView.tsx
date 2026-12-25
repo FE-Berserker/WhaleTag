@@ -101,7 +101,8 @@ import {
   NETWORK_MIN_WEIGHTS,
   NETWORK_TAG_LIMITS,
   type NetworkPrefs,
-  networkEmptyState,
+  effectiveIsolateHiding,
+  networkEmptyReason,
   knowledgeNetworkTopologyKey,
   normalizeNetworkPrefs,
   retainedNeighborhoodFocus,
@@ -205,6 +206,14 @@ function KnowledgeNetworkViewContent({ data, onUseLegacy }: { data: FileCellData
     }
     return counts;
   }, [deferredEntries, data.tagsByName]);
+  // Suggestions for the relation manager come from every tag in the location, not
+  // from the co-occurrence graph, which is capped by maxTags and the category filter.
+  const relationTagSuggestions = useMemo(() => [...new Set([
+    ...semanticTagCounts.keys(),
+    ...semanticRelations.relations.flatMap((relation) => [relation.source, relation.target])
+      .filter((endpoint) => endpoint.kind === 'tag')
+      .map((endpoint) => endpoint.kind === 'tag' ? endpoint.tag : ''),
+  ])].sort(), [semanticTagCounts, semanticRelations.relations]);
   const semanticNetwork = useMemo(
     () => buildSemanticKnowledgeNetwork(cooccurrenceNetwork, semanticRelations.relations, semanticPaths.inspections, currentLocation?.path, semanticTagCounts),
     [cooccurrenceNetwork, semanticRelations.relations, semanticPaths.inspections, currentLocation?.path, semanticTagCounts]
@@ -237,7 +246,7 @@ function KnowledgeNetworkViewContent({ data, onUseLegacy }: { data: FileCellData
   const selectedNode = filteredNetwork.nodes.find((node) => node.id === selectedNodeId) ?? null;
   const selectedEdge = filteredNetwork.edges.find((edge) => edge.id === selectedEdgeId) ?? null;
   const autoHideIsolates = !showLargeGraphIsolates && shouldAutoHideKnowledgeIsolates(exploredNetwork);
-  const effectiveHideIsolates = hideIsolates || autoHideIsolates;
+  const effectiveHideIsolates = effectiveIsolateHiding({ graphMode, hideIsolates, autoHideIsolates });
   const autoFocusNodeId = showFullLargeGraphSelection || pathQuery
     ? null
     : automaticKnowledgeFocusNodeId(exploredNetwork, selectedNodeId, selectedEdge);
@@ -283,6 +292,7 @@ function KnowledgeNetworkViewContent({ data, onUseLegacy }: { data: FileCellData
     setExpandedTag(null);
     setSearch('');
     setShowFullLargeGraphSelection(false);
+    setShowLargeGraphIsolates(false);
     setPathQuery(null);
   };
 
@@ -507,11 +517,15 @@ function KnowledgeNetworkViewContent({ data, onUseLegacy }: { data: FileCellData
       const destination = await ipcApi.saveTextDialog(defaultPath);
       if (!destination) return;
       await ipcApi.writeTextFile(destination, serializeSavedKnowledgeGraphViews(savedViews));
-      await refresh();
-      setNotice(t('kgSavedViewsExported', { count: savedViews.length }));
     } catch {
       setNotice(t('kgSavedViewsExportFailed'));
+      return;
     }
+    // The file is on disk from here on, so the export counts as done. The list
+    // refresh that follows only shows the new file; the list reports its own
+    // failures, and they must not be shown as a failed export.
+    setNotice(t('kgSavedViewsExported', { count: savedViews.length }));
+    await refresh().catch(() => undefined);
   };
 
   const importViews = async (file: File): Promise<boolean> => {
@@ -654,12 +668,22 @@ function KnowledgeNetworkViewContent({ data, onUseLegacy }: { data: FileCellData
     edges: displayNetwork.edges.filter((edge) => edge.kind === (graphMode === 'semantic' ? 'semantic' : 'cooccurrence')).length,
     files: expandedCount,
   });
-  const emptyKind = networkEmptyState({ hasTaggedEntries, totalTagCount: network.totalTagCount, hideIsolates: effectiveHideIsolates });
-  const emptyMessage = graphMode === 'semantic'
-    ? t(network.nodes.length > 0 ? 'kgExploreNoMatches' : 'kgRelEmptyGraph')
-    : emptyKind === 'empty'
+  const emptyReason = networkEmptyReason({
+    graphMode,
+    hasTaggedEntries,
+    unfilteredNodeCount: network.nodes.length,
+    exploredNodeCount: exploredNetwork.nodes.length,
+    hideIsolates: effectiveHideIsolates,
+  });
+  const emptyMessage = emptyReason === 'noRelations'
+    ? t('kgRelEmptyGraph')
+    : emptyReason === 'noMatchingRelations'
+    ? t('kgExploreNoMatches')
+    : emptyReason === 'isolatesHidden'
+    ? t(graphMode === 'semantic' ? 'kgSemanticAllIsolated' : 'kgAllIsolated')
+    : emptyReason === 'noTaggedEntries'
     ? t('knowledgeGraphEmpty')
-    : t(emptyKind === 'allIsolated' ? 'kgAllIsolated' : 'kgNoMatchingTags');
+    : t('kgNoMatchingTags');
 
   const limitControls = (
     <>
@@ -713,6 +737,12 @@ function KnowledgeNetworkViewContent({ data, onUseLegacy }: { data: FileCellData
     </ToggleButtonGroup>
   );
 
+  /** Undoes both ways isolated tags disappear: the automatic large-graph collapse and the manual toggle. */
+  const showIsolates = () => {
+    setHideIsolates(false);
+    setShowLargeGraphIsolates(true);
+  };
+
   const isolateControl = (
     <Tooltip title={t('kgHideIsolatesHint')}>
       <ToggleButton
@@ -722,8 +752,7 @@ function KnowledgeNetworkViewContent({ data, onUseLegacy }: { data: FileCellData
         data-testid="kg-hide-isolates"
         onChange={() => {
           if (effectiveHideIsolates) {
-            setHideIsolates(false);
-            setShowLargeGraphIsolates(autoHideIsolates);
+            showIsolates();
           } else {
             setHideIsolates(true);
             setShowLargeGraphIsolates(false);
@@ -849,7 +878,10 @@ function KnowledgeNetworkViewContent({ data, onUseLegacy }: { data: FileCellData
             <Chip size="small" color="primary" variant="outlined" data-testid="kg-neighborhood-status" label={t('kgNeighborhoodStatus', { visible: displayTagCount, total: tagNodes.length })} />
           )}
           {autoHideIsolates && (
-            <Chip size="small" color="primary" variant="outlined" data-testid="kg-auto-isolates" label={t('kgAutoHiddenIsolates', { count: autoHiddenIsolateCount })} />
+            <>
+              <Chip size="small" color="primary" variant="outlined" data-testid="kg-auto-isolates" label={t('kgAutoHiddenIsolates', { count: autoHiddenIsolateCount })} />
+              <Button size="small" data-testid="kg-show-isolates" onClick={showIsolates}>{t('kgShowIsolates')}</Button>
+            </>
           )}
           {(graphMode !== 'cooccurrence' || !neighborhoodMode) && autoFocusNodeId && (
             <>
@@ -891,9 +923,11 @@ function KnowledgeNetworkViewContent({ data, onUseLegacy }: { data: FileCellData
             <Box sx={{ height: '100%', display: 'grid', placeItems: 'center' }}>
               <Stack spacing={2} sx={{ alignItems: 'center' }}>
                 <EmptyHint message={emptyMessage} />
-                {graphMode === 'semantic' && network.nodes.length > 0 ? (
+                {emptyReason === 'isolatesHidden' ? (
+                  <Button variant="contained" data-testid="kg-empty-show-isolates" onClick={showIsolates}>{t('kgShowIsolates')}</Button>
+                ) : emptyReason === 'noMatchingRelations' ? (
                   <Button variant="contained" data-testid="kg-empty-reset-exploration" onClick={resetSemanticExploration}>{t('kgResetExploration')}</Button>
-                ) : graphMode === 'semantic' && currentLocation?.isReadOnly !== true && (
+                ) : emptyReason === 'noRelations' && currentLocation?.isReadOnly !== true && (
                   <Button variant="contained" startIcon={<AddLinkIcon />} data-testid="kg-empty-create-relation" onClick={() => setRelationsOpen(true)}>{t('kgRelCreate')}</Button>
                 )}
               </Stack>
@@ -1024,12 +1058,7 @@ function KnowledgeNetworkViewContent({ data, onUseLegacy }: { data: FileCellData
 
       <SemanticRelationsDialog
         open={relationsOpen}
-        availableTags={[...new Set([
-          ...cooccurrenceNetwork.nodes.filter((node) => node.kind === 'tag').map((node) => node.label),
-          ...semanticRelations.relations.flatMap((relation) => [relation.source, relation.target])
-            .filter((endpoint) => endpoint.kind === 'tag')
-            .map((endpoint) => endpoint.kind === 'tag' ? endpoint.tag : ''),
-        ])].sort()}
+        availableTags={relationTagSuggestions}
         relations={semanticRelations.relations}
         mutating={semanticRelations.mutating}
         onClose={() => setRelationsOpen(false)}

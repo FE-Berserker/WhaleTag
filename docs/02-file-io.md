@@ -123,7 +123,7 @@ atomicWriteText(path, data, { mode? }) / atomicWriteJson(path, value, { mode? })
 
 **读-改-写路径:损坏 ≠ 空**。`wsm.json`(folder-meta)的展示读取仍是宽松策略:缺失 / 非法都返回空(`folder-meta.ts`),它只是视图偏好。`wtaglib.json`(per-location 标签库)的展示读取只把**缺失**当空(`tag-library.ts` 的 `readTagLibrary`);文件不可读 / JSON 损坏 / 外形不符一律带路径抛错,渲染层 `LocationTagLibraryContextProvider` 捕获后清空展示并提示(`tagLibraryLoadFailed`),不把损坏的标签库伪装成"没有描述"。但**写入路径不复用宽松读取**:`writeFolderMeta` / `setTagLibraryDescription` / `clearTagLibraryDescription` 经 [merge-read.ts](../src/main/merge-read.ts) 的 `readJsonForMerge` 取合并基底 —— 文件缺失返回 `null`(从空开始);JSON 损坏或外形不符时把原文件**隔离**为同目录 `<name>.corrupt-<ISO 时间戳>`(字节原样保留,永不删除),记录 warning 后从空开始,因此一次单字段修改不会把其余 tags / color / description / perspective 一起抹掉;非 ENOENT 的 IO 错误(权限 / EIO / 共享冲突)直接**上抛**,绝不当"空"覆盖。`wsd.json` 承载文件级标签,沿用更严格的 §7 策略(损坏上抛 + UI 确认恢复),不容许任何降级。
 
-**位置级语义关系**：用户创建的标签关系保存在 `<locationRoot>/.whale/wrel.json`（`{version:1,relations:[...]}`），与逐文件 `wsd.json`、可重建索引和界面偏好分离。缺文件读取为空且不创建文件；损坏、不可读或版本 / 结构不符会在图谱中显示错误，不会伪装成“没有关系”。创建 / 编辑在同一位置锁内重新读取并只修改目标记录，再经 `atomicWriteJson` 落盘；显式保存遇到损坏文件时先保留唯一 `.corrupt-<时间戳>` 备份。删除要求现有文档可正常读取，最后一条删除后移除稀疏存储；`.whale` 为链接、位置只读或路径越界时主进程拒绝写入。`wrel.json` 与 `wtaglib.json` 均登记在 legacy sidecar 保留名单，不会被折叠进 `wsd.json`。
+**位置级语义关系**：用户创建的语义关系保存在 `<locationRoot>/.whale/wrel.json`（`{version:2,relations:[...]}`；端点可以是标签、文件或文件夹，文件端点以位置相对路径保存），与逐文件 `wsd.json`、可重建索引和界面偏好分离。缺文件读取为空且不创建文件；损坏、不可读或版本 / 结构不符会在图谱中显示错误，不会伪装成“没有关系”。version 1 的纯标签文档只读兼容，读取时不改写；下一次创建 / 编辑 / 删除在同一位置锁内重新读取并只修改目标记录，再经 `atomicWriteJson` 以 version 2 原子升级落盘。文件损坏时创建、编辑、删除一律失败并原样保留文件——不隔离、不覆盖，因为它可能是用户唯一可读的恢复来源。最后一条删除后移除稀疏存储；`.whale` 为链接、位置只读或路径越界时主进程拒绝写入。`wrel.json` 与 `wtaglib.json` 均登记在 legacy sidecar 保留名单，不会被折叠进 `wsd.json`。
 
 ## 8. redux-persist(主进程 IO)
 

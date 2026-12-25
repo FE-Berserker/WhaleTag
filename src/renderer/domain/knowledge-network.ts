@@ -58,7 +58,11 @@ export interface KnowledgeNetwork {
   hiddenTagCount: number;
   /** Co-occurrence edges omitted by `minWeight` or `maxEdgesPerTag`. */
   hiddenEdgeCount: number;
-  /** True when the pair-scan safety budget stopped before every entry was read. */
+  /**
+   * True when the pair-scan safety budget stopped before every entry was read.
+   * Entries are scanned in path order, so the cut is the same for any listing
+   * order; every co-occurrence weight is then a lower bound of the real count.
+   */
   edgeScanTruncated: boolean;
   /** Matching entries omitted by the expanded-tag safety limit. */
   hiddenFileCount: number;
@@ -172,13 +176,18 @@ export function buildKnowledgeNetwork(
 
   // Count only pairs that actually occur instead of allocating a T×T matrix.
   // Per-entry duplicates collapse before pair generation. A hard pair-visit
-  // budget handles pathological entries carrying hundreds of tags.
+  // budget handles pathological entries carrying hundreds of tags; entries are
+  // visited in path order so that budget cuts the same way whatever order the
+  // listing arrived in, and a truncated graph stays identical across refreshes.
   const tagIndexes = new Map(tags.map((tag, index) => [tag, index]));
   const pairWeights = new Map<number, number>();
   let pairVisits = 0;
   let edgeScanTruncated = false;
-  outer: for (const tagList of tagLists) {
-    const indexes = [...normalizedTagSet(tagList)]
+  const scanOrder = entries
+    .map((entry, index) => ({ path: entry.path, index }))
+    .sort((left, right) => compareText(left.path, right.path) || left.index - right.index);
+  outer: for (const { index } of scanOrder) {
+    const indexes = [...normalizedTagSet(tagLists[index])]
       .map((tag) => tagIndexes.get(tag))
       .filter((index): index is number => index !== undefined)
       .sort((left, right) => left - right);

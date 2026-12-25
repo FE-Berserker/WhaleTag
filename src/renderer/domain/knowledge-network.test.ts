@@ -251,6 +251,28 @@ describe('buildKnowledgeNetwork', () => {
     assert.equal(expanded.hiddenFileCount, 1);
   });
 
+  it('cuts a truncated pair scan at the same place whatever order the listing arrived in', () => {
+    // Each entry contributes 200·199/2 = 19 900 pairs, so the third entry always hits the 50 000 budget.
+    const shared = Array.from({ length: 200 }, (_, index) => `t${String(index).padStart(3, '0')}`);
+    const alone = Array.from({ length: 200 }, (_, index) => `s${String(index).padStart(3, '0')}`);
+    const a = entry('C:\\root\\a.txt');
+    const b = entry('C:\\root\\b.txt');
+    const c = entry('C:\\root\\c.txt');
+    const tags = new Map([[a.path, shared], [b.path, shared], [c.path, alone]]);
+    const forward = buildKnowledgeNetwork([a, b, c], tags, { maxTags: 0 });
+    const shuffled = buildKnowledgeNetwork([c, a, b], tags, { maxTags: 0 });
+    assert.equal(forward.edgeScanTruncated, true);
+    assert.equal(shuffled.edgeScanTruncated, true);
+    assert.deepEqual(shuffled.edges, forward.edges);
+    // Path order scans a and b in full, so their shared pairs reach the real weight of 2 …
+    assert.equal(cooccurrenceWeight(forward, 't000', 't001'), 2);
+    // … while the entry that straddles the budget only contributes its first 10 200 pairs (all weight 1).
+    assert.equal(cooccurrenceWeight(forward, 's000', 's199'), 1);
+    assert.equal(cooccurrenceWeight(forward, 's100', 's101'), 0);
+    assert.equal(forward.edges.filter((edge) => edge.source.startsWith('tag:s')).length, 10_200);
+    assert.equal(forward.edges.length, 19_900 + 10_200);
+  });
+
   it('filters co-occurrence edges by minWeight and reports them as hidden', () => {
     const network = buildKnowledgeNetwork(entries, xyzTags, { minWeight: 2 });
     assert.equal(network.edges.length, 1);
