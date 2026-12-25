@@ -29,6 +29,7 @@ import { hasMetaDirSegment } from '../meta-dir';
 import { isTrashAvailable } from './trash-support';
 import {
   assertNotLocationRoot,
+  assertNotProtectedDir,
   assertWritable,
   assertWritableResolved,
   assertWithinAllowedRoot,
@@ -84,10 +85,17 @@ export async function createTextFile(filePath: string, content: string): Promise
   }
 }
 
-/** Re-resolve the parent at publish time so an export junction cannot land in .whale. */
-function assertExportTargetNotMeta(filePath: string): void {
-  const realParent = realpathSync.native(path.dirname(filePath));
-  assertNotMetaDirPath(path.join(realParent, path.basename(filePath)));
+/**
+ * Re-resolve the parent at publish time so an export junction cannot land in
+ * `.whale` — or in the app's own data folder. The target file does not exist
+ * yet, so only its parent can be resolved; `setProtectedDirs` registers that
+ * folder by this (native) spelling as well, which is what a picked junction
+ * into it resolves to.
+ */
+function assertExportTargetAllowed(filePath: string): void {
+  const target = path.join(realpathSync.native(path.dirname(filePath)), path.basename(filePath));
+  assertNotMetaDirPath(target);
+  assertNotProtectedDir(target);
 }
 
 /**
@@ -97,7 +105,8 @@ function assertExportTargetNotMeta(filePath: string): void {
  * that passes is one the user just named in the native "Save image as…"
  * dialog — main handed it to the renderer and takes it back once
  * (picked-sources.ts). A read-only location still refuses, picked or not,
- * including through a junction in the picked folder (assertWritableResolved).
+ * including through a junction in the picked folder (assertWritableResolved),
+ * and so does the app's own data folder (assertExportTargetAllowed).
  */
 export async function writeBinaryFile(filePath: string, base64: string): Promise<void> {
   assertNotMetaDirPath(filePath);
@@ -109,11 +118,11 @@ export async function writeBinaryFile(filePath: string, base64: string): Promise
     assertWithinAllowedRoot(filePath);
     assertWritable(filePath);
   }
-  assertExportTargetNotMeta(filePath);
-  await atomicWriteBytes(filePath, Buffer.from(base64, 'base64'), { beforePublish: assertExportTargetNotMeta });
+  assertExportTargetAllowed(filePath);
+  await atomicWriteBytes(filePath, Buffer.from(base64, 'base64'), { beforePublish: assertExportTargetAllowed });
 }
 
-/** UTF-8 counterpart of writeBinaryFile for user-named JSON exports. */
+/** UTF-8 counterpart of writeBinaryFile for user-named JSON exports (same fences). */
 export async function writeTextFile(filePath: string, content: string): Promise<void> {
   if (path.extname(filePath).toLowerCase() !== '.json') throw new Error('Text exports must use the .json extension');
   assertNotMetaDirPath(filePath);
@@ -122,8 +131,8 @@ export async function writeTextFile(filePath: string, content: string): Promise<
     assertWithinAllowedRoot(filePath);
     assertWritable(filePath);
   }
-  assertExportTargetNotMeta(filePath);
-  await atomicWriteText(filePath, content, { beforePublish: assertExportTargetNotMeta });
+  assertExportTargetAllowed(filePath);
+  await atomicWriteText(filePath, content, { beforePublish: assertExportTargetAllowed });
 }
 
 /**

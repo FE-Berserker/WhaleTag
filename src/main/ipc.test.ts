@@ -31,11 +31,11 @@ import { describe, it, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'events';
 import { createRequire } from 'module';
-import { promises as fsp } from 'fs';
+import { existsSync, promises as fsp, realpathSync } from 'fs';
 import os from 'os';
 import path from 'path';
 import { pathToFileURL } from 'url';
-import { setAllowedRoots, getAllowedRoots, setReadOnlyRoots } from './allowed-roots';
+import { setAllowedRoots, getAllowedRoots, setProtectedDirs, setReadOnlyRoots } from './allowed-roots';
 import type { AppHandlerDeps } from './ipc/app';
 import { clearPickedFiles, isPickedFile } from './picked-sources';
 import { closeAllWatchers } from './dir-watcher';
@@ -112,6 +112,8 @@ interface TestRig {
   imageDialogPaths: string[];
   /** Path the stubbed native save dialog returns (empty = cancel). */
   saveDialogPaths: string[];
+  /** Options of every `dialog.showSaveDialog` the handlers showed. */
+  saveDialogPrompts: { defaultPath?: string }[];
   /** Every `shell.openPath` argument, in order. */
   openPathCalls: string[];
   /** Options of every `dialog.showMessageBox` the handlers showed. */
@@ -180,6 +182,7 @@ async function buildRig(): Promise<TestRig> {
   const dialogPaths: string[] = [];
   const imageDialogPaths: string[] = [];
   const saveDialogPaths: string[] = [];
+  const saveDialogPrompts: { defaultPath?: string }[] = [];
   const openPathCalls: string[] = [];
   const messageBoxes: { options: Record<string, unknown> }[] = [];
   const messageBoxResponses: number[] = [];
@@ -252,10 +255,13 @@ async function buildRig(): Promise<TestRig> {
           filePaths: [...paths],
         };
       },
-      showSaveDialog: async () => ({
-        canceled: saveDialogPaths.length === 0,
-        filePath: saveDialogPaths[saveDialogPaths.length - 1],
-      }),
+      showSaveDialog: async (options?: { defaultPath?: string }) => {
+        saveDialogPrompts.push({ defaultPath: options?.defaultPath });
+        return {
+          canceled: saveDialogPaths.length === 0,
+          filePath: saveDialogPaths[saveDialogPaths.length - 1],
+        };
+      },
       // Approval prompts (`fs:openNative` launches, `shell:runCommand`):
       // record the options and answer with the scripted button index.
       showMessageBox: async (...args: unknown[]) => {
@@ -354,6 +360,7 @@ async function buildRig(): Promise<TestRig> {
     dialogPaths,
     imageDialogPaths,
     saveDialogPaths,
+    saveDialogPrompts,
     openPathCalls,
     messageBoxes,
     messageBoxResponses,
@@ -1150,6 +1157,7 @@ describe('paths the user picked in a native dialog', () => {
   afterEach(async () => {
     clearPickedFiles();
     setReadOnlyRoots([]);
+    setProtectedDirs([]);
     setAllowedRoots([]);
     clearInjectedMocks();
     clearIpcModuleCache();
@@ -1191,6 +1199,52 @@ describe('paths the user picked in a native dialog', () => {
     assert.equal(await fsp.readFile(target, 'utf8'), '{"version":1}\n');
     await assert.rejects(async () => write({}, target, '{"version":2}\n'), /Refused/);
     assert.equal(await fsp.readFile(target, 'utf8'), '{"version":1}\n');
+  });
+
+  it("a save dialog never opens on the app's data folder, and a picked path there is refused", async () => {
+    // `outside` stands in for the data folder: outside every location, which
+    // is exactly what the picked-file grant exists for. Use the native
+    // spelling so the lexical dialog check and the resolved write check agree.
+    const data = realpathSync.native(outside);
+    const trustRecord = path.join(data, 'known-roots.json');
+    await fsp.writeFile(trustRecord, 'original', 'utf8');
+    setProtectedDirs([data]);
+    const saveText = rig.ipcHandlers.get('dialog:saveText')!;
+    const saveImage = rig.ipcHandlers.get('dialog:saveImage')!;
+
+    // The renderer suggests the data folder as the starting folder: refused
+    // before the prompt, which would otherwise ask the user to overwrite the
+    // known-roots trust record.
+    await assert.rejects(async () => saveText({}, trustRecord), /app's own data folder/);
+    await assert.rejects(async () => saveImage({}, path.join(data, 'chart.png')), /app's own data folder/);
+    assert.deepEqual(rig.saveDialogPrompts, [], 'no prompt was shown');
+    assert.equal(isPickedFile(trustRecord, 'text-export'), false);
+
+    // When the user navigates there anyway, the grant does not reach the file.
+    rig.saveDialogPaths.push(trustRecord);
+    assert.equal(await saveText({}, path.join(root, 'graph.json')), trustRecord);
+    await assert.rejects(
+      async () => rig.ipcHandlers.get('fs:writeTextFile')!({}, trustRecord, '{"roots":[]}'),
+      /app's own data folder/
+    );
+    assert.equal(await fsp.readFile(trustRecord, 'utf8'), 'original');
+
+    const chart = path.join(data, 'chart.png');
+    rig.saveDialogPaths.push(chart);
+    assert.equal(await saveImage({}, path.join(root, 'chart.png')), chart);
+    await assert.rejects(
+      async () => rig.ipcHandlers.get('fs:writeBinaryFile')!({}, chart, PNG_BASE64),
+      /app's own data folder/
+    );
+    assert.equal(existsSync(chart), false);
+  });
+
+  it('dialog:saveText completes a name typed with a bare trailing dot', async () => {
+    rig.saveDialogPaths.push(path.join(outside, 'report.'));
+    assert.equal(
+      await rig.ipcHandlers.get('dialog:saveText')!({}, path.join(root, 'graph.json')),
+      path.join(outside, 'report.json')
+    );
   });
 
   it('an image-source pick cannot be upgraded into a text-export overwrite', async () => {

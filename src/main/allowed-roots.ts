@@ -348,6 +348,14 @@ export function isProtectedDir(target: string): boolean {
 }
 
 /**
+ * Throws the data-folder refusal for `target` when `isProtectedDir` holds.
+ * Filesystem-free like it: the spelling is all that is judged.
+ */
+export function assertNotProtectedDir(target: string): void {
+  if (isProtectedDir(target)) throw new Error(refusedProtected(target));
+}
+
+/**
  * True when `target` is (or is above) a protected folder. Filesystem-free
  * like `isProtectedDir`; win-share asks with the native `realpath` result of
  * the folder it is about to share, because the grants a share puts on a

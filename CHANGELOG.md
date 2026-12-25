@@ -46,6 +46,11 @@ Only the unreleased work and the current minor series (0.8.x) are kept here. Rel
 - **许可证改为 MITNC-1.0**:根目录 `LICENSE` 由 MIT 替换为 MIT + NO CLAUDE License(MITNC-1.0,`LicenseRef-MITNC-1.0`),沿用 MIT 式宽松授权,但把 Anthropic, PBC 及其关联方、代表其行事的个人与由其运营的爬虫/模型/管线排除在授权之外,并保留文本与数据挖掘权利。`package.json`、`release/app/package.json` 的 `license` 改为 `SEE LICENSE IN LICENSE`;README、`plan.md`、AGENTS.md、关于面板(5 种语言)、GitHub Pages 说明站(含各页页脚)与第三方声明同步改为源码可用(source-available)表述。该许可不是 OSI 认可的开源许可;第三方组件(如 GPL-3.0 的 FFmpeg、LGPL-3.0 的 libheif-js)仍按各自许可分发。
   **MITNC-1.0 license**: the root `LICENSE` changes from MIT to the MIT + NO CLAUDE License (MITNC-1.0, `LicenseRef-MITNC-1.0`). It keeps MIT-style permissive terms but excludes Anthropic, PBC, its affiliates, personnel acting on its behalf, and its crawlers/models/pipelines, and reserves text-and-data-mining rights. `license` in `package.json` and `release/app/package.json` is now `SEE LICENSE IN LICENSE`; README, `plan.md`, AGENTS.md, the About panel (five locales), the GitHub Pages site (all footers), and third-party notices now say source-available. This is not an OSI-approved open-source license; third-party components (FFmpeg under GPL-3.0, libheif-js under LGPL-3.0, etc.) keep their own licenses.
 
+### Fixed
+
+- **另存对话框与导出写入不再能落到应用数据目录**：知识图谱 JSON / 图片"另存为"的授权分支绕过了位置边界检查，被注入的渲染层可借一次合法的另存授权把 `<userData>` 下的 `known-roots.json`（位置信任记录）或持久化状态原子覆盖掉。现在 `dialog:saveImage` / `dialog:saveText` 在弹窗前就拒绝指向数据目录的 `defaultPath`，`fs:writeTextFile` / `fs:writeBinaryFile` 对解析后的导出目标（含经 junction）同样拒绝；`dialog:saveText` 同时修正了以单个句点结尾的文件名被当作"已有扩展名"的问题。
+  **Save dialogs and export writes can no longer land in the app data folder**: the picked-file branch of the "Save as" exports skipped the location fence, so an injected renderer could use one legitimate save grant to atomically overwrite `<userData>/known-roots.json` (the location trust record) or the persisted store. `dialog:saveImage` / `dialog:saveText` now refuse a `defaultPath` inside the data folder before the prompt opens, and `fs:writeTextFile` / `fs:writeBinaryFile` refuse the resolved export target (through a junction as well). `dialog:saveText` also completes a file name ending in a bare dot instead of treating it as an extension.
+
 ## [0.8.4] - 2026-12-23
 
 ### Changed

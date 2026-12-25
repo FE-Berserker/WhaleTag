@@ -2,10 +2,11 @@ import { afterEach, beforeEach, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import os from 'os';
 import path from 'path';
-import { existsSync, promises as fsp } from 'fs';
+import { existsSync, promises as fsp, realpathSync } from 'fs';
 import type { ExecFileOptions } from 'child_process';
 
-import { setAllowedRoots, setReadOnlyRoots } from '../allowed-roots';
+import { setAllowedRoots, setProtectedDirs, setReadOnlyRoots } from '../allowed-roots';
+import { clearPickedFiles, rememberPickedFile } from '../picked-sources';
 import { CASE_INSENSITIVE_FS } from '../path-fold';
 import { setDriveTypeQueryForTests } from '../services/trash-support';
 import {
@@ -19,6 +20,7 @@ import {
   moveEntry,
   renameEntry,
   runOsZip,
+  writeBinaryFile,
   writeTextFile,
   type OsZipRunner,
   zipDirectory,
@@ -114,6 +116,45 @@ describe('fs-write writeTextFile exports', () => {
       await assert.rejects(writeTextFile(path.join(link, 'wrel.json'), 'replacement'), /metadata folder/);
       assert.equal(await fsp.readFile(relationStore, 'utf8'), 'original');
     } finally {
+      setAllowedRoots([]);
+      await fsp.rm(scratch, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('fs-write picked exports vs the app data folder', () => {
+  it("refuses a picked export into the data folder, through a junction too", async () => {
+    const scratch = await fsp.mkdtemp(path.join(realpathSync.native(os.tmpdir()), 'whale-export-data-'));
+    const root = realpathSync.native(scratch);
+    const data = path.join(root, 'data');
+    const trustRecord = path.join(data, 'known-roots.json');
+    await fsp.mkdir(data);
+    await fsp.writeFile(trustRecord, 'original', 'utf8');
+    // The data folder is outside every location — exactly the situation the
+    // picked-file grant exists for — so only the resolved export check stands
+    // between the grant and the trust record.
+    setAllowedRoots([path.join(root, 'elsewhere')]);
+    setProtectedDirs([data]);
+    try {
+      rememberPickedFile(trustRecord, 'text-export');
+      await assert.rejects(writeTextFile(trustRecord, '{"roots":[]}'), /app's own data folder/);
+      assert.equal(await fsp.readFile(trustRecord, 'utf8'), 'original');
+
+      const chart = path.join(data, 'chart.png');
+      rememberPickedFile(chart, 'image-export');
+      await assert.rejects(writeBinaryFile(chart, Buffer.from('png').toString('base64')), /app's own data folder/);
+      assert.equal(existsSync(chart), false);
+
+      // A junction in the picked folder that leads into the data folder.
+      const link = path.join(root, 'export-link');
+      await fsp.symlink(data, link, process.platform === 'win32' ? 'junction' : 'dir');
+      const viaLink = path.join(link, 'known-roots.json');
+      rememberPickedFile(viaLink, 'text-export');
+      await assert.rejects(writeTextFile(viaLink, 'replacement'), /app's own data folder/);
+      assert.equal(await fsp.readFile(trustRecord, 'utf8'), 'original');
+    } finally {
+      clearPickedFiles();
+      setProtectedDirs([]);
       setAllowedRoots([]);
       await fsp.rm(scratch, { recursive: true, force: true });
     }

@@ -1,6 +1,6 @@
 import { dialog } from 'electron';
 import path from 'path';
-import { assertWithinAllowedRoot } from '../allowed-roots';
+import { assertNotProtectedDir, assertWithinAllowedRoot } from '../allowed-roots';
 import { rememberPickedRoot } from '../known-roots';
 import { rememberPickedFile } from '../picked-sources';
 import { typedHandle } from './typed';
@@ -42,6 +42,18 @@ async function openImageFileDialog(): Promise<string | null> {
   return picked;
 }
 
+/**
+ * The folder a "Save as…" dialog opens on is suggested by the renderer. Any
+ * folder outside the locations is fair game — that is what the dialog is for
+ * — but not the app's own data folder: the prompt would ask the user to
+ * confirm overwriting the known-roots trust record or the persisted store,
+ * and `fs:writeTextFile` would refuse only afterwards. Refuse before the
+ * prompt, as the permanent-delete path check does.
+ */
+function assertSaveDialogDefaultPath(defaultPath: string): void {
+  assertNotProtectedDir(defaultPath);
+}
+
 export function registerDialogHandlers(): void {
   typedHandle('dialog:openDirectory', () => openDirectoryDialog());
   typedHandle('dialog:openImageFile', () => openImageFileDialog());
@@ -60,6 +72,7 @@ export function registerDialogHandlers(): void {
   typedHandle(
     'dialog:saveImage',
     async (_event, defaultPath) => {
+      assertSaveDialogDefaultPath(defaultPath);
       const result = await dialog.showSaveDialog({
         defaultPath,
         filters: [
@@ -79,13 +92,21 @@ export function registerDialogHandlers(): void {
   );
 
   typedHandle('dialog:saveText', async (_event, defaultPath) => {
+    assertSaveDialogDefaultPath(defaultPath);
     const result = await dialog.showSaveDialog({
       defaultPath,
       filters: [{ name: 'JSON', extensions: ['json'] }],
     });
     let picked = result.canceled || !result.filePath ? null : result.filePath;
-    if (picked && !path.extname(picked)) picked = `${picked}.json`;
-    if (picked && path.extname(picked).toLowerCase() !== '.json') throw new Error('Export path must use the .json extension');
+    if (picked) {
+      const extension = path.extname(picked);
+      // No extension — or a bare trailing dot, which `extname` reports as
+      // "." — takes the filter's extension; any other one is refused.
+      if (extension === '' || extension === '.') {
+        picked = `${picked.slice(0, picked.length - extension.length)}.json`;
+      }
+      if (path.extname(picked).toLowerCase() !== '.json') throw new Error('Export path must use the .json extension');
+    }
     if (picked) rememberPickedFile(picked, 'text-export');
     return picked;
   });
