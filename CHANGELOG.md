@@ -14,6 +14,9 @@ Only the unreleased work and the current minor series (0.8.x) are kept here. Rel
 
 ### Added
 
+- **知识图谱名称显示规则与「精简标签」开关**：不超过 120 个标签的图默认显示每个节点的名称，名称按节点顺序轮流放在下 / 上 / 右 / 左四个方位，避免相邻节点的文字叠在一起；过长的名称（按宽 / 中 / 窄画布以 12 / 10 / 8 em 为上限）不直接绘制，悬停或选中节点后查看，画布提示给出未显示的数量。图谱设置新增按位置保存的「精简标签」开关，打开后 36–120 个标签的图只保留最多 12 个重要标签；超过 120 个标签的大图默认只给有连线的核心标签命名，并可在画布左下角一键「显示全部名称」。
+  **Knowledge graph label rules and a "Reduce labels" switch**: graphs with up to 120 tags now name every node by default, and names alternate between the bottom, top, right and left of their nodes so neighbouring labels stop stacking; overlong names (capped at 12 / 10 / 8 em for wide / compact / narrow canvases) are not drawn until the node is hovered or selected, and the canvas hint reports how many are hidden. A per-location "Reduce labels" switch in the graph settings keeps at most the twelve most used tags of a 36–120-tag graph; larger graphs default to naming only their connected core and offer a one-click "Show all names" in the canvas corner.
+
 - **知识图谱关系支持全量分页整理与原子批量删除**：关系管理器不再只列出前 200 个匹配项，可对全部筛选结果按更新时间、端点或关系类型排序，并以 50 / 100 / 200 条分页；支持选择当前页或全部筛选结果，最多 5000 条所选关系通过主进程一次锁定、read/merge/write 原子删除。取消确认不写盘，未选关系和并发新增记录保留，不会自动清理端点缺失的关系。
   **Full relationship pagination and atomic bulk deletion in Knowledge Graph**: the manager no longer stops at the first 200 matches. Sort the complete filtered set by update time, endpoint or relation type, paginate by 50 / 100 / 200 rows, and select a page or every filtered result. Up to 5000 explicitly selected relationships are deleted in one locked main-process read/merge/write. Cancellation performs no write, unselected and concurrently created records survive, and missing endpoints are never cleaned up automatically.
 
@@ -36,6 +39,9 @@ Only the unreleased work and the current minor series (0.8.x) are kept here. Rel
   **Two-way Windows file clipboard integration**: Copy in WhaleTag now places files and folders on the Windows clipboard for pasting into Explorer, and files or folders copied in Windows can be pasted into WhaleTag's current directory or a target folder after native confirmation of the external sources. Existing same-directory copy naming, repeated paste, and no-overwrite behavior remain available, with an app-local fallback when system clipboard access fails.
 
 ### Changed
+
+- **知识图谱移除旧版二部图**：工具栏「更多」菜单里的旧版 xyflow 图谱入口、按位置保存的拖拽节点布局与 `@xyflow/react` 依赖一并删除，图谱只保留 ECharts 共现 / 语义网络。
+  **Knowledge graph drops the legacy bipartite graph**: the legacy xyflow entry in the toolbar's More menu, its per-location dragged node positions and the `@xyflow/react` dependency are removed; the graph is now only the ECharts co-occurrence / semantic network.
 
 - **知识图谱改为真正的标签共现网络**:默认用 ECharts 力导向图表示标签之间的关系,节点大小对应覆盖条目数、边宽对应共同条目数;支持搜索与邻接聚焦、关系详情、展开条目、显式列表筛选、PNG 导出、节点 / 边上限和大图降级。图谱改用不受 `activeTag` 影响的独立 entries,普通标签筛选不再把图缩成单点;窄窗口与明暗主题有专门布局。旧 xyflow 二部图保留为图内可切换的回退视图。
   **Knowledge Graph is now a real tag co-occurrence network**: an ECharts force graph shows relationships between tags, with node size representing entry coverage and edge width representing shared entries. It adds search and neighborhood focus, relationship details, explicit entry expansion, opt-in list filtering, PNG export, node/edge limits, and large-graph degradation. The graph now receives entries independently of `activeTag`, so ordinary tag filtering no longer collapses it to one node. Narrow windows and light/dark themes have dedicated layouts, and the old xyflow bipartite graph remains available as an in-view fallback.

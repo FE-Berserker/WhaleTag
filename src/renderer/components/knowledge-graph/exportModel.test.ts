@@ -18,7 +18,7 @@ const input: KnowledgeGraphExportInput = {
   network,
   prefs: {
     graphMode: 'semantic', shown: [...DEFAULT_SHOWN_CATEGORIES], minWeight: 1, maxTags: 80,
-    neighborhoodMode: false, hideIsolates: false, semanticRelationTypes: [...SEMANTIC_RELATION_TYPES],
+    neighborhoodMode: false, hideIsolates: false, reduceLabels: false, semanticRelationTypes: [...SEMANTIC_RELATION_TYPES],
     semanticNodeKinds: ['tag', 'file', 'directory'], semanticNeighborhoodDepth: 0,
   },
   focusNodeId: 'tag:music',

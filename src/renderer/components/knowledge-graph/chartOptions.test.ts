@@ -121,7 +121,8 @@ describe('knowledge network chart options', () => {
       theme: createTheme(),
       t,
       positions,
-    });
+      reduceLabels: true,
+   });
     assert.equal(optionFor().series[0].layout, 'force');
     assert.equal(option.series[0].layout, 'none');
     assert.equal(option.series[0].draggable, false, 'controlled AntV positions must not snap back after dragging');
@@ -139,26 +140,30 @@ describe('knowledge network chart options', () => {
     assert.equal(isolate?.label.show, false);
   });
 
-  it('limits medium graphs to twelve stable labels and large graphs to selection or hover', () => {
+  it('names every tag of a medium graph, reducing to twelve stable labels only on request', () => {
     const manyEntries = Array.from({ length: 121 }, (_, index) => ({
       ...graphEntries[0],
       name: `label-${index}.txt`,
       path: `/root/label-${index}.txt`,
     }));
     const tags = new Map(manyEntries.map((entry, index) => [entry.path, [`tag-${index}`]]));
-    const medium = buildKnowledgeNetworkOption({
-      network: buildKnowledgeNetwork(manyEntries.slice(0, 40), new Map([...tags].slice(0, 40)), { maxTags: 100 }),
+    const mediumNetwork = buildKnowledgeNetwork(manyEntries.slice(0, 40), new Map([...tags].slice(0, 40)), { maxTags: 100 });
+    const mediumOption = (reduceLabels: boolean) => buildKnowledgeNetworkOption({
+      network: mediumNetwork,
       selectedNodeId: null,
       selectedEdgeId: null,
       tagColors: {},
       groups: [],
       theme: createTheme(),
       t,
+      reduceLabels,
     });
-    assert.equal(medium.series[0].data.filter((node) => node.label.show).length, 12);
+    assert.equal(mediumNetwork.nodes.length, 40);
+    assert.ok(mediumOption(false).series[0].data.every((node) => node.label.show), 'a medium graph names every tag by default');
+    assert.equal(mediumOption(true).series[0].data.filter((node) => node.label.show).length, 12);
 
     const largeNetwork = buildKnowledgeNetwork(manyEntries, tags, { maxTags: 200 });
-    const large = buildKnowledgeNetworkOption({
+    const largeOption = (reduceLabels: boolean) => buildKnowledgeNetworkOption({
       network: largeNetwork,
       selectedNodeId: null,
       selectedEdgeId: null,
@@ -166,9 +171,15 @@ describe('knowledge network chart options', () => {
       groups: [],
       theme: createTheme(),
       t,
+      reduceLabels,
     });
-    assert.equal(large.series[0].data.filter((node) => node.label.show).length, 0);
+    const large = largeOption(true);
+    assert.equal(large.series[0].data.filter((node) => node.label.show).length, 0, 'a reduced large graph leaves its isolates unnamed');
     assert.equal(large.series[0].emphasis.label.show, true);
+    assert.ok(
+      largeOption(false).series[0].data.every((node) => node.label.show),
+      '"show all names" names every tag of a large graph'
+    );
 
     const selected = buildKnowledgeNetworkOption({
       network: largeNetwork,
@@ -178,10 +189,43 @@ describe('knowledge network chart options', () => {
       groups: [],
       theme: createTheme(),
       t,
+      reduceLabels: true,
     });
     assert.deepEqual(
       selected.series[0].data.filter((node) => node.label.show).map((node) => node.id),
       ['tag:tag-42']
+    );
+  });
+
+  it('hides overlong names until their node is selected and spreads short names around the nodes', () => {
+    const longEntries = [0, 1, 2, 3].map((index) => ({
+      ...graphEntries[0],
+      name: `long-${index}.txt`,
+      path: `/root/long-${index}.txt`,
+    }));
+    const names = ['作者:乔治奥威尔(George Orwell)', '作者:金田一全集', '音乐', '爵士乐手与作曲家全集录音目录一九零零年至二零零零年'];
+    const network = buildKnowledgeNetwork(longEntries, new Map(longEntries.map((entry, index) => [entry.path, [names[index], 'shared']])), { maxTags: 20 });
+    const optionForSelection = (selectedNodeId: string | null, layoutMode: 'wide' | 'narrow' = 'wide') => buildKnowledgeNetworkOption({
+      network,
+      selectedNodeId,
+      selectedEdgeId: null,
+      tagColors: {},
+      groups: [],
+      theme: createTheme(),
+      t,
+      layoutMode,
+    });
+    const labelOf = (option: ReturnType<typeof buildKnowledgeNetworkOption>, name: string) =>
+      option.series[0].data.find((node) => node.name === name)?.label;
+    assert.equal(labelOf(optionForSelection(null), '作者:乔治奥威尔(George Orwell)')?.show, false, 'an overlong name waits for a hover');
+    assert.equal(labelOf(optionForSelection(null), '作者:金田一全集')?.show, true);
+    assert.equal(labelOf(optionForSelection('tag:作者:乔治奥威尔(George Orwell)'), '作者:乔治奥威尔(George Orwell)')?.show, true, 'a selected node is always named');
+    assert.equal(labelOf(optionForSelection(null, 'narrow'), '作者:金田一全集')?.show, true);
+    assert.equal(labelOf(optionForSelection(null, 'narrow'), names[3])?.show, false, 'a narrow canvas tolerates less');
+    assert.deepEqual(
+      optionForSelection(null).series[0].data.slice(0, 4).map((node) => node.label.position),
+      ['bottom', 'top', 'right', 'left'],
+      'neighbouring names start on different sides instead of stacking underneath'
     );
   });
 
@@ -218,6 +262,7 @@ describe('knowledge network chart options', () => {
       groups: [],
       theme: createTheme(),
       t,
+      reduceLabels: true,
     });
     const visible = new Set(option.series[0].data.filter((node) => node.label.show).map((node) => node.id));
     assert.ok(visible.has('tag:tag-0'));

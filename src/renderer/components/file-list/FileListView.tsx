@@ -17,9 +17,9 @@ import GridCell from '-/components/GridCell';
 import Row from '-/components/Row';
 import PerspectiveErrorBoundary from './PerspectiveErrorBoundary';
 // Perspective views are lazy-loaded so the heavy viz libs they transitively
-// pull in (echarts via Calendar/TagCloud/FolderViz, leaflet via Mapique,
-// @xyflow/react via KnowledgeGraph) load on demand when the user switches to
-// that view — not on first paint. Each is rendered behind exactly one
+// pull in (echarts via Calendar/TagCloud/FolderViz/KnowledgeGraph, leaflet via
+// Mapique) load on demand when the user switches to that view — not on first
+// paint. Each is rendered behind exactly one
 // `viewMode` branch in the switch below (wrapped in <Suspense>).
 /**
  * Built per `attempt`, not at module scope: `React.lazy` caches a rejected

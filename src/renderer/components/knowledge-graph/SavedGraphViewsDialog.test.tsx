@@ -27,7 +27,7 @@ const view: SavedKnowledgeGraphView = {
   id: 'v1', name: 'Research', createdAt: 1, updatedAt: 1,
   prefs: {
     graphMode: 'semantic', shown: [...DEFAULT_SHOWN_CATEGORIES], minWeight: 1, maxTags: 80,
-    neighborhoodMode: false, hideIsolates: false,
+    neighborhoodMode: false, hideIsolates: false, reduceLabels: false,
     semanticRelationTypes: ['related'], semanticNodeKinds: ['tag', 'file'], semanticNeighborhoodDepth: 2,
   },
   focusNode: { kind: 'tag', tag: 'music' },

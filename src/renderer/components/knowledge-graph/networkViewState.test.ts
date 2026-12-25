@@ -1,7 +1,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import type { KnowledgeNetwork, KnowledgeNetworkEdge } from '-/domain/knowledge-network';
-import { automaticKnowledgeFocusNodeId, effectiveIsolateHiding, isolatedKnowledgeTagCount, knowledgeNetworkTopologyKey, networkEmptyReason, nextSidePanelOnSettingsClose, nextSidePanelOnSettingsToggle, normalizeNetworkPrefs, retainedNeighborhoodFocus, shouldAutoHideKnowledgeIsolates } from './networkViewState';
+import { automaticKnowledgeFocusNodeId, effectiveIsolateHiding, effectiveLabelReduction, isLongKnowledgeLabel, isolatedKnowledgeTagCount, knowledgeLabelWidthEm, knowledgeNetworkTopologyKey, networkEmptyReason, nextSidePanelOnSettingsClose, nextSidePanelOnSettingsToggle, normalizeNetworkPrefs, retainedNeighborhoodFocus, shouldAutoHideKnowledgeIsolates, shouldAutoReduceKnowledgeLabels, staggeredKnowledgeLabelPosition } from './networkViewState';
 
 describe('knowledge graph side column', () => {
   it('opens the settings from a collapsed column and collapses them again', () => {
@@ -75,6 +75,32 @@ describe('knowledge network view state', () => {
     assert.equal(effectiveIsolateHiding({ graphMode: 'cooccurrence', hideIsolates: false, autoHideIsolates: false }), false);
     assert.equal(effectiveIsolateHiding({ graphMode: 'semantic', hideIsolates: true, autoHideIsolates: false }), false);
     assert.equal(effectiveIsolateHiding({ graphMode: 'semantic', hideIsolates: false, autoHideIsolates: true }), true);
+  });
+
+  it('reduces labels only on request or for a large graph', () => {
+    assert.equal(normalizeNetworkPrefs({}).reduceLabels, false);
+    assert.equal(normalizeNetworkPrefs({ reduceLabels: true }).reduceLabels, true);
+    assert.equal(normalizeNetworkPrefs({ reduceLabels: 'yes' } as unknown as Parameters<typeof normalizeNetworkPrefs>[0]).reduceLabels, false);
+    assert.equal(shouldAutoReduceKnowledgeLabels(120), false);
+    assert.equal(shouldAutoReduceKnowledgeLabels(121), true);
+    assert.equal(effectiveLabelReduction({ reduceLabels: false, autoReduceLabels: false, tagCount: 300 }), false);
+    assert.equal(effectiveLabelReduction({ reduceLabels: false, autoReduceLabels: true, tagCount: 300 }), true);
+    assert.equal(effectiveLabelReduction({ reduceLabels: true, autoReduceLabels: false, tagCount: 35 }), false);
+    assert.equal(effectiveLabelReduction({ reduceLabels: true, autoReduceLabels: false, tagCount: 36 }), true);
+  });
+
+  it('measures a label by the room its characters take and staggers the short ones around the node', () => {
+    const near = (actual: number, expected: number) => assert.ok(Math.abs(actual - expected) < 1e-9, `${actual} ≈ ${expected}`);
+    near(knowledgeLabelWidthEm('作者'), 2);
+    near(knowledgeLabelWidthEm('ab'), 1.1);
+    near(knowledgeLabelWidthEm('作者ab'), 3.1);
+    near(knowledgeLabelWidthEm('作者:金田一全集'), 7.55);
+    assert.equal(isLongKnowledgeLabel('作者:金田一全集', 'wide'), false);
+    assert.equal(isLongKnowledgeLabel('作者:金田一全集', 'narrow'), false);
+    assert.equal(isLongKnowledgeLabel('作者:金田一全集全集', 'wide'), false);
+    assert.equal(isLongKnowledgeLabel('作者:金田一全集全集', 'narrow'), true);
+    assert.equal(isLongKnowledgeLabel('作者:乔治奥威尔(George Orwell)', 'wide'), true);
+    assert.deepEqual(['a', 'b', 'c', 'd', 'e'].map((_, index) => staggeredKnowledgeLabelPosition(index)), ['bottom', 'top', 'right', 'left', 'bottom']);
   });
 
   it('names the reason the canvas is empty so the empty state can offer the matching action', () => {

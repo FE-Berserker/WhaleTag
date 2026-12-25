@@ -23,9 +23,9 @@ interface PerspectiveErrorBoundaryProps {
  * Local boundary for a file perspective (calendar, gantt, kanban, mapique,
  * knowledge graph, …).
  *
- * These views sit on top of third-party rendering libraries (ECharts, leaflet,
- * @xyflow) fed by whatever the index holds; a single odd entry can make one of
- * them throw during render. Without a boundary here the error climbs to the
+ * These views sit on top of third-party rendering libraries (ECharts, leaflet)
+ * fed by whatever the index holds; a single odd entry can make one of them
+ * throw during render. Without a boundary here the error climbs to the
  * root one and the whole window turns into the "Something went wrong" screen —
  * the user loses the tree, the tabs and the extension panel over a chart.
  *

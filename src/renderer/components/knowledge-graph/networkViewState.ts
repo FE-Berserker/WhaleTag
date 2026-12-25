@@ -7,6 +7,20 @@ import { DEFAULT_SHOWN_CATEGORIES, FILTERABLE_CATEGORIES } from '-/domain/perspe
 export const NETWORK_MIN_WEIGHTS = [1, 2, 3, 5] as const;
 export const NETWORK_TAG_LIMITS = [20, 50, 80, 150, 0] as const;
 export const KNOWLEDGE_GRAPH_LARGE_NODE_THRESHOLD = 120;
+/** Up to this many tags every name is drawn whatever the settings say. */
+export const KNOWLEDGE_GRAPH_FULL_LABEL_LIMIT = 35;
+/** The reduced label mode keeps this many names: the most frequently used tags. */
+export const KNOWLEDGE_GRAPH_IMPORTANT_LABEL_COUNT = 12;
+export type KnowledgeGraphLayoutMode = 'wide' | 'compact' | 'narrow';
+/** Node names take turns on the four sides of their marker so neighbours do not stack them. */
+export const KNOWLEDGE_GRAPH_LABEL_POSITIONS = ['bottom', 'top', 'right', 'left'] as const;
+export type KnowledgeGraphLabelPosition = typeof KNOWLEDGE_GRAPH_LABEL_POSITIONS[number];
+/**
+ * Width in `em` past which a name is not drawn on the canvas: it would cover
+ * several neighbouring markers. Narrower canvases have closer nodes.
+ */
+const KNOWLEDGE_GRAPH_LONG_LABEL_EM: Record<KnowledgeGraphLayoutMode, number> = { wide: 12, compact: 10, narrow: 8 };
+const WIDE_CHARACTER_RE = /[\u1100-\u115f\u2e80-\ua4cf\uac00-\ud7a3\uf900-\ufaff\ufe30-\ufe4f\uff00-\uff60\uffe0-\uffe6]/;
 
 export interface NetworkPrefs {
   graphMode: 'cooccurrence' | 'semantic';
@@ -15,6 +29,8 @@ export interface NetworkPrefs {
   maxTags: number;
   neighborhoodMode: boolean;
   hideIsolates: boolean;
+  /** Name only the most frequently used tags instead of every tag. */
+  reduceLabels: boolean;
   semanticRelationTypes: SemanticRelationType[];
   semanticNodeKinds: KnowledgeNetworkNodeKind[];
   semanticNeighborhoodDepth: SemanticNeighborhoodDepth;
@@ -34,6 +50,7 @@ export function normalizeNetworkPrefs(stored: Partial<NetworkPrefs>): NetworkPre
       : 80,
     neighborhoodMode: stored.neighborhoodMode === true,
     hideIsolates: stored.hideIsolates === true,
+    reduceLabels: stored.reduceLabels === true,
     semanticRelationTypes: Array.isArray(stored.semanticRelationTypes)
       ? [...new Set(stored.semanticRelationTypes.filter(isSemanticRelationType))]
       : [...SEMANTIC_RELATION_TYPES],
@@ -66,6 +83,41 @@ export function effectiveIsolateHiding(options: {
   autoHideIsolates: boolean;
 }): boolean {
   return options.autoHideIsolates || (options.graphMode === 'cooccurrence' && options.hideIsolates);
+}
+
+/** A large graph starts with the connected core named only, like it starts with isolates hidden. */
+export function shouldAutoReduceKnowledgeLabels(tagCount: number): boolean {
+  return tagCount > KNOWLEDGE_GRAPH_LARGE_NODE_THRESHOLD;
+}
+
+/**
+ * Whether names are cut down to the important set. The setting is the user's
+ * choice; the automatic large-graph reduction applies until "show all names"
+ * overrides it. Small graphs always name everything.
+ */
+export function effectiveLabelReduction(options: {
+  reduceLabels: boolean;
+  autoReduceLabels: boolean;
+  tagCount: number;
+}): boolean {
+  return options.autoReduceLabels
+    || (options.reduceLabels && options.tagCount > KNOWLEDGE_GRAPH_FULL_LABEL_LIMIT);
+}
+
+/** Estimated width of a name in `em`: fullwidth characters count 1, everything else 0.55. */
+export function knowledgeLabelWidthEm(label: string): number {
+  let width = 0;
+  for (const character of label) width += WIDE_CHARACTER_RE.test(character) ? 1 : 0.55;
+  return width;
+}
+
+/** A name this long is read on hover or after selection instead of being drawn over its neighbours. */
+export function isLongKnowledgeLabel(label: string, layoutMode: KnowledgeGraphLayoutMode): boolean {
+  return knowledgeLabelWidthEm(label) > KNOWLEDGE_GRAPH_LONG_LABEL_EM[layoutMode];
+}
+
+export function staggeredKnowledgeLabelPosition(index: number): KnowledgeGraphLabelPosition {
+  return KNOWLEDGE_GRAPH_LABEL_POSITIONS[index % KNOWLEDGE_GRAPH_LABEL_POSITIONS.length];
 }
 
 export type NetworkEmptyReason =

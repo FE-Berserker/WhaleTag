@@ -83,9 +83,9 @@ const MIXED_FILE_PATH = 'assets/score.txt';
 const MIXED_RENAMED_FILE_PATH = 'assets/score-renamed.txt';
 const MIXED_DIRECTORY_PATH = 'collections/classical';
 const P3_FINAL_MAIN_SHA256 = '0f48e812ae34e7eb45efb17dfb41fda388bda4c067ee0d323eb728f1b8685095';
-const P4_RENDERER_FILENAME = 'main.c37f1296ba5f580e46c6.js';
-const P5_RENDERER_FILENAME = 'main.c37f1296ba5f580e46c6.js';
-const P7_RENDERER_FILENAME = 'main.c37f1296ba5f580e46c6.js';
+const P4_RENDERER_FILENAME = 'main.286fc749ae13b5a86811.js';
+const P5_RENDERER_FILENAME = 'main.286fc749ae13b5a86811.js';
+const P7_RENDERER_FILENAME = 'main.286fc749ae13b5a86811.js';
 
 const FIXTURE_FILES = [
   { name: 'A.txt', tags: ['x', 'y', '5star', 'in-progress'] },
@@ -1013,6 +1013,7 @@ async function main() {
     'kg-max-tags',
     'kg-view-mode',
     'kg-hide-isolates',
+    'kg-reduce-labels',
     'kg-explore-relations',
     'kg-explore-endpoints',
     'kg-explore-depth',
@@ -1031,7 +1032,7 @@ async function main() {
     await panel.waitFor({ state: 'hidden', timeout: 10_000 });
     return 'closed';
   };
-  /** Copy / save / export / legacy actions sit in the toolbar overflow menu. */
+  /** Copy / save / export actions sit in the toolbar overflow menu. */
   const openGraphMoreMenu = async () => {
     await page.getByTestId('kg-more').click();
     const menu = page.locator('#kg-more-menu');
@@ -1829,6 +1830,32 @@ async function main() {
       };
       saveResult();
       return result.stressFull1000.relayout;
+    });
+    await step('stress-full-1000-show-all-labels', async () => {
+      // 1,000 tags start with only the five connected names; the notice hands
+      // every name back in one click.
+      const notice = page.getByTestId('kg-auto-labels');
+      await expect(notice).toBeVisible();
+      const reduced = await readChartSnapshot();
+      assert.equal(reduced.visibleTagLabelIds.length, 5, 'large graph names only the connected core');
+      await page.getByTestId('kg-show-all-labels').click();
+      await expect(notice).toHaveCount(0);
+      const all = await poll(
+        async () => {
+          const chart = await readChartSnapshot();
+          return chart.visibleTagLabelIds.length > 5 ? chart : null;
+        },
+        10_000,
+        '"show all names" names the isolates as well'
+      );
+      assert.equal(all.visibleTagLabelIds.length, 1_000, '"show all names" names every tag');
+      const screenshot = await capture('stress-full-1000-show-all-labels');
+      result.stressFull1000.showAllLabels = {
+        reducedVisibleLabelCount: reduced.visibleTagLabelIds.length,
+        allVisibleLabelCount: all.visibleTagLabelIds.length,
+        screenshot: screenshot.file,
+      };
+      saveResult();
     });
     assert.deepEqual(
       diagnosticCounts(),
@@ -4306,17 +4333,24 @@ async function main() {
       const zoom = Math.abs(chart.debug.optionZoom || 1);
       const footerTop = chart.height - 26;
       return chart.nodes.flatMap((node) => {
-        if (!node.labelShow || node.labelPosition !== 'bottom' || !node.center) return [];
+        // Names take turns on the four sides of their marker; the side only
+        // changes how far down a name reaches.
+        if (!node.labelShow || !node.labelPosition || !node.center) return [];
         const rawSize = Array.isArray(node.symbolSize)
           ? Math.max(...node.symbolSize)
           : Number(node.symbolSize);
         if (!Number.isFinite(rawSize)) return [];
         const effectiveRadius = (rawSize * zoom) / 2;
-        const labelTop = node.center.y + effectiveRadius + node.labelDistance;
-        const labelBottom = labelTop + node.labelFontSize * 1.2;
+        const lineHeight = node.labelFontSize * 1.2;
+        const labelTop = node.labelPosition === 'bottom'
+          ? node.center.y + effectiveRadius + node.labelDistance
+          : node.labelPosition === 'top'
+            ? node.center.y - effectiveRadius - node.labelDistance - lineHeight
+            : node.center.y - lineHeight / 2;
+        const labelBottom = labelTop + lineHeight;
         const footerHorizontalRange = node.center.x < Math.min(430, chart.width);
         return labelBottom > footerTop && footerHorizontalRange
-          ? [{ id: node.id, center: node.center, rawSize, zoom, effectiveRadius, labelTop, labelBottom, footerTop }]
+          ? [{ id: node.id, center: node.center, position: node.labelPosition, rawSize, zoom, effectiveRadius, labelTop, labelBottom, footerTop }]
           : [];
       });
     };
@@ -5552,11 +5586,13 @@ async function main() {
         await delay(6_500);
         await waitForStableGraph();
         const initial = await readChartSnapshot();
-        const expectedDefaultLabels = largeSparse ? connectedFixtureTagIds.length : 12;
+        // Names are the default: a mid-size graph names every tag, a large one
+        // keeps the connected core named while its isolates are hidden.
+        const expectedDefaultLabels = largeSparse ? connectedFixtureTagIds.length : level;
         assert.equal(
           initial.visibleTagLabelIds.length,
           expectedDefaultLabels,
-          `${level} tags must show ${expectedDefaultLabels} connected-tag labels after automatic isolate handling`
+          `${level} tags must show ${expectedDefaultLabels} tag names by default`
         );
         if (largeSparse) {
           assert.ok(sameIds(initial.nodes.map((node) => node.id), connectedFixtureTagIds));
@@ -5570,7 +5606,7 @@ async function main() {
           await expect(page.getByTestId('kg-auto-isolates')).toHaveCount(0);
         }
         const initialCapture = await capture(
-          `p1-synthetic-${level}-default-${largeSparse ? 'auto-isolates' : 'unchanged-12-labels'}`
+          `p1-synthetic-${level}-default-${largeSparse ? 'core-names-auto-isolates' : 'all-names'}`
         );
 
         const input = roleWithin('kg-node-select', 'combobox');
@@ -5719,6 +5755,11 @@ async function main() {
           fullNetwork = await readChartSnapshot();
           assertAutoFit(fullNetwork, `P1 synthetic ${level} show-full connected network`);
           fullNetworkCapture = await capture(`p1-synthetic-${level}-show-full-connected-network`);
+          // The isolates stay hidden, so five tags remain on the canvas and no
+          // reduction notice is needed. The selected x-y edge keeps its two
+          // names; the other three tags are dimmed without names.
+          assert.ok(sameIds(fullNetwork.visibleTagLabelIds, ['tag:x', 'tag:y']));
+          await expect(page.getByTestId('kg-auto-labels')).toHaveCount(0);
         }
         const record = {
           requestedTags: level,
@@ -6230,27 +6271,41 @@ async function main() {
         return { minMode, maxMode, minState, screenshot: screenshot.file };
       });
 
-      await step('legacy-xyflow-and-network-roundtrip', async () => {
-        // The legacy radial graph lives in the toolbar overflow menu.
-        await openGraphMoreMenu();
-        await page.getByTestId('kg-use-legacy').click();
-        const useNetwork = page.getByTestId('kgUseNetwork');
-        await useNetwork.waitFor({ state: 'visible', timeout: 30_000 });
-        await page.locator('.react-flow').waitFor({ state: 'visible', timeout: 30_000 });
-        await page.locator('.react-flow__node').first().waitFor({
-          state: 'visible',
-          timeout: 30_000,
+      await step('label-reduction-opt-in-and-persistence', async () => {
+        // Names are on by default: a small graph offers no "show all names"
+        // escape hatch and the reduction switch starts turned off.
+        await showGraphSettings();
+        await expect(page.getByTestId('kg-auto-labels')).toHaveCount(0);
+        const reduce = page.getByTestId('kg-reduce-labels');
+        await expect(reduce).toHaveAttribute('aria-pressed', 'false');
+        await reduce.click();
+        await expect(reduce).toHaveAttribute('aria-pressed', 'true');
+        const storedPrefs = await page.evaluate(() => {
+          const entry = Object.entries(localStorage).find(([key]) =>
+            key.startsWith('whale.kg.network.')
+          );
+          return entry ? { key: entry[0], value: JSON.parse(entry[1]) } : null;
         });
-        const legacyScreenshot = await capture('10b-legacy-xyflow');
-        await useNetwork.click();
-        await page.getByTestId('kg-graph-canvas').waitFor({ state: 'visible' });
+        assert.equal(storedPrefs?.value?.reduceLabels, true);
+        const screenshot = await capture('10b-reduce-labels-on');
+        // The switch is a per-location preference, so it survives a reload.
+        await page.reload({ waitUntil: 'domcontentloaded' });
+        await setContentSize(1440, 900);
+        await openKnowledgeGraph();
+        await delay(6_500);
         await waitForStableGraph();
-        const networkScreenshot = await capture('10c-network-restored');
-        return {
-          legacyCanvas: '.react-flow',
-          legacyScreenshot: legacyScreenshot.file,
-          networkScreenshot: networkScreenshot.file,
-        };
+        await showGraphSettings();
+        await expect(page.getByTestId('kg-reduce-labels')).toHaveAttribute(
+          'aria-pressed',
+          'true'
+        );
+        // Restore the default for the theme and narrow-window checks.
+        await page.getByTestId('kg-reduce-labels').click();
+        await expect(page.getByTestId('kg-reduce-labels')).toHaveAttribute(
+          'aria-pressed',
+          'false'
+        );
+        return { storedPrefs, screenshot: screenshot.file };
       });
     }
 

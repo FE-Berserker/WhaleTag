@@ -24,7 +24,7 @@ import {
 const snapshot: KnowledgeGraphViewSnapshot = {
   prefs: {
     graphMode: 'semantic', shown: [...DEFAULT_SHOWN_CATEGORIES], minWeight: 1, maxTags: 80,
-    neighborhoodMode: false, hideIsolates: true,
+    neighborhoodMode: false, hideIsolates: true, reduceLabels: true,
     semanticRelationTypes: [...SEMANTIC_RELATION_TYPES], semanticNodeKinds: ['tag', 'file'],
     semanticNeighborhoodDepth: 2,
   },

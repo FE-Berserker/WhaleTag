@@ -37,7 +37,6 @@ import ContentCopyIcon from '@mui/icons-material/ContentCopy';
 import DataObjectIcon from '@mui/icons-material/DataObject';
 import DownloadIcon from '@mui/icons-material/Download';
 import FitScreenIcon from '@mui/icons-material/FitScreen';
-import HistoryIcon from '@mui/icons-material/History';
 import MoreHorizIcon from '@mui/icons-material/MoreHoriz';
 import RestartAltIcon from '@mui/icons-material/RestartAlt';
 import SaveAsIcon from '@mui/icons-material/SaveAs';
@@ -106,17 +105,21 @@ import {
 import { serializeKnowledgeGraphExport } from './exportModel';
 import {
   automaticKnowledgeFocusNodeId,
+  effectiveLabelReduction,
   NETWORK_MIN_WEIGHTS,
   NETWORK_TAG_LIMITS,
+  isLongKnowledgeLabel,
   type NetworkPrefs,
   effectiveIsolateHiding,
   type GraphSidePanelState,
+  type KnowledgeGraphLayoutMode,
   networkEmptyReason,
   nextSidePanelOnSettingsClose,
   nextSidePanelOnSettingsToggle,
   knowledgeNetworkTopologyKey,
   normalizeNetworkPrefs,
   retainedNeighborhoodFocus,
+  shouldAutoReduceKnowledgeLabels,
   shouldAutoHideKnowledgeIsolates,
 } from './networkViewState';
 import { useKnowledgeGraphExport } from './useKnowledgeGraphExport';
@@ -133,12 +136,12 @@ function validPrefs(locationId: string | undefined): NetworkPrefs {
   return normalizeNetworkPrefs(readPrefs<Partial<NetworkPrefs>>(`whale.kg.network.${locationId ?? 'default'}`) ?? {});
 }
 
-export function KnowledgeNetworkView({ data, onUseLegacy }: { data: FileCellData; onUseLegacy: () => void }) {
+export function KnowledgeNetworkView({ data }: { data: FileCellData }) {
   const { currentLocation } = useCurrentLocationContext();
-  return <KnowledgeNetworkViewContent key={currentLocation?.id ?? 'default'} data={data} onUseLegacy={onUseLegacy} />;
+  return <KnowledgeNetworkViewContent key={currentLocation?.id ?? 'default'} data={data} />;
 }
 
-function KnowledgeNetworkViewContent({ data, onUseLegacy }: { data: FileCellData; onUseLegacy: () => void }) {
+function KnowledgeNetworkViewContent({ data }: { data: FileCellData }) {
   const { t } = useTranslation();
   const theme = useTheme();
   const compact = useMediaQuery(theme.breakpoints.down('lg'));
@@ -168,6 +171,7 @@ function KnowledgeNetworkViewContent({ data, onUseLegacy }: { data: FileCellData
   const [maxTags, setMaxTags] = useState(initialPrefs.current.maxTags);
   const [neighborhoodMode, setNeighborhoodMode] = useState(initialPrefs.current.neighborhoodMode);
   const [hideIsolates, setHideIsolates] = useState(initialPrefs.current.hideIsolates);
+  const [reduceLabels, setReduceLabels] = useState(initialPrefs.current.reduceLabels);
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
   const [selectedEdgeId, setSelectedEdgeId] = useState<string | null>(null);
   const [expandedTag, setExpandedTag] = useState<string | null>(null);
@@ -179,6 +183,7 @@ function KnowledgeNetworkViewContent({ data, onUseLegacy }: { data: FileCellData
   const [graphSidePanel, setGraphSidePanel] = useState<GraphSidePanelState>({ settingsOpen: true, sideTab: 'settings' });
   const [moreAnchor, setMoreAnchor] = useState<HTMLElement | null>(null);
   const [showLargeGraphIsolates, setShowLargeGraphIsolates] = useState(false);
+  const [showAllLargeGraphLabels, setShowAllLargeGraphLabels] = useState(false);
   const [showFullLargeGraphSelection, setShowFullLargeGraphSelection] = useState(false);
   const [layoutEpoch, setLayoutEpoch] = useState(0);
   const [relationsOpen, setRelationsOpen] = useState(false);
@@ -191,9 +196,9 @@ function KnowledgeNetworkViewContent({ data, onUseLegacy }: { data: FileCellData
   const savedViewsRef = useRef(savedViews);
   savedViewsRef.current = savedViews;
   const currentPrefs: NetworkPrefs = useMemo(() => ({
-    shown, minWeight, maxTags, neighborhoodMode, hideIsolates, graphMode,
+    shown, minWeight, maxTags, neighborhoodMode, hideIsolates, reduceLabels, graphMode,
     semanticRelationTypes, semanticNodeKinds, semanticNeighborhoodDepth,
-  }), [shown, minWeight, maxTags, neighborhoodMode, hideIsolates, graphMode, semanticRelationTypes, semanticNodeKinds, semanticNeighborhoodDepth]);
+  }), [shown, minWeight, maxTags, neighborhoodMode, hideIsolates, reduceLabels, graphMode, semanticRelationTypes, semanticNodeKinds, semanticNeighborhoodDepth]);
   const semanticRelations = useSemanticRelations(currentLocation?.path ?? null, currentLocation?.isReadOnly === true);
 
   // Do not derive the explorer from the globally filtered list. In particular,
@@ -307,6 +312,7 @@ function KnowledgeNetworkViewContent({ data, onUseLegacy }: { data: FileCellData
     setSearch('');
     setShowFullLargeGraphSelection(false);
     setShowLargeGraphIsolates(false);
+    setShowAllLargeGraphLabels(false);
     setPathQuery(null);
   };
 
@@ -428,6 +434,20 @@ function KnowledgeNetworkViewContent({ data, onUseLegacy }: { data: FileCellData
     }
   }, [navigateTo, openEntry, t]);
 
+  const layoutMode: KnowledgeGraphLayoutMode = narrow ? 'narrow' : compact ? 'compact' : 'wide';
+  const expandedCount = displayNetwork.nodes.filter((node) => node.kind !== 'tag').length;
+  const displayTagCount = displayNetwork.nodes.length - expandedCount;
+  // A large graph starts with only the connected core named, the way it starts
+  // with isolates hidden; "show all names" in the status overlay overrides it.
+  const autoReduceLabels = !showAllLargeGraphLabels && shouldAutoReduceKnowledgeLabels(displayTagCount);
+  const labelsReduced = effectiveLabelReduction({ reduceLabels, autoReduceLabels, tagCount: displayTagCount });
+  const hiddenLongLabelCount = useMemo(
+    () => displayNetwork.nodes.filter((node) => isLongKnowledgeLabel(node.label, layoutMode)
+      && node.id !== selectedNodeId
+      && node.id !== selectedEdge?.source && node.id !== selectedEdge?.target).length,
+    [displayNetwork, layoutMode, selectedNodeId, selectedEdge]
+  );
+
   const option = useMemo(
     () => {
       // A remount must reread the ref even when no React state option changed.
@@ -440,13 +460,14 @@ function KnowledgeNetworkViewContent({ data, onUseLegacy }: { data: FileCellData
         groups: data.groups,
         theme,
         t,
-        layoutMode: narrow ? 'narrow' : compact ? 'compact' : 'wide',
+        layoutMode,
         viewport: viewportRef.current,
         localFocus: !!autoFocusNodeId,
         positions: usesAntvLayout ? antvLayout.positions : null,
+        reduceLabels: labelsReduced,
       });
     },
-    [displayNetwork, selectedNodeId, selectedEdgeId, autoFocusNodeId, data.tagColors, data.groups, theme, t, narrow, compact, chartEpoch, usesAntvLayout, antvLayout.positions]
+    [displayNetwork, selectedNodeId, selectedEdgeId, autoFocusNodeId, data.tagColors, data.groups, theme, t, layoutMode, chartEpoch, usesAntvLayout, antvLayout.positions, labelsReduced]
   );
 
   const cancelAutoFit = useCallback(() => {
@@ -600,12 +621,14 @@ function KnowledgeNetworkViewContent({ data, onUseLegacy }: { data: FileCellData
     setMaxTags(view.prefs.maxTags);
     setNeighborhoodMode(view.prefs.neighborhoodMode);
     setHideIsolates(view.prefs.hideIsolates);
+    setReduceLabels(view.prefs.reduceLabels);
     setSelectedNodeId(focusNodeId);
     setSelectedEdgeId(null);
     setExpandedTag(view.expandedTag);
     setSearch('');
     setShowFullLargeGraphSelection(false);
     setShowLargeGraphIsolates(false);
+    setShowAllLargeGraphLabels(false);
     setPathQuery(path);
     if (path) setGraphSidePanel((current) => ({ ...current, sideTab: 'details' }));
     setSavedViewsOpen(false);
@@ -688,8 +711,6 @@ function KnowledgeNetworkViewContent({ data, onUseLegacy }: { data: FileCellData
   const hiddenNodeCount = graphMode === 'semantic' ? filteredNetwork.hiddenTagCount : displayNetwork.hiddenTagCount;
   const hiddenRelationCount = graphMode === 'semantic' ? filteredNetwork.hiddenEdgeCount : displayNetwork.hiddenEdgeCount;
   const hiddenCount = hiddenNodeCount + hiddenRelationCount;
-  const expandedCount = displayNetwork.nodes.filter((node) => node.kind !== 'tag').length;
-  const displayTagCount = displayNetwork.nodes.length - expandedCount;
   const hasSelection = !!(selectedNode || selectedEdge || expandedTag || pathQuery);
   const networkSummary = t(graphMode === 'semantic' ? 'kgSemanticNetworkSummary' : expandedCount > 0 ? 'kgNetworkSummaryExpanded' : 'kgNetworkSummary', {
     tags: displayTagCount,
@@ -796,6 +817,20 @@ function KnowledgeNetworkViewContent({ data, onUseLegacy }: { data: FileCellData
     </Tooltip>
   );
 
+  const labelControl = (
+    <Tooltip title={t('kgReduceLabelsHint')}>
+      <ToggleButton
+        value="reduce-labels"
+        size="small"
+        selected={reduceLabels}
+        data-testid="kg-reduce-labels"
+        onChange={() => setReduceLabels((current) => !current)}
+      >
+        {t('kgReduceLabels')}
+      </ToggleButton>
+    </Tooltip>
+  );
+
   const resetSemanticExploration = () => {
     setSemanticRelationTypes([...SEMANTIC_RELATION_TYPES]);
     setSemanticNodeKinds(['tag', 'file', 'directory']);
@@ -832,6 +867,7 @@ function KnowledgeNetworkViewContent({ data, onUseLegacy }: { data: FileCellData
   // a row under the toolbar on compact layouts, an overlay in the canvas
   // bottom-left corner on wide ones. They never depend on the settings panel.
   const hasStatusNotices = autoHideIsolates
+    || autoReduceLabels
     || ((graphMode !== 'cooccurrence' || !neighborhoodMode) && !!autoFocusNodeId)
     || hiddenCount > 0
     || !!displayNetwork.edgeScanTruncated
@@ -861,6 +897,12 @@ function KnowledgeNetworkViewContent({ data, onUseLegacy }: { data: FileCellData
           <Button size="small" data-testid="kg-show-isolates" onClick={showIsolates}>{t('kgShowIsolates')}</Button>
         </>
       )}
+      {autoReduceLabels && (
+        <>
+          <Chip size="small" color="primary" variant="outlined" data-testid="kg-auto-labels" label={t('kgAutoLabels')} />
+          <Button size="small" data-testid="kg-show-all-labels" onClick={() => setShowAllLargeGraphLabels(true)}>{t('kgShowAllLabels')}</Button>
+        </>
+      )}
       {(graphMode !== 'cooccurrence' || !neighborhoodMode) && autoFocusNodeId && (
         <>
           <Chip size="small" color="primary" variant="outlined" data-testid="kg-auto-focus" label={t('kgAutoFocus')} />
@@ -886,6 +928,13 @@ function KnowledgeNetworkViewContent({ data, onUseLegacy }: { data: FileCellData
           {graphMode === 'cooccurrence' && categoryControls}
           {graphMode === 'cooccurrence' && limitControls}
           {graphMode === 'cooccurrence' && isolateControl}
+        </Stack>
+      </Box>
+      <Box>
+        <Typography variant="overline" component="div" color="text.secondary">{t('kgSettingsLabels')}</Typography>
+        <Stack spacing={0.5} sx={{ mt: 0.5 }}>
+          {labelControl}
+          <Typography variant="caption" color="text.secondary">{t('kgLongLabelsNote')}</Typography>
         </Stack>
       </Box>
       {graphMode === 'cooccurrence' && (
@@ -1080,7 +1129,11 @@ function KnowledgeNetworkViewContent({ data, onUseLegacy }: { data: FileCellData
                 </Alert>
               )}
               <Typography variant="caption" color="text.secondary" sx={{ position: 'absolute', left: 12, bottom: 8, pointerEvents: 'none', px: 0.75, borderRadius: 1, bgcolor: 'background.paper', opacity: 0.8 }}>
-                {displayTagCount > 35 ? t('kgLabelHint') : t('kgCanvasHint')}
+                {labelsReduced
+                  ? t('kgLabelHint')
+                  : hiddenLongLabelCount > 0
+                    ? t('kgLongLabelHint', { count: hiddenLongLabelCount })
+                    : t('kgCanvasHint')}
               </Typography>
               {!compact && usesAntvLayout && (
                 <Typography variant="caption" color="text.secondary" data-testid="kg-performance-mode" sx={{ position: 'absolute', right: 12, bottom: 8, pointerEvents: 'none', px: 0.75, borderRadius: 1, bgcolor: 'background.paper', opacity: 0.8 }}>
@@ -1197,11 +1250,6 @@ function KnowledgeNetworkViewContent({ data, onUseLegacy }: { data: FileCellData
         <MenuItem data-testid="kg-export-json" disabled={jsonSaving || graphControlsDisabled} onClick={() => { setMoreAnchor(null); void exportJson(); }}>
           <ListItemIcon><DataObjectIcon fontSize="small" /></ListItemIcon>
           <ListItemText>{t('kgExportJson')}</ListItemText>
-        </MenuItem>
-        <Divider />
-        <MenuItem data-testid="kg-use-legacy" onClick={() => { setMoreAnchor(null); onUseLegacy(); }}>
-          <ListItemIcon><HistoryIcon fontSize="small" /></ListItemIcon>
-          <ListItemText>{t('kgUseLegacy')}</ListItemText>
         </MenuItem>
       </Menu>
 

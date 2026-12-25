@@ -100,7 +100,6 @@ describe('view render discipline', () => {
       'calendar/CalendarEntryItem.tsx',
       'calendar/DayCell.tsx',
       'gantt/useGanttTriage.ts',
-      'KnowledgeGraphLegacyView.tsx',
     ]) {
       const source = read(file);
       assert.match(source, /lookupEntr/, `${file} must use the shared lookup`);

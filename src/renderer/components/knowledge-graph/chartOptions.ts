@@ -6,6 +6,14 @@ import type { KnowledgeNetwork } from '-/domain/knowledge-network';
 import { getTagColor } from '-/domain/tag-colors';
 import { escapeHtml } from '-/services/escape-html';
 import { KNOWLEDGE_GRAPH_MAX_ZOOM, KNOWLEDGE_GRAPH_MIN_ZOOM, type KnowledgeGraphViewport } from './graphFit';
+import {
+  KNOWLEDGE_GRAPH_FULL_LABEL_LIMIT,
+  KNOWLEDGE_GRAPH_IMPORTANT_LABEL_COUNT,
+  KNOWLEDGE_GRAPH_LARGE_NODE_THRESHOLD,
+  isLongKnowledgeLabel,
+  staggeredKnowledgeLabelPosition,
+  type KnowledgeGraphLayoutMode,
+} from './networkViewState';
 import type { KnowledgeLayoutPositions } from './layoutWorkerProtocol';
 import { semanticRelationArrow, semanticRelationTypeLabel } from './semanticRelationType';
 
@@ -64,6 +72,7 @@ export function buildKnowledgeNetworkOption({
   viewport,
   localFocus = false,
   positions = null,
+  reduceLabels = false,
 }: {
   network: KnowledgeNetwork;
   selectedNodeId: string | null;
@@ -72,12 +81,14 @@ export function buildKnowledgeNetworkOption({
   groups: TagGroup[];
   theme: Theme;
   t: TFunction;
-  layoutMode?: 'wide' | 'compact' | 'narrow';
+  layoutMode?: KnowledgeGraphLayoutMode;
   viewport?: KnowledgeGraphViewport | null;
   /** A projected local neighborhood is already filtered; do not blur its context. */
   localFocus?: boolean;
   /** Coordinates computed by AntV ForceAtlas2 in a Web Worker. */
   positions?: KnowledgeLayoutPositions | null;
+  /** Name only the most frequently used tags (see `effectiveLabelReduction`). */
+  reduceLabels?: boolean;
 }) {
   const selectedEdge = network.edges.find((edge) => edge.id === selectedEdgeId) ?? null;
   const selectedEdgeEndpoints = new Set(selectedEdge ? [selectedEdge.source, selectedEdge.target] : []);
@@ -106,19 +117,27 @@ export function buildKnowledgeNetworkOption({
   const tagCount = network.nodes.filter((node) => node.kind === 'tag').length;
   const pathCount = network.nodes.length - tagCount;
   const connectedNodeIds = new Set(network.edges.flatMap((edge) => [edge.source, edge.target]));
-  const labelBudget = tagCount <= 35 ? tagCount : tagCount <= 120 ? 12 : 0;
-  const importantLabelIds = new Set(
+  // Reduced mode names the most frequently used tags. A large graph keeps
+  // the connected core among them: an isolated label marks nothing but its
+  // own marker. The caller decides when a graph is reduced, so "show all
+  // names" really names every tag of a large graph.
+  const largeGraph = tagCount > KNOWLEDGE_GRAPH_LARGE_NODE_THRESHOLD;
+  const labelBudget = tagCount <= KNOWLEDGE_GRAPH_FULL_LABEL_LIMIT
+    ? tagCount
+    : KNOWLEDGE_GRAPH_IMPORTANT_LABEL_COUNT;
+  const importantLabelIds = !reduceLabels ? null : new Set(
     network.nodes
-      .filter((node) => node.kind === 'tag' && (tagCount <= 120 || connectedNodeIds.has(node.id)))
+      .filter((node) => node.kind === 'tag' && (!largeGraph || connectedNodeIds.has(node.id)))
       .sort((left, right) => right.count - left.count || left.id.localeCompare(right.id))
-      .slice(0, tagCount > 120 ? 12 : labelBudget)
+      .slice(0, labelBudget)
       .map((node) => node.id)
   );
 
-  const data: ChartNodeDatum[] = network.nodes.map((node) => {
+  const data: ChartNodeDatum[] = network.nodes.map((node, index) => {
     const point = positions?.[node.id];
     const focused = !hasFocus || activeIds.has(node.id);
     const selected = node.id === selectedNodeId;
+    const longLabel = isLongKnowledgeLabel(node.label, layoutMode);
     const color = node.missing
       ? theme.palette.text.disabled
       : node.kind === 'tag'
@@ -156,15 +175,16 @@ export function buildKnowledgeNetworkOption({
         shadowColor: alpha(color, selected ? 0.55 : 0.24),
       },
       label: {
-        // Small graphs can afford every label. Medium graphs keep a stable
-        // top-count set; large graphs rely on hover and selection instead of
-        // painting hundreds of labels over a circular fallback layout.
+        // Names are the default. The reduced mode keeps the important set, and
+        // a name wider than the label limit is read on hover or once selected:
+        // drawn, it would cover several neighbouring markers.
         show: selected || selectedEdgeEndpoints.has(node.id) || (
-          focused && (node.kind === 'tag'
-            ? importantLabelIds.has(node.id)
-            : pathCount <= 35)
+          focused && !longLabel && (node.kind === 'tag'
+            ? !importantLabelIds || importantLabelIds.has(node.id)
+            : pathCount <= KNOWLEDGE_GRAPH_FULL_LABEL_LIMIT)
         ),
-        position: 'bottom',
+        // Neighbours take different sides so their names do not stack.
+        position: staggeredKnowledgeLabelPosition(index),
         distance: 7,
         color: focused ? theme.palette.text.primary : theme.palette.text.disabled,
         opacity: focused ? 1 : 0.15,
