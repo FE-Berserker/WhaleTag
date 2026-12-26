@@ -304,6 +304,24 @@ describe('DirectoryContentContextProvider sidecar issues', () => {
     assert.equal(depthCalls.length, 0, 'no depth-one fallback read');
   });
 
+  it('a description-only patch keeps the tags in the mirror, like the write on disk does', async () => {
+    const a = entry(currentDir, 'a.txt');
+    entries = [a];
+    depthSidecars = { 'a.txt': { tags: ['idea', 'wip'], description: 'old' } };
+    renderProvider();
+    await waitFor(() => assert.deepEqual(observed?.tagsByName.get(a.path), ['idea', 'wip']));
+
+    // The properties tray saves `{ description }` and nothing else.
+    act(() => {
+      observed!.applySidecarUpdates([{ path: a.path, meta: { description: 'edited' } }]);
+    });
+
+    // Without the merge the list showed the file as tagless until the next
+    // refresh, which read as "the description save removed the tags".
+    assert.deepEqual(observed!.tagsByName.get(a.path), ['idea', 'wip']);
+    assert.equal(observed!.descByName.get(a.path), 'edited');
+  });
+
   it('keeps a completed local patch when an in-flight refresh returns an older snapshot', async () => {
     const a = entry(currentDir, 'a.txt');
     entries = [a];

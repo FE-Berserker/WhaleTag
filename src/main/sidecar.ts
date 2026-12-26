@@ -14,6 +14,7 @@ import {
   SIDECAR_VERSION,
   type SidecarMeta,
   type AggregatedSidecar,
+  mergeSidecarPatch,
 } from '../shared/whale-meta';
 import { atomicWriteJson } from './atomic-write';
 import { withLock } from './dir-lock';
@@ -761,7 +762,11 @@ export async function recoverCorruptSidecar({
   });
 }
 
-/** Writes a file's sidecar (creates `.whale/` if needed). Empty meta removes the entry. */
+/**
+ * Applies a patch to a file's sidecar (creates `.whale/` if needed): the named
+ * fields replace their stored values, the others stay. The entry is removed
+ * once nothing is left — clearing the last field is how an entry is deleted.
+ */
 export async function writeSidecar(
   filePath: string,
   meta: SidecarMeta
@@ -774,8 +779,12 @@ export async function writeSidecar(
  * Importing a batch onto a task column used to issue one IPC + one complete
  * wsd.json rewrite per file; the directory lock correctly serialized those
  * writes, but also made the repeated disk work quadratic for a large batch.
- * Grouping here preserves the same entry-replacement semantics and atomic
- * persistWsd boundary while doing the shared directory work only once.
+ * Grouping here preserves the same patch semantics and atomic persistWsd
+ * boundary while doing the shared directory work only once.
+ *
+ * Each `meta` is a PATCH, not the next entry (`mergeSidecarPatch`): a write
+ * replaces the fields it names and leaves every other field as stored. A
+ * writer that saves a description therefore cannot drop the file's tags.
  */
 export async function writeSidecars(
   updates: readonly { filePath: string; meta: SidecarMeta }[]
@@ -801,8 +810,10 @@ export async function writeSidecars(
       const files = await loadFilesOrMigrate(dir);
       const next = { ...files };
       for (const { name, meta } of group) {
-        if (isSidecarEmpty(meta)) delete next[name];
-        else setEntry(next, name, meta);
+        // Merged over `next`, so two updates for one entry in a batch stack.
+        const merged = mergeSidecarPatch(ownEntry(next, name), meta);
+        if (isSidecarEmpty(merged)) delete next[name];
+        else setEntry(next, name, merged);
       }
       await persistWsd(dir, next);
     });

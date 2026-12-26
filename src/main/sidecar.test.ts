@@ -185,7 +185,7 @@ describe('aggregated sidecar store (wsd.json)', () => {
     }
   });
 
-  it('writes a batch into one directory with single-write entry semantics', async () => {
+  it('writes a batch into one directory with single-write patch semantics', async () => {
     const dir = await tmpDir();
     try {
       await writeSidecar(filePath(dir, 'existing.txt'), {
@@ -200,7 +200,63 @@ describe('aggregated sidecar store (wsd.json)', () => {
       const map = await readSidecars(dir, ['a.txt', 'b.txt', 'existing.txt']);
       assert.deepEqual(map['a.txt']?.tags, ['todo']);
       assert.deepEqual(map['b.txt']?.tags, ['todo']);
-      assert.deepEqual(map['existing.txt'], { tags: ['new'] });
+      // A patch names tags only: the colour the entry already had stays.
+      assert.deepEqual(map['existing.txt'], { tags: ['new'], color: '#f00' });
+    } finally {
+      await fsp.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('a write is a patch: saving a description keeps the file\'s tags (and vice versa)', async () => {
+    const dir = await tmpDir();
+    const file = filePath(dir, 'report.pdf');
+    try {
+      await writeSidecar(file, {
+        tags: ['idea', 'geo:30.1,120.2'],
+        description: 'first draft',
+        created: '2026-01-01',
+      });
+      // What the properties tray sends on blur.
+      await writeSidecar(file, { description: 'reviewed' });
+      let map = await readSidecars(dir, ['report.pdf']);
+      assert.deepEqual(map['report.pdf'], {
+        tags: ['idea', 'geo:30.1,120.2'],
+        description: 'reviewed',
+        created: '2026-01-01',
+      });
+
+      // What "new with tag" and a drop on a task column send.
+      await writeSidecar(file, { tags: ['done'] });
+      map = await readSidecars(dir, ['report.pdf']);
+      assert.deepEqual(map['report.pdf'], {
+        tags: ['done'],
+        description: 'reviewed',
+        created: '2026-01-01',
+      });
+
+      // Clearing the description leaves the tags; an empty patch changes nothing.
+      await writeSidecar(file, { description: '' });
+      await writeSidecar(file, {});
+      map = await readSidecars(dir, ['report.pdf']);
+      assert.deepEqual(map['report.pdf'], { tags: ['done'], created: '2026-01-01' });
+
+      // The entry goes once its last field is cleared.
+      await writeSidecar(file, { tags: [], created: '' });
+      assert.ok(!existsSync(wsd(dir)), 'wsd.json deleted once every field is cleared');
+    } finally {
+      await fsp.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('stacks two patches for one entry inside a single batch', async () => {
+    const dir = await tmpDir();
+    try {
+      await writeSidecars([
+        { filePath: filePath(dir, 'a.txt'), meta: { tags: ['x'] } },
+        { filePath: filePath(dir, 'a.txt'), meta: { description: 'note' } },
+      ]);
+      const map = await readSidecars(dir, ['a.txt']);
+      assert.deepEqual(map['a.txt'], { tags: ['x'], description: 'note' });
     } finally {
       await fsp.rm(dir, { recursive: true, force: true });
     }

@@ -144,7 +144,7 @@ CSP 不手抄在 5 份 `index.html` 里,而是由 [src/extensions/shared/csp-pol
 
 **修订历史**:
 
-- IPC `ext:writeFile` / `ext:listRevisions` / `ext:restoreRevision` / `ext:deleteRevision`——均过 `assertWithinAllowedRoot`(备份没有独立 IPC:保存路径直接调用主进程函数 `backupRevision`);`deleteRevision` 把 revision 路径绑定到所属文件的 `.whale/revisions/` 前缀(与 restore 相同),拒绝删除任意路径
+- IPC `ext:writeFile` / `ext:listRevisions` / `ext:restoreRevision` / `ext:deleteRevision`——均过 `assertWithinAllowedRoot`(备份没有独立 IPC:保存路径直接调用主进程函数 `backupRevision`);`writeFile` 与 `restoreRevision` 的目标文件另过 `assertNotMetaDirPath`,路径含 `.whale` 段即拒(与其它文件操作同一规则,[docs/13](./13-security.md) §2);`deleteRevision` 把 revision 路径绑定到所属文件的 `.whale/revisions/` 前缀(与 restore 相同),拒绝删除任意路径
 - **恢复会先自备份**:`restoreRevision` 覆盖前先 `backupRevision(filePath)` 把当前内容写进同一修订列表(写不成就拒绝恢复并上抛)——恢复本身因此可回退,误点不会永久丢掉最新版本;UI 侧 `RevisionHistoryDialog` 的恢复按钮还带二次确认(`danger`,显示所选版本时间)
 - **脏标签恢复**:标签有未保存修改时,同一条二次确认会额外说明"恢复会覆盖未保存修改";确认后 provider 重新读文件并把 `fileContent.force` 发给编辑器(text-editor 的 `shouldLoadContent` 因此为 true,丢弃缓冲区并清 dirty),读盘失败会 `notifyApp` 报错(否则下一次保存会把旧缓冲写回、覆盖刚恢复的版本)
 - **恢复保留文件权限**:覆盖用的是 `atomicWriteBytes`(tmp + rename),临时文件带的是默认 mode;恢复前先 `fsp.stat(filePath).mode & 0o777`,有值就作为 `atomicWriteBytes` 的 `{ mode }` 传入,否则一次 `chmod 0600` 的敏感文件会被恢复动作悄悄放宽回 umask 默认(stat 失败只回退默认 mode,不阻断恢复)

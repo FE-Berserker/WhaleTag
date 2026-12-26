@@ -21,6 +21,7 @@
 - `readSidecardsForPaths(paths)` 按父目录分组，通过 `Promise.allSettled` 对每个目录调用一次 `readSidecarsDetailed`；目录没有 `wsd.json` 时，由 `withLock + loadFilesOrMigrate` 在同一趟读取中折叠 legacy per-file sidecar（只读位置仅合并到内存）
 - `writeSidecar` / `removeSidecar` / `moveSidecar` / `copySidecar` 走 read-modify-write + 主进程 per-directory 写锁串行化
 - 写盘统一经 `persistWsd` → `atomicWriteJson`(.tmp + fsync + rename):写前过 `assertRealMetaPath`,`.whale` 是链接(junction / symlink)时拒绝写入;空 map 会删除 `wsd.json`,但目录里还留有 legacy sidecar 时保留一个空聚合作屏障。读取时的 lat/lng 迁移在只读位置或 `.whale` 为链接时只合并到内存、不落盘,legacy 文件也不删除、不改名
+- **写入是 patch 语义**(`writeSidecar` / `writeSidecars`):补丁里**出现**的字段才替换已存值——`tags: [...]` 整体替换标签集合;字符串字段(`color` / `description` / `created` / `modified`)给出非空值即替换,给出 `''`(或 `tags: []`)即清除;`undefined` 表示"这次没发",已存值原样保留。合并只有一份实现:[whale-meta.ts](../src/shared/whale-meta.ts) 的 `mergeSidecarPatch`,主进程落盘与渲染层内存镜像(`DirectoryContentContextProvider`)共用,所以属性面板只保存描述不会再把标签抹掉,批量写里对同一项的两次更新也依次叠加;合并后什么都不剩的条目从聚合里删除
 
 **per-directory 写锁**(`[src/main/dir-lock.ts](../src/main/dir-lock.ts)`):同目录写串行,跨目录并发。
 

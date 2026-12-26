@@ -14,6 +14,7 @@ import type { DirEntry, SidecarIssue } from '../../shared/ipc-types';
 import {
   META_DIR,
   isListedEntryName,
+  mergeSidecarPatch,
   migrateViewMode,
   type ViewMode,
   type SidecarMeta,
@@ -253,6 +254,9 @@ export function DirectoryContentContextProvider({
   const pendingSidecarPatchesRef = useRef(
     new Map<string, { meta: SidecarMeta; loadSeq: number }>()
   );
+  // A write is a patch, the same as in main (`mergeSidecarPatch`): it changes
+  // the fields it names and the mirror keeps the rest, so the list never shows
+  // a file as tagless between a description save and the next refresh.
   const applySidecarUpdates = useCallback(
     (updates: readonly { path: string; meta: SidecarMeta }[]) => {
       if (updates.length === 0) return;
@@ -262,7 +266,9 @@ export function DirectoryContentContextProvider({
       }
       setSidecarsByPath((previous) => {
         const next = new Map(previous);
-        for (const { path, meta } of updates) next.set(path, meta);
+        for (const { path, meta } of updates) {
+          next.set(path, mergeSidecarPatch(previous.get(path), meta));
+        }
         return next;
       });
     },
@@ -358,7 +364,7 @@ export function DirectoryContentContextProvider({
           for (const e of visible) {
             const patch = pendingSidecarPatchesRef.current.get(e.path);
             if (patch !== undefined && seq <= patch.loadSeq) {
-              byPath.set(e.path, patch.meta);
+              byPath.set(e.path, mergeSidecarPatch(byPath.get(e.path), patch.meta));
             }
           }
           setSidecarsByPath(byPath);
@@ -415,7 +421,7 @@ export function DirectoryContentContextProvider({
           for (const e of visibleScan) {
             const patch = pendingSidecarPatchesRef.current.get(e.path);
             if (patch !== undefined && seq <= patch.loadSeq) {
-              byPath.set(e.path, patch.meta);
+              byPath.set(e.path, mergeSidecarPatch(byPath.get(e.path), patch.meta));
             }
           }
           setSidecarsByPath(byPath);

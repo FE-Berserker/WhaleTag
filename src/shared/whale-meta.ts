@@ -245,6 +245,41 @@ export interface SidecarMeta {
   modified?: string;
 }
 
+const SIDECAR_STRING_KEYS = ['color', 'description', 'created', 'modified'] as const;
+
+/**
+ * Apply a sidecar PATCH to an entry. A write names only the fields it changes:
+ * a field the patch does not carry keeps its stored value, `''` / `[]` clears
+ * it, and `undefined` counts as "not sent".
+ *
+ * Replacing the whole entry used to make every writer responsible for echoing
+ * every other field, and the one that did not — the properties tray saving
+ * `{ description }` — silently dropped the file's tags. Main (`writeSidecars`,
+ * what lands in `wsd.json`) and the renderer (its in-memory mirror) share this
+ * so both agree on what a write means.
+ *
+ * Returns the merged entry, `{}` once the patch leaves nothing.
+ */
+export function mergeSidecarPatch(
+  stored: SidecarMeta | undefined,
+  patch: SidecarMeta
+): SidecarMeta {
+  // A spread, not a picked copy: an older entry may still carry fields this
+  // type does not name (legacy `lat` / `lng`, migrated on read).
+  const merged: SidecarMeta = { ...stored };
+  if (patch.tags !== undefined) {
+    if (patch.tags.length === 0) delete merged.tags;
+    else merged.tags = patch.tags;
+  }
+  for (const key of SIDECAR_STRING_KEYS) {
+    const value = patch[key];
+    if (value === undefined) continue;
+    if (value === '') delete merged[key];
+    else merged[key] = value;
+  }
+  return merged;
+}
+
 /**
  * Aggregated sidecar store (`.whale/wsd.json`): every tagged/described file in
  * the directory, keyed by basename, in one JSON file (instead of one file per

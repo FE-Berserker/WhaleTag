@@ -543,3 +543,23 @@ const nodeRequire = /* createRequire() */ undefined;
 - 真实拖放复核:`npm run test:gui:drop`([packaged-gui-drop-check.js](../scripts/packaged-gui-drop-check.js))用带真实文件路径的拖放事件逐个落点走一遍,每一步在主进程里数 `fs:importExternal` 的调用次数,再核对磁盘与侧车([docs/19](./19-code-audit.md) P3-38)。
 
 **教训**:react-dnd 的目标可以嵌套,一次拖放**整条链**都会收到 `drop`;外层兜底目标必须用 `monitor.didDrop()` 让位,只测一层的测试永远看不到这件事。拖放这类跨层的行为,要么把两层套在一起测,要么拿真实事件在成品里走一遍。
+
+## 46. sidecar 写入是 patch:属性面板只存一次描述,标签就没了(2026-12-26)
+
+✅ **症状**:在属性面板里给一个带标签的文件改描述(或颜色),保存之后它的标签全部消失;只改标签时描述同样丢失。打标本身、单独改描述,各自的测试都是绿的。
+
+**根因**:`sidecar:write` / `sidecar:writeMany` 把载荷当成**整份替换**:`{ description }` 进来,存好的 `tags` 就不在结果里了。而界面上每个入口都只发自己改的那一个字段(类型 `SidecarMeta` 的每个成员本来就是可选的),渲染层的内存镜像 `DirectoryContentContextProvider` 用的是同一种"发什么就剩什么"的合并。两边各自看都自洽,连起来就是互相抹。
+
+**守住它的代码**:合并只有一份实现——[whale-meta.ts](../src/shared/whale-meta.ts) 的 `mergeSidecarPatch`:补丁里**出现**的字段才替换,`''` / `[]` 表示清除,`undefined` 表示这次没发;主进程落盘([sidecar.ts](../src/main/sidecar.ts))与渲染层镜像都调它([docs/03](./03-tagging.md) §2)。[whale-meta.test.ts](../src/shared/whale-meta.test.ts) 钉住合并规则,[sidecar.test.ts](../src/main/sidecar.test.ts) 与 [DirectoryContentContextProvider.test.tsx](../src/renderer/hooks/DirectoryContentContextProvider.test.tsx) 各自钉住"只发描述,标签还在"。
+
+**教训**:一个"可选字段"的写入类型有两种读法——整份替换,还是补丁——只要有两个调用方就得写明是哪一种。凡是"读-改-写"的入口收到的是调用方**只装了自己改的字段**的对象,它就是补丁;把它当整份,丢的是用户没碰的数据。给这类入口写测试时,第一步永远是"只改一个字段,另一个字段还在吗"。
+
+## 47. trigram 把整句当一个短语:多词搜索必须按词 AND(2026-12-26)
+
+✅ **症状**:搜索框输入 `年度 报告`,文件名是 `2026 年度总结报告.docx` 的文件搜不到;输入 `年度` 或 `报告` 单独都能搜到。标签同理:`报告` 在文件名里、`年度` 在标签里时更是永远搜不到。
+
+**根因**:FTS5 的 trigram 分词器把一段**连续字符**(空格也是字符)切成三元组,所以一个 MATCH 短语匹配的是一段连续文本:`"年度 报告"` 要求这四个字(含空格)连着出现。它不按空白分词,`年度` 与 `报告` 之间隔着"总结"或隔着一列就对不上。全文索引用的 unicode61 是按词分的,没有这个问题,两个索引不能套同一条查询构造。
+
+**守住它的代码**:[index-db.ts](../src/main/index-db.ts) 的 `ftsWords`:只给 `files_fts` 用,按空白拆词、每词一个引号短语、词间 `AND`;任一词不足 3 个字符时 trigram 拆不动,退回整句短语。[index-db.test.ts](../src/main/index-db.test.ts) 用真实的内存库钉住"跨分隔符、跨列、顺序无关"([docs/04](./04-search-index.md) §1)。
+
+**教训**:换分词器就是换"一个词"的定义。trigram 解决的是子串匹配与 CJK,代价是没有词边界——凡拿用户输入直接拼 MATCH 的地方,都要先问一句"这里的空格对用户意味着什么"。实测比推断可靠:这类行为用内存库十条记录就能验,不要凭文档印象写查询。

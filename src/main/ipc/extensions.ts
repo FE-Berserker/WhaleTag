@@ -16,6 +16,7 @@ import {
   getAllowedRoots,
   isReadOnlyPath,
 } from '../allowed-roots';
+import { assertNotMetaDirPath } from '../services/fs-write';
 import type { ExtensionRegistry } from '../../shared/extension-types';
 
 /**
@@ -37,11 +38,17 @@ export function registerExtensionHandlers(): void {
     }
   );
 
+  // The metadata folder is closed to every file operation (docs/13 §2). These
+  // two handlers rewrite a file in place, so without the same `.whale` guard
+  // they were the one channel through which a file inside it could be
+  // replaced: `wsd.json` (a folder's tags), `wtaglib.json`, `wrel.json`, a
+  // revision snapshot.
   typedHandle(
     'ext:writeFile',
     (_event, filePath: string, content: string) => {
       // Editor saves are the most common write; confine them like every other
       // fs mutation (writeFileWithRevision does its own root check).
+      assertNotMetaDirPath(filePath);
       assertWithinAllowedRoot(filePath);
       assertWritable(filePath);
       return writeFileWithRevision(filePath, content);
@@ -56,6 +63,7 @@ export function registerExtensionHandlers(): void {
   typedHandle(
     'ext:restoreRevision',
     (_event, filePath: string, revisionPath: string) => {
+      assertNotMetaDirPath(filePath);
       assertWithinAllowedRoot(filePath); // rewrites the file itself
       assertWritable(filePath);
       return restoreRevision(filePath, revisionPath);
