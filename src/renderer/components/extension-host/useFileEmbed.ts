@@ -16,14 +16,34 @@ const EMBED_REQUEST_TIMEOUT_MS = 60_000;
  *  file has no real thumbnail (e.g. plain text). */
 function genericFileIcon(name: string): string {
   const dot = name.lastIndexOf('.');
-  const ext = (dot >= 0 ? name.slice(dot + 1) : '').slice(0, 4).toUpperCase();
+  // The extension is a slice of a user-controlled name: escaped, like any text.
+  const ext = escapeXmlText(
+    (dot >= 0 ? name.slice(dot + 1) : '').slice(0, 4).toUpperCase()
+  );
   const svg =
     `<svg xmlns="http://www.w3.org/2000/svg" width="120" height="150">` +
     `<rect x="1" y="1" width="118" height="148" rx="8" fill="#eef0f5" stroke="#9aa0b4"/>` +
     `<path d="M82 4 L116 38 L82 38 Z" fill="#c5cad8"/>` +
     `<text x="60" y="98" font-family="sans-serif" font-size="20" font-weight="600" ` +
     `fill="#5a6072" text-anchor="middle">${ext}</text></svg>`;
-  return `data:image/svg+xml;base64,${btoa(svg)}`;
+  return `data:image/svg+xml;base64,${base64Utf8(svg)}`;
+}
+
+function escapeXmlText(text: string): string {
+  return text.replace(/[&<>]/g, (char) => `&#${char.charCodeAt(0)};`);
+}
+
+/**
+ * `btoa` takes a Latin-1 string and throws on anything else. An extension
+ * that is not Latin-1 — `资料.备份`, `notes.テスト` — made it throw, and the
+ * error was swallowed further up: dropping such a file into an editor did
+ * nothing at all, without a word.
+ */
+function base64Utf8(text: string): string {
+  const bytes = new TextEncoder().encode(text);
+  let binary = '';
+  for (const byte of bytes) binary += String.fromCharCode(byte);
+  return btoa(binary);
 }
 
 export interface FileEmbedInputs {

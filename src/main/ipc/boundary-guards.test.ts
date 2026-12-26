@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { promises as fsp } from 'fs';
+import { existsSync, promises as fsp } from 'fs';
 import { createRequire } from 'module';
 import os from 'os';
 import path from 'path';
@@ -391,6 +391,22 @@ describe('IPC boundary guards', () => {
     const filePath = path.join(root, 'doc.txt');
     await rig.handlers.get('ext:listRevisions')!({}, filePath);
     assert.deepEqual(rig.revisionCalls.listRevisions, [[filePath]]);
+  });
+
+  it('ext:writeFile and ext:restoreRevision refuse a file inside the metadata folder', async () => {
+    // They rewrite a file in place and were the one write channel without the
+    // `.whale` guard: a save could replace a folder's `wsd.json` (its tags).
+    const sidecar = path.join(root, '.whale', 'wsd.json');
+    const snapshot = path.join(root, '.whale', 'revisions', 'doc.txt', '20260101.txt');
+    await assert.rejects(
+      async () => rig.handlers.get('ext:writeFile')!({}, sidecar, '{"files":{}}'),
+      /metadata folder/
+    );
+    await assert.rejects(
+      async () => rig.handlers.get('ext:restoreRevision')!({}, sidecar, snapshot),
+      /metadata folder/
+    );
+    assert.equal(existsSync(sidecar), false, 'the refused save writes nothing');
   });
 
   const invalidAges: [string, unknown][] = [

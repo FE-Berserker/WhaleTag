@@ -187,6 +187,31 @@ describe('parseApplyRequest', () => {
     }
   });
 
+  it('refuses a network or device-namespace folder before anything touches the disk', () => {
+    // Windows shares folders of this computer only, and resolving a network
+    // path opens an SMB session to the host it names — so no such spelling
+    // may get past the payload check, in either kind of request.
+    for (const folderPath of [
+      '\\\\nas\\docs',
+      '\\\\nas\\docs\\contracts',
+      '//nas/docs',
+      '\\\\?\\C:\\Docs',
+      '\\\\?\\UNC\\nas\\docs',
+      '\\\\.\\C:\\Docs',
+    ]) {
+      assert.throws(
+        () => mod.parseApplyRequest({ kind: 'shares', shares: [{ folderPath, shareName: '' }] }),
+        /Only a folder on this computer can be shared/,
+        folderPath
+      );
+      assert.throws(
+        () => mod.parseApplyRequest({ kind: 'access', folderPath, users: [] }),
+        /Invalid sharing request/,
+        folderPath
+      );
+    }
+  });
+
   it('takes the whole list of shared folders, trimmed, with no folder or name twice', () => {
     assert.deepEqual(mod.parseApplyRequest({ kind: 'shares', shares: [] }), {
       kind: 'shares',

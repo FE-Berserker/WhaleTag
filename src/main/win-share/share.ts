@@ -5,6 +5,7 @@ import {
   assertLexicallyWithinAllowedRoot,
   containsProtectedDir,
   isDeviceNamespacePath,
+  isNetworkOrDevicePath,
   isProtectedDir,
   systemRootAtOrBelow,
 } from '../allowed-roots';
@@ -166,6 +167,14 @@ export function parseApplyRequest(raw: unknown): WinShareApplyRequest {
       const folderPath = textOf(s?.folderPath);
       const shareName = textOf(s?.shareName);
       if (!s || !path.isAbsolute(folderPath)) throw new Error('Choose a folder to share');
+      // A share is a folder of this computer. Resolving a network path would
+      // open an SMB session — with the logged-on user's credentials — to
+      // whatever host the request names, before anything else was checked;
+      // a device namespace holds no folder at all. Both are refused here,
+      // before any disk access and before the UAC prompt.
+      if (isNetworkOrDevicePath(folderPath)) {
+        throw new Error(`Only a folder on this computer can be shared: ${folderPath}`);
+      }
       // An empty name is filled in from the folder by `applyWinShare`.
       if (shareName && !isValidShareName(shareName)) throw new Error('Invalid share name');
       const folderKey = folderPath.toLowerCase();
@@ -186,7 +195,11 @@ export function parseApplyRequest(raw: unknown): WinShareApplyRequest {
   }
   if (req.kind === 'access') {
     const folderPath = textOf(req.folderPath);
-    if (!path.isAbsolute(folderPath)) throw new Error('Invalid sharing request');
+    // Only a folder this app shared can have an access list, and those are
+    // local (see above).
+    if (!path.isAbsolute(folderPath) || isNetworkOrDevicePath(folderPath)) {
+      throw new Error('Invalid sharing request');
+    }
     return { kind: 'access', folderPath, users: parseAccessUsers(requiredList(req.users)) };
   }
   throw new Error('Invalid sharing request');

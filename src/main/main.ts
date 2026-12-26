@@ -22,7 +22,7 @@ import { setDirChangedBroadcast, closeAllWatchers } from './dir-watcher';
 import { killThumbWorker } from './thumb-worker-host';
 // Persistent PowerShell host behind the non-elevated folder-sharing scripts
 // (docs/22 §3.6); killed on quit so no powershell.exe outlives the app.
-import { stopPowerShellSession } from './win-share/run';
+import { stopPowerShellSession, sweepStaleFolders } from './win-share/run';
 import { restoreKeepAwake, stopKeepAwake } from './win-share/keep-awake';
 // Local MCP server (Streamable HTTP on 127.0.0.1) that exposes WhaleTag's
 // search / tagging / packaging to external AI clients. Opt-in, bearer-token
@@ -389,6 +389,13 @@ function bootstrap(): void {
   // when it is on. powerSaveBlocker needs the app to be ready, like the
   // handlers registered above.
   restoreKeepAwake();
+  // docs/22 §3.6: a run folder left behind by a crashed or killed share
+  // action can still hold its `input.json`, password included. It used to be
+  // swept only by the next share action; this also sweeps it for someone who
+  // never shares again.
+  void sweepStaleFolders().catch((err: unknown) => {
+    console.warn('[win-share] could not sweep leftover run folders:', err);
+  });
   // docs/04 §10: forward index-worker build progress to the renderer
   // (SearchBar's index build + Settings → Full-text builds). Broadcast to
   // every window like the auto-update events above; consumers filter by

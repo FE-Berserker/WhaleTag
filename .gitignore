@@ -5,7 +5,7 @@ node_modules/
 dist/
 release/app/dist/
 release/build/
-release/build-old/
+release/build-*/
 release/components/
 build-cache/
 .exe/

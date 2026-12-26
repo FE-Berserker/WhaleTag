@@ -280,6 +280,29 @@ function ftsPhrase(q: string): string {
   return `"${q.replace(/"/g, '""')}"`;
 }
 
+/**
+ * Match expression for the trigram-indexed `files_fts` (name / path / tags).
+ *
+ * A trigram phrase matches one contiguous run of characters, the space
+ * included, so a multi-word query wrapped as a single phrase found only names
+ * holding exactly that run: `quarterly report` missed
+ * `quarterly-report-2024.pdf`, and `report 2024` found nothing at all. Words
+ * separated by whitespace are matched as words instead — each must appear
+ * somewhere in the row (AND), in any order, across separators, and across
+ * columns (one word in the name, another in the tags).
+ *
+ * A word too short for a trigram (under 3 characters, a 2-character CJK word
+ * for instance) has no trigram to match. A query containing one keeps the
+ * single-phrase form, which is exactly what it matched before.
+ */
+function ftsWords(q: string): string {
+  const words = q.split(/\s+/).filter(Boolean);
+  if (words.length < 2 || words.some((word) => Array.from(word).length < 3)) {
+    return ftsPhrase(q);
+  }
+  return words.map((word) => ftsPhrase(word)).join(' AND ');
+}
+
 /** Escapes `%`/`_`/`\` for a LIKE pattern used with `ESCAPE '\'`. */
 function escapeLike(s: string): string {
   return s.replace(/[\\%_]/g, (c) => `\\${c}`);
@@ -630,7 +653,7 @@ export function queryFiles(rootPath: string, q: string, pathPrefix = ''): IndexE
          JOIN files f ON f.rowid = files_fts.rowid
          WHERE files_fts MATCH ? ${scope ? `AND ${scope.clause}` : ''}
          ORDER BY rank LIMIT ?`
-    ).all(ftsPhrase(term), ...(scope?.params ?? []), QUERY_LIMIT) as FileRow[];
+    ).all(ftsWords(term), ...(scope?.params ?? []), QUERY_LIMIT) as FileRow[];
   } else {
     // Escape the LIKE wildcards too: without this a one/two-character term
     // like `%`, `_` or a path fragment containing them matched every row.
@@ -871,7 +894,7 @@ function advancedQueryWithDb(db: DB, q: SearchQuery, pathPrefix = ''): IndexEntr
   if (text) {
     if (text.length >= 3) {
       where.push('rowid IN (SELECT rowid FROM files_fts WHERE files_fts MATCH ?)');
-      params.push(ftsPhrase(text));
+      params.push(ftsWords(text));
     } else {
       // ESCAPE must be a single-quoted SQL string literal: better-sqlite3 is
       // built with SQLITE_DQS=0, so the former `ESCAPE "\"` was parsed as an

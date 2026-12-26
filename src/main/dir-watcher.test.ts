@@ -669,14 +669,21 @@ describe('dir-watcher self-heal', () => {
   let origRequest: typeof indexWorkerHost.request;
   let buildGate: { promise: Promise<void>; resolve: () => void } | null = null;
   let buildCount = 0;
+  /** `<op> <root>` of every rebuild request, for asserting which root walked. */
+  let rebuildRequests: string[];
 
   before(async () => {
     root = await fsp.mkdtemp(path.join(os.tmpdir(), 'whale-watch-heal-'));
     origRequest = indexWorkerHost.request;
-    (indexWorkerHost as { request: unknown }).request = async (op: string) => {
+    rebuildRequests = [];
+    (indexWorkerHost as { request: unknown }).request = async (
+      op: string,
+      arg?: { rootPath?: string }
+    ) => {
       if (op === 'index:status') return { count: 1, ready: true, exists: true };
       if (isRebuild(op)) {
         buildCount += 1;
+        rebuildRequests.push(`${op} ${arg?.rootPath ?? ''}`);
         if (buildGate && buildCount === 1) {
           await buildGate.promise;
           throw new Error('simulated build failure');
@@ -746,6 +753,81 @@ describe('dir-watcher self-heal', () => {
       buildGate?.resolve();
       buildGate = null;
     }
+  });
+
+  it('keeps retrying a root that was not there when the roots were pushed, and catches up once it is back', async () => {
+    const events: DirChangedEvent[] = [];
+    setDirChangedBroadcast((ev) => events.push(ev));
+    const offline = path.join(root, 'offline');
+    try {
+      _setReconnectBaseDelayForTest(25);
+      syncWatchedRoots([offline]);
+      assert.equal(_watchCountForTest(), 0, 'nothing to watch yet');
+      assert.equal(_reconnectPendingForTest(offline), true, 'retry armed');
+
+      // The drive is plugged back in / the share comes up.
+      await fsp.mkdir(offline);
+      await waitFor(() => _watchCountForTest() === 1, 'the root watched once it is back', 3000);
+      assert.equal(_reconnectPendingForTest(offline), false, 'retry consumed');
+
+      // Nobody saw this root until now: the listing is told to refresh, and
+      // the index walks the root instead of trusting what it already had.
+      await waitFor(() => events.length > 0, 'the catch-up broadcast', 3000);
+      assert.deepEqual(events[0], { rootPath: offline, paths: [''] });
+      await waitFor(
+        () => rebuildRequests.includes(`index:build ${offline}`),
+        'the catch-up rebuild',
+        3000
+      );
+    } finally {
+      syncWatchedRoots([]);
+      setDirChangedBroadcast(null);
+      await fsp.rm(offline, { recursive: true, force: true }).catch(() => undefined);
+    }
+  });
+
+  it('catches up once a minute at most, so a root that keeps dying does not walk its index on every reconnect', async () => {
+    const events: DirChangedEvent[] = [];
+    setDirChangedBroadcast((ev) => events.push(ev));
+    const flapping = path.join(root, 'flapping');
+    try {
+      _setReconnectBaseDelayForTest(25);
+      syncWatchedRoots([flapping]);
+      assert.equal(_reconnectPendingForTest(flapping), true, 'not there yet');
+      await fsp.mkdir(flapping);
+      // A roots push that finds the folder back restores the watch itself.
+      syncWatchedRoots([flapping]);
+      assert.equal(_watchCountForTest(), 1);
+      assert.equal(_reconnectPendingForTest(flapping), false, 'no retry left armed');
+      await waitFor(() => events.length > 0, 'the catch-up after the push', 3000);
+      assert.deepEqual(events[0], { rootPath: flapping, paths: [''] });
+
+      // The watch dies again at once and the retry re-attaches it: within the
+      // cooldown that restores the watch and nothing more.
+      assert.equal(_simulateWatcherErrorForTest(flapping), true);
+      await waitFor(() => _watchCountForTest() === 1, 'watcher re-attached', 3000);
+      await sleep(250); // well past the flush debounce (50 ms)
+      assert.equal(events.length, 1, 'no second catch-up within the cooldown');
+    } finally {
+      syncWatchedRoots([]);
+      setDirChangedBroadcast(null);
+      await fsp.rm(flapping, { recursive: true, force: true }).catch(() => undefined);
+    }
+  });
+
+  it('drops the retry of a root that never showed up once it leaves the config', async () => {
+    const never = path.join(root, 'never');
+    _setReconnectBaseDelayForTest(25);
+    syncWatchedRoots([never]);
+    assert.equal(_reconnectPendingForTest(never), true);
+
+    syncWatchedRoots([]);
+    assert.equal(_reconnectPendingForTest(never), false, 'retry cancelled');
+    // It appears after all: a retry that survived the cancel would watch it.
+    await fsp.mkdir(never);
+    await sleep(120);
+    assert.equal(_watchCountForTest(), 0, 'a removed root stays unwatched');
+    await fsp.rm(never, { recursive: true, force: true });
   });
 });
 

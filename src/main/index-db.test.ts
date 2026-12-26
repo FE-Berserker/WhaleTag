@@ -84,6 +84,64 @@ describe('index-db (SQLite + FTS5 trigram)', () => {
     }
   });
 
+  it('matches the words of a multi-word query in any order, across separators and columns', async () => {
+    const root = await tmpRoot();
+    try {
+      await setup(root);
+      await ingestFiles(root, [
+        entry({ path: 'a/quarterly-report-2024.pdf', name: 'quarterly-report-2024.pdf', ext: 'pdf' }),
+        entry({ path: 'b/2024 quarterly report.docx', name: '2024 quarterly report.docx', ext: 'docx' }),
+        entry({ path: 'c/report.docx', name: 'report.docx', ext: 'docx' }),
+        entry({ path: 'd/summary.txt', name: 'summary.txt', ext: 'txt', tags: ['finance'] }),
+      ]);
+      const names = (q: string) => queryFiles(root, q).map((hit) => hit.name).sort();
+
+      // As one trigram phrase these found only the name holding the exact run
+      // of characters: the first query missed the hyphenated file, the second
+      // found nothing.
+      assert.deepEqual(names('quarterly report'), [
+        '2024 quarterly report.docx',
+        'quarterly-report-2024.pdf',
+      ]);
+      assert.deepEqual(names('report 2024'), [
+        '2024 quarterly report.docx',
+        'quarterly-report-2024.pdf',
+      ]);
+      // Every word must appear; a name with one of them is not a hit.
+      assert.deepEqual(names('report summary'), []);
+      // One word in the name, the other in the tags.
+      assert.deepEqual(names('summary finance'), ['summary.txt']);
+      //   and the advanced search takes the same path for its text field.
+      const advanced = advancedQuery(root, { ...emptyQ(), text: 'report 2024' });
+      assert.equal(advanced.length, 2);
+    } finally {
+      closeDb(root);
+      await fsp.rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('keeps a single phrase for multi-word queries a trigram cannot split into words', async () => {
+    const root = await tmpRoot();
+    try {
+      await setup(root);
+      await ingestFiles(root, [
+        entry({ path: 'a/my photo.jpg', name: 'my photo.jpg', ext: 'jpg' }),
+        entry({ path: 'b/photo-of-my-dog.jpg', name: 'photo-of-my-dog.jpg', ext: 'jpg' }),
+        entry({ path: 'c/季度 报告.docx', name: '季度 报告.docx', ext: 'docx' }),
+        entry({ path: 'd/报告.docx', name: '报告.docx', ext: 'docx' }),
+      ]);
+      const names = (q: string) => queryFiles(root, q).map((hit) => hit.name).sort();
+      // `my` is two characters: it has no trigram, so the words are not split.
+      assert.deepEqual(names('my photo'), ['my photo.jpg']);
+      assert.deepEqual(names('photo my'), []);
+      // A 2-character CJK word likewise; the contiguous run still matches.
+      assert.deepEqual(names('季度 报告'), ['季度 报告.docx']);
+    } finally {
+      closeDb(root);
+      await fsp.rm(root, { recursive: true, force: true });
+    }
+  });
+
   it('indexes (is_dir DESC, name) so the ordered searches never re-sort', async () => {
     const root = await tmpRoot();
     try {

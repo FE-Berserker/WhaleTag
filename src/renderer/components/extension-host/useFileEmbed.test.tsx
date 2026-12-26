@@ -85,10 +85,11 @@ function replies(mounted: Mounted): FileEmbedMessage[] {
   return mounted.posted as FileEmbedMessage[];
 }
 
-/** Decode the SVG behind a generic-icon data URL. */
+/** Decode the SVG behind a generic-icon data URL. Its bytes are UTF-8. */
 function iconSvg(dataUrl: string): string {
   assert.ok(dataUrl.startsWith('data:image/svg+xml;base64,'), dataUrl);
-  return atob(dataUrl.slice('data:image/svg+xml;base64,'.length));
+  const binary = atob(dataUrl.slice('data:image/svg+xml;base64,'.length));
+  return new TextDecoder().decode(Uint8Array.from(binary, (char) => char.charCodeAt(0)));
 }
 
 describe('useFileEmbed routing', () => {
@@ -167,6 +168,22 @@ describe('useFileEmbed routing', () => {
     assert.match(iconSvg(replies(mounted)[0].thumbnailDataUrl), />TXT</);
     assert.match(iconSvg(replies(mounted)[1].thumbnailDataUrl), />PNG</);
     assert.equal(warnings.mock.callCount(), 2);
+  });
+
+  it('answers with the generic icon for a name whose extension is not Latin-1', async () => {
+    // `btoa` throws on a string like this. The error was swallowed further up,
+    // so dropping such a file into an editor produced nothing at all.
+    thumbnailImpl = async () => {
+      throw new Error('no thumbnail for this one');
+    };
+    const mounted = mount();
+
+    await embed(mounted, '/root/资料.备份');
+    await embed(mounted, '/root/notes.测试');
+
+    assert.equal(replies(mounted).length, 2, 'each drop still gets its reply');
+    assert.match(iconSvg(replies(mounted)[0].thumbnailDataUrl), />备份</);
+    assert.match(iconSvg(replies(mounted)[1].thumbnailDataUrl), />测试</);
   });
 });
 

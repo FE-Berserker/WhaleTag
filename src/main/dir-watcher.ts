@@ -369,10 +369,13 @@ export function noteManualFulltextRebuild(rootPath: string): void {
 }
 
 /**
- * Re-attach retry state for roots whose watcher died. `fs.watch` can error
- * out transiently (EMFILE / network share hiccup / kernel queue overflow);
- * before this, such a root stayed silently unwatched until the next
- * `fs:setAllowedRoots` push, i.e. usually until the next app start.
+ * Re-attach retry state for roots without a watcher: a watch that died, or a
+ * root that could not be watched when the roots were pushed (drive not
+ * mounted yet, network share not up). `fs.watch` can error out transiently
+ * (EMFILE / network share hiccup / kernel queue overflow); before this, such
+ * a root stayed silently unwatched until the next `fs:setAllowedRoots` push,
+ * i.e. usually until the next app start — and a root that was offline at
+ * that push was never tried again at all.
  */
 const RECONNECT_BASE_DELAY_MS = 5_000;
 const RECONNECT_MAX_DELAY_MS = 5 * 60_000;
@@ -398,7 +401,7 @@ function scheduleReconnect(rootPath: string, reason: string): void {
   );
   if (attempts === 1) {
     console.warn(
-      `[dir-watcher] watcher for ${rootPath} died (${reason}); retrying in ${delay} ms`
+      `[dir-watcher] watcher for ${rootPath} is down (${reason}); retrying in ${delay} ms`
     );
   }
   const timer = setTimeout(() => {
@@ -412,6 +415,7 @@ function scheduleReconnect(rootPath: string, reason: string): void {
       watches.set(rootPath, w);
       reconnectAttempts.delete(rootPath);
       logInfo('dir-watcher', `watcher restored for ${rootPath}`);
+      catchUpAfterReconnect(rootPath, w);
       return;
     }
     // Root still missing / unwatchable — keep backing off.
@@ -419,6 +423,29 @@ function scheduleReconnect(rootPath: string, reason: string): void {
   }, delay);
   timer.unref?.();
   reconnectTimers.set(rootPath, timer);
+}
+
+/**
+ * The root had no watcher until this moment, so nothing reported what
+ * changed in it meanwhile: not to the listing, not to the file/tag index, not
+ * to the full-text index — and a later change only rebuilds its own path.
+ * One blanket marker is the existing "everything may have changed" request:
+ * the flush broadcasts a root-wide change and arms both rebuilds, which walk
+ * the root (and do nothing at all where no index exists).
+ *
+ * At most once a minute per root: a watch that dies again right after every
+ * reconnect (a flapping share) would otherwise walk the index at the retry
+ * rhythm. Its listing stays up to a minute stale — on a root that is
+ * unreachable every few seconds anyway.
+ */
+const CATCH_UP_COOLDOWN_MS = 60_000;
+const lastCatchUpAt = new Map<string, number>();
+
+function catchUpAfterReconnect(rootPath: string, w: RootWatch): void {
+  const now = Date.now();
+  if (now - (lastCatchUpAt.get(rootPath) ?? 0) < CATCH_UP_COOLDOWN_MS) return;
+  lastCatchUpAt.set(rootPath, now);
+  queueChange(rootPath, w, '');
 }
 
 /** Broadcast sink — main.ts wires this to `webContents.send`. */
@@ -957,10 +984,25 @@ export function syncWatchedRoots(roots: string[]): void {
   for (const key of [...reconnectTimers.keys()]) {
     if (!wanted.has(key)) cancelReconnect(key);
   }
+  for (const key of [...lastCatchUpAt.keys()]) {
+    if (!wanted.has(key)) lastCatchUpAt.delete(key);
+  }
   for (const root of wanted) {
     if (watches.has(root)) continue;
     const w = startWatch(root);
-    if (w) watches.set(root, w);
+    if (!w) {
+      // Not there right now (drive not mounted, share not up). Nothing else
+      // would try this root again: it used to stay unwatched for the whole
+      // session, however soon it came back.
+      scheduleReconnect(root, 'the folder could not be watched');
+      continue;
+    }
+    watches.set(root, w);
+    // A retry was pending, so the root had no watcher until this push
+    // restored it — see `catchUpAfterReconnect`.
+    const wasDown = reconnectTimers.has(root);
+    cancelReconnect(root);
+    if (wasDown) catchUpAfterReconnect(root, w);
   }
 }
 
@@ -968,6 +1010,7 @@ export function syncWatchedRoots(roots: string[]): void {
 export function closeAllWatchers(): void {
   for (const key of [...watches.keys()]) stopWatch(key);
   for (const key of [...reconnectTimers.keys()]) cancelReconnect(key);
+  lastCatchUpAt.clear();
   for (const timer of fulltextTimers.values()) clearTimeout(timer);
   fulltextTimers.clear();
   fulltextDirty.clear();

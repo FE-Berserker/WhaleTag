@@ -1129,6 +1129,32 @@ describe('the .whale metadata folder is off-limits to every file operation', () 
     }
   });
 
+  it('createDirectory refuses a folder that is already there, and still creates missing parents', async () => {
+    const scratch = await fsp.mkdtemp(path.join(os.tmpdir(), 'whale-mkdir-'));
+    const root = await fsp.realpath(scratch);
+    setAllowedRoots([root]);
+    try {
+      await fsp.mkdir(path.join(root, 'taken'));
+      // Not a silent no-op: "new folder with tag" writes its tag right after
+      // creating the entry, which used to stamp it over that folder's tags.
+      await assert.rejects(
+        createDirectory(path.join(root, 'taken')),
+        /File already exists/
+      );
+      await fsp.writeFile(path.join(root, 'a-file.txt'), 'x');
+      await assert.rejects(
+        createDirectory(path.join(root, 'a-file.txt')),
+        /File already exists/
+      );
+      const nested = path.join(root, 'a', 'b');
+      await createDirectory(nested);
+      assert.equal(existsSync(nested), true, 'a missing parent chain is still created');
+    } finally {
+      setAllowedRoots([]);
+      await fsp.rm(scratch, { recursive: true, force: true });
+    }
+  });
+
   it('filters nested metadata from an imported folder', async () => {
     const scratch = await fsp.mkdtemp(path.join(os.tmpdir(), 'whale-import-meta-'));
     const rootPath = path.join(scratch, 'location');
@@ -1145,6 +1171,59 @@ describe('the .whale metadata folder is off-limits to every file operation', () 
       assert.deepEqual(result.errors, []);
       assert.equal(await fsp.readFile(path.join(root, 'bundle', 'keep.txt'), 'utf8'), 'keep');
       assert.equal(existsSync(path.join(root, 'bundle', '.whale')), false);
+    } finally {
+      setAllowedRoots([]);
+      await fsp.rm(scratch, { recursive: true, force: true });
+    }
+  });
+
+  it('refuses to import a folder into itself and still imports the rest of the batch', async () => {
+    const scratch = await fsp.mkdtemp(path.join(os.tmpdir(), 'whale-import-self-'));
+    const root = await fsp.realpath(scratch);
+    setAllowedRoots([root]);
+    try {
+      const folder = path.join(root, 'A');
+      await fsp.mkdir(path.join(folder, 'inner'), { recursive: true });
+      await fsp.writeFile(path.join(folder, 'inner', 'note.txt'), 'note');
+      await fsp.writeFile(path.join(root, 'loose.txt'), 'loose');
+
+      // Copy `A` in Explorer, paste inside `A`: `fs.cp` used to nest A\A\A…
+      // until the path limit or the disk gave out.
+      const pasted = await importExternal([folder, path.join(root, 'loose.txt')], folder);
+      assert.equal(pasted.copied, 1, 'the other source of the batch is imported');
+      assert.equal(pasted.errors.length, 1);
+      assert.match(pasted.errors[0], /into itself/);
+      assert.deepEqual((await fsp.readdir(folder)).sort(), ['inner', 'loose.txt']);
+
+      // Anywhere below the folder, not only directly inside it.
+      const deeper = await importExternal([folder], path.join(folder, 'inner'));
+      assert.equal(deeper.copied, 0);
+      assert.match(deeper.errors[0], /into itself/);
+      assert.deepEqual(await fsp.readdir(path.join(folder, 'inner')), ['note.txt']);
+    } finally {
+      setAllowedRoots([]);
+      await fsp.rm(scratch, { recursive: true, force: true });
+    }
+  });
+
+  it('gives an imported name a " (n)" suffix when only the case differs', async () => {
+    if (!CASE_INSENSITIVE_FS) return; // ext4 keeps Photo.JPG and photo.jpg apart
+    const scratch = await fsp.mkdtemp(path.join(os.tmpdir(), 'whale-import-case-'));
+    const root = await fsp.realpath(scratch);
+    setAllowedRoots([root]);
+    try {
+      await fsp.writeFile(path.join(root, 'photo.jpg'), 'old');
+      const sourceDir = path.join(root, 'from-camera');
+      await fsp.mkdir(sourceDir);
+      const source = path.join(sourceDir, 'Photo.JPG');
+      await fsp.writeFile(source, 'new');
+
+      const result = await importExternal([source], root);
+
+      assert.deepEqual(result.errors, []);
+      assert.equal(result.copied, 1);
+      assert.equal(await fsp.readFile(path.join(root, 'Photo (1).JPG'), 'utf8'), 'new');
+      assert.equal(await fsp.readFile(path.join(root, 'photo.jpg'), 'utf8'), 'old');
     } finally {
       setAllowedRoots([]);
       await fsp.rm(scratch, { recursive: true, force: true });

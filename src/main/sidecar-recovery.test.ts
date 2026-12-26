@@ -202,7 +202,8 @@ describe('detailed sidecar reads and confirmed corrupt recovery', () => {
       assert.deepEqual(recovered.issues, []);
       // Import readable legacy metadata without deleting/mutating its source.
       assert.equal(await fsp.readFile(legacyPath, 'utf8'), legacy);
-      await writeSidecar(path.join(dir, 'old.txt'), {});
+      // What removing the last tag sends (a patch clearing the tag list).
+      await writeSidecar(path.join(dir, 'old.txt'), { tags: [] });
       assert.equal(await fsp.readFile(legacyPath, 'utf8'), legacy);
       assert.deepEqual(JSON.parse(await fsp.readFile(wsd(dir), 'utf8')), {
         version: SIDECAR_VERSION,

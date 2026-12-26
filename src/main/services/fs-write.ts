@@ -34,7 +34,7 @@ import {
   assertWritableResolved,
   assertWithinAllowedRoot,
 } from '../allowed-roots';
-import { foldPath, isSameOrDescendantPath } from '../path-fold';
+import { CASE_INSENSITIVE_FS, foldPath, isSameOrDescendantPath } from '../path-fold';
 import { PYTHON_ZIP_SCRIPT, pythonZipPairs } from '../desktop-linux';
 import { isPickedFile } from '../picked-sources';
 
@@ -54,12 +54,28 @@ export function assertNotMetaDirPath(target: string): void {
   }
 }
 
-/** Creates a directory (idempotent: no error if it already exists). */
+/**
+ * Creates a directory, together with any parent that is missing. Refuses when
+ * the folder is already there, the way `createTextFile` refuses a file: "New
+ * folder" naming an existing folder used to report success and change nothing.
+ *
+ * The refusal matters most for "new folder with tag", which writes the tag
+ * right after creating the entry. Against an existing folder that write stamped
+ * the new tag over the tags and description the folder already carried.
+ */
 export async function createDirectory(dirPath: string): Promise<void> {
   assertNotMetaDirPath(dirPath);
   assertWithinAllowedRoot(dirPath);
   assertWritable(dirPath);
-  await fsp.mkdir(dirPath, { recursive: true });
+  await fsp.mkdir(path.dirname(dirPath), { recursive: true });
+  try {
+    await fsp.mkdir(dirPath);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'EEXIST') {
+      throw new Error(`File already exists: ${dirPath}`, { cause: err });
+    }
+    throw err;
+  }
   // A new subfolder changes its ancestors' recursive listings — invalidate
   // them (best-effort, mirrors the cache cleanup in the other fs handlers).
   await invalidateRecursiveScan(dirPath).catch(() => undefined);
@@ -839,13 +855,21 @@ export async function importExternal(
       ) {
         throw new Error('Refused: external import source must name a file or folder');
       }
-      const name = nextAvailableName(sourceName, taken);
+      // Deduped with the filesystem's own case rule: on Windows a dropped
+      // `Photo.JPG` next to `photo.jpg` becomes `photo (1).jpg` instead of
+      // failing the copy with "already exists".
+      const name = nextAvailableName(sourceName, taken, CASE_INSENSITIVE_FS);
       taken.add(name);
       const destPath = path.resolve(destDir, name);
       if (path.dirname(destPath) !== path.resolve(destDir)) {
         throw new Error('Refused: external import destination escapes its folder');
       }
       assertNotMetaDirPath(destPath);
+      // Pasting `C:\Data\A` into `A` itself — the main thing the Windows
+      // clipboard paste adds — would otherwise make `fs.cp` walk its own
+      // output until the path limit or the disk gives out. The in-app move and
+      // copy paths already refuse this; the import is the one that did not.
+      assertNotOwnSubtree(resolvedSource, destPath);
       await fsp.cp(resolvedSource, destPath, {
         recursive: true,
         // `force: false` is what makes `errorOnExist` effective: Node defaults

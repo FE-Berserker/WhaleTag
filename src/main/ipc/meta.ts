@@ -64,6 +64,33 @@ function assertSidecarWriteAllowed(filePath: string): void {
   assertWritable(filePath);
 }
 
+/**
+ * Shape check for one sidecar patch, shared by the single and batch channels
+ * and run before any directory is committed: the renderer is untrusted, so a
+ * malformed value must be refused, not merged. Messages are matched by
+ * boundary-guards tests.
+ */
+function assertSidecarPatch(filePath: unknown, meta: unknown): void {
+  const patch = meta as SidecarMeta | null | undefined;
+  if (
+    typeof filePath !== 'string' ||
+    !patch ||
+    typeof patch !== 'object' ||
+    Array.isArray(patch) ||
+    (patch.tags !== undefined &&
+      (!Array.isArray(patch.tags) ||
+        patch.tags.some((tag) => typeof tag !== 'string')))
+  ) {
+    throw new Error('Refused: sidecar update needs a file path and valid metadata');
+  }
+  for (const key of ['color', 'description', 'created', 'modified'] as const) {
+    const value = patch[key];
+    if (value !== undefined && typeof value !== 'string') {
+      throw new Error(`Refused: sidecar ${key} must be a string`);
+    }
+  }
+}
+
 /** Sidecar events are hidden from the watcher, so refresh their files here. */
 async function refreshSidecarIndex(filePaths: string[]): Promise<void> {
   // The sidecar is already durable here. A derived-index failure is reported
@@ -103,6 +130,8 @@ export function registerMetaHandlers(): void {
   typedHandle(
     'sidecar:write',
     async (_event, filePath: string, meta: SidecarMeta) => {
+      // A patch: it replaces the fields it names and keeps the rest.
+      assertSidecarPatch(filePath, meta);
       assertSidecarWriteAllowed(filePath);
       await writeSidecar(filePath, meta);
       await refreshSidecarIndex([filePath]);
@@ -119,23 +148,7 @@ export function registerMetaHandlers(): void {
       }
       // Validate the whole batch before the service commits any directory.
       for (const update of updates) {
-        if (
-          !update ||
-          typeof update.filePath !== 'string' ||
-          !update.meta ||
-          typeof update.meta !== 'object' ||
-          Array.isArray(update.meta) ||
-          (update.meta.tags !== undefined &&
-            (!Array.isArray(update.meta.tags) ||
-              update.meta.tags.some((tag) => typeof tag !== 'string')))
-        ) {
-          throw new Error('Refused: sidecar update needs a file path and valid metadata');
-        }
-        for (const key of ['color', 'description', 'created', 'modified'] as const) {
-          if (update.meta[key] !== undefined && typeof update.meta[key] !== 'string') {
-            throw new Error(`Refused: sidecar ${key} must be a string`);
-          }
-        }
+        assertSidecarPatch(update?.filePath, update?.meta);
         assertSidecarWriteAllowed(update.filePath);
       }
       await writeSidecars(updates);

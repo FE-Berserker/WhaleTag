@@ -181,6 +181,45 @@ describe('MCP native approval notification', () => {
     assert.deepEqual(unknown, [['unknown', false]]);
   });
 
+  it('gives whale_add_location no buttons: a toast without the path cannot allow it', () => {
+    // Adding a location widens what every external MCP client can read from
+    // then on, and the path is deliberately not in the toast. One tap on
+    // "Allow" used to approve a directory the user had never been shown.
+    const answers = present(
+      request({
+        reqId: 'add',
+        tool: 'whale_add_location',
+        summary: 'Add a new WhaleTag location with the path and access shown below?',
+        details: ['Name: Docs', 'Path: C:\\private\\docs', 'Access: read and write'],
+      })
+    );
+    const toast = FakeNotification.instances[0];
+    assert.equal(toast.options.actions, undefined, 'no Deny/Allow buttons');
+    // Were a platform to report an action all the same, index 1 is no Allow.
+    toast.emit('action', { actionIndex: 1 });
+    assert.deepEqual(answers, [['add', false]]);
+    assert.equal(detailPresentations.length, 0);
+  });
+
+  it('opens the details of whale_add_location on body click — the one way to allow it', () => {
+    present(
+      request({
+        reqId: 'add',
+        tool: 'whale_add_location',
+        summary: 'Add a new WhaleTag location with the path and access shown below?',
+        details: ['Name: Docs', 'Path: C:\\private\\docs', 'Access: read and write'],
+      })
+    );
+    FakeNotification.instances[0].emit('click');
+    assert.equal(detailPresentations.length, 1);
+    assert.equal(detailPresentations[0].request.tool, 'whale_add_location');
+    assert.deepEqual(detailPresentations[0].request.details, [
+      'Name: Docs',
+      'Path: C:\\private\\docs',
+      'Access: read and write',
+    ]);
+  });
+
   it('opens full-path details only on body click and closing details denies', () => {
     const answers = present();
     const toast = FakeNotification.instances[0];

@@ -85,6 +85,8 @@ dev 模式的两处约束都来自扩展 iframe 的 CSP:**devtool 不能用 eval
 
 `requestFileEmbed` 可带 `requestId`:宿主把它登记为在途请求(60s 超时),生成完缩略图后在 `fileEmbed` 里原样回传;重复 id 直接拒绝。扩展侧只在 id 匹配时落位(无 id 回执仅在没有任何在途请求时接受,否则 warn 后丢弃),因此并发/迟到的回执不会互相顶掉坐标。`requestFile` 的 `requestId` 只用于宿主丢弃重放请求——它的"回答"是另开一个 tab,不回传 id。因此 image-viewer 的上一张 / 下一张**不做乐观更新**:它只发 `requestFile`,自己的位置只由宿主推来的 `siblings` / `fileContent` 移动(乐观更新会被宿主的去重打断:重复的 `requestFile` 被当重放丢掉,提前挪过去的序号纠正不回来)。
 
+`requestFileEmbed` 总有一条回执:图片嵌入原字节,文件夹与其它文件走缩略图管线,管线失败时回落到一张写明扩展名的通用 SVG 图标([useFileEmbed.ts](../src/renderer/components/extension-host/useFileEmbed.ts))。图标按 UTF-8 再 base64 编码(`btoa` 只收 Latin-1:`资料.备份` 这类扩展名以前让它抛错,而错误被上游吞掉,拖进编辑器毫无反应),扩展名先做 XML 转义;管线自身的失败记 `console.warn`,请求处理链抛出的错误记 `console.error`,都不再静默。
+
 `KNOWN_MESSAGE_TYPES` 与上面两个联合保持同步。
 
 宿主把拖入图片转为 data URL 时走 `fs:readFileBase64`:Main 先过 allowedRoots,再用 `Buffer.toString('base64')`;二进制查看器/编辑器(如 heic-viewer)打开文件同样走 `fs:readFileBase64`:renderer 直接拿到 base64 字符串,不返回 `ArrayBuffer`,文件大小由 base64 长度换算。
@@ -144,7 +146,7 @@ CSP 不手抄在 5 份 `index.html` 里,而是由 [src/extensions/shared/csp-pol
 
 **修订历史**:
 
-- IPC `ext:writeFile` / `ext:listRevisions` / `ext:restoreRevision` / `ext:deleteRevision`——均过 `assertWithinAllowedRoot`(备份没有独立 IPC:保存路径直接调用主进程函数 `backupRevision`);`deleteRevision` 把 revision 路径绑定到所属文件的 `.whale/revisions/` 前缀(与 restore 相同),拒绝删除任意路径
+- IPC `ext:writeFile` / `ext:listRevisions` / `ext:restoreRevision` / `ext:deleteRevision`——均过 `assertWithinAllowedRoot`(备份没有独立 IPC:保存路径直接调用主进程函数 `backupRevision`);`writeFile` 与 `restoreRevision` 的目标文件另过 `assertNotMetaDirPath`,路径含 `.whale` 段即拒(与其它文件操作同一规则,[docs/13](./13-security.md) §2);`deleteRevision` 把 revision 路径绑定到所属文件的 `.whale/revisions/` 前缀(与 restore 相同),拒绝删除任意路径
 - **恢复会先自备份**:`restoreRevision` 覆盖前先 `backupRevision(filePath)` 把当前内容写进同一修订列表(写不成就拒绝恢复并上抛)——恢复本身因此可回退,误点不会永久丢掉最新版本;UI 侧 `RevisionHistoryDialog` 的恢复按钮还带二次确认(`danger`,显示所选版本时间)
 - **脏标签恢复**:标签有未保存修改时,同一条二次确认会额外说明"恢复会覆盖未保存修改";确认后 provider 重新读文件并把 `fileContent.force` 发给编辑器(text-editor 的 `shouldLoadContent` 因此为 true,丢弃缓冲区并清 dirty),读盘失败会 `notifyApp` 报错(否则下一次保存会把旧缓冲写回、覆盖刚恢复的版本)
 - **恢复保留文件权限**:覆盖用的是 `atomicWriteBytes`(tmp + rename),临时文件带的是默认 mode;恢复前先 `fsp.stat(filePath).mode & 0o777`,有值就作为 `atomicWriteBytes` 的 `{ mode }` 传入,否则一次 `chmod 0600` 的敏感文件会被恢复动作悄悄放宽回 umask 默认(stat 失败只回退默认 mode,不阻断恢复)
@@ -206,12 +208,13 @@ Draw.io 的本地 Link/Lightbox 会请求 `drawio-assets` 目录 URL。`extensio
 - Drawio 保存实测走 `export` action event(不是 `autosave`/`save`);bridge 只对 `export` 调用 `getXml` 并映射为 `{kind:'xml',xml}`，`autosave`/`save` 仅触发 `onChange`，不额外生成 XML 保存消息
 - drawio `editor.modified` 默认 false(画了 shape + 1.5s autosave timer 后才翻 true),工具栏 Save 不依赖 dirty 直接允许(未修改 = no-op 写盘)
 - unmount 会注销 save/message handler、清 XML timer 并 reject pending requests；销毁后不再 postMessage，异步保存与图片插入也不得继续更新已卸载组件。`fileContent` 刷新只重绑 handler，不取消已经开始的保存或图片插入；若切换到另一文档，尚未完成的图片插入会在写 XML 前中止，避免把旧文档的拖入内容写进新文档。图片插入是 read→append→loadXml 的读改写：**读不到当前图表时中止并提示，不加载任何替换文档**(否则一个单 cell 文档会覆盖整张图)。并发拖入走 promise 链**串行**(in-flight 早退会静默丢掉第二个文件:调用方收不到错误,文件就是不出现)。非图片 drop 的标签在 `html=1` 下按 HTML 渲染，文件名先做 HTML 转义再做 XML 转义（双层是刻意的：XML 解码后仍是 `&lt;…&gt;` 文本），否则名为 `<img src=x onerror=…>` 的文件会被 drawio 当标记渲染。
+- **保存失败不拆编辑器**:`onRequestSave` 被拒(文件已被改名 / 删除、位置只读、磁盘错误)只显示一条可关闭的提示「图表保存失败,修改仍保留在编辑器中,请重试保存。」(locale `saveFailed`),画布与未保存的修改原样保留,可以再保存或另存。此前保存失败走的是与加载失败相同的 `handleError`,整个面板被换成致命错误界面,没保存的修改随之丢失。
 - 同路径 `fileContent` 带**新内容**会重载图表(外部编辑 / 文件夹监听的刷新路径);`file.force`(revision 恢复)连逐字相同的字节也重载并清 dirty,而相同字节且无 `force` 不重载——否则每次保存后的回读都会把图表重灌一遍、丢掉刚拖进来的编辑状态。
 
 **文件链接按相对路径存储**(共享的纯路径工具 [src/extensions/shared/relpath.ts](../src/extensions/shared/relpath.ts),来龙去脉见 [docs/20](./20-relative-links.md)):drawio 的 `<UserObject link="…">`(以及 drawio 自己写出的 `<mxCell link="…">`)和 excalidraw 的 `element.link` 在盘上都存成相对图表文件所在目录的 `./sub/foo.png`(一律正斜杠加 `./` 前缀,与操作系统无关);只有目标落在图表目录**之内**才转相对,需要 `..` 的、指向目录外的、外部 URL(http / mailto …)保持原样。盘符 / UNC 路径判断「在不在目录内」时不分大小写,POSIX 路径分大小写,对不上就不转、保持绝对(哪边都安全)。
 
 - drawio:加载时 `rewriteDrawioLinksToAbsolute`([drop-xml.ts](../src/extensions/drawio-editor/drop-xml.ts))把相对链接还原成绝对 `file://` URL 再交给 drawio,运行时与旧的绝对链接世界逐字节一致,宿主的点击转发(`openLinkExternally` → `openPath`)不用改;保存时 `rewriteDrawioLinksToRelative` 把目录内的绝对 `file://` 链接转回相对,老图里仍是绝对链接的打开再保存就自动迁移。重写用 `DOMParser` 按属性 `[link]` 匹配,XML 解析失败时原样返回。
-- excalidraw:场景里的 `element.link` 加载时**不**改写,保持相对;点击时 `onLinkOpen` 用 `linkToAbsolute` 就地解析成绝对路径再 `openLinkExternally`([app.tsx](../src/extensions/excalidraw-editor/app.tsx))。保存时 `rewriteExcalidrawJsonToRelative` 做一遍迁移(插入文件时也直接写相对链接),JSON 解析失败时原样返回、不因链接重写挡住保存。
+- excalidraw:场景里的 `element.link` 加载时**不**改写,保持相对;点击时 `onLinkOpen` 用 `linkToAbsolute` 就地解析成绝对路径再 `openLinkExternally`([app.tsx](../src/extensions/excalidraw-editor/app.tsx))。**每个链接都交给宿主**:此前 `http(s)` 被筛掉、留给 Excalidraw 自己 `window.open`,而扩展 iframe 的 sandbox 没有 `allow-popups`,点了外部链接毫无反应;现在 http(s) 原样转发,宿主用 `window.open` 打开,由主进程的 `setWindowOpenHandler` 交给系统浏览器。保存时 `rewriteExcalidrawJsonToRelative` 做一遍迁移(插入文件时也直接写相对链接),JSON 解析失败时原样返回、不因链接重写挡住保存。
 
 真机端到端(拖文件 → 存盘 → 移动目录 → 重开点击)尚未验证,见 docs/20 §12。
 

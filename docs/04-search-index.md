@@ -9,7 +9,7 @@
 每个 root 下生成 `<root>/.whale/index.db`(SQLite)。[src/main/index-db.ts](../src/main/index-db.ts):
 
 - `files` 表:path / name / is_dir / size / mtime / ext / tags(标签文本存在 `tags` 列,没有单独的 sidecar 列;`files_fts` 是 `content='files'` 的外部内容 FTS5 表)
-- `files_fts`:FTS5 virtual table + trigram tokenizer(filename + tags 模糊匹配)
+- `files_fts`:FTS5 virtual table + trigram tokenizer(filename + tags 模糊匹配)。trigram 把一段连续字符(空格也算)当成一个整体短语,所以**多词查询按空白拆词、每词一个短语、词间 AND**(`ftsWords`):`年度 报告` 命中 `2026 年度总结报告.docx`,也可以跨列命中(文件名含"年度"、标签含"报告");任一词不足 3 个字符时 trigram 拆不动,退回整句短语匹配。`fulltext_fts`(unicode61 分词)不拆,仍按整句 MATCH
 - `fulltext_fts`:FTS5 virtual table(全文 snippet)
 - `exif_processed`:已抽 GPS 的文件缓存(防止 N 次扫描重抽)
 - 触发器同步 `files` ↔ `files_fts`
@@ -50,7 +50,7 @@ loadExifProcessed(rootPath)                 // 查询(IPC `exif:load-processed`)
 
 ## 3. 即时搜索(UI 行为)
 
-- 顶部 SearchBar:输入关键字(文件名 + 标签)模糊匹配,**Enter 触发**(`SQLite FTS5 trigram`),非逐键
+- 顶部 SearchBar:输入关键字(文件名 + 标签)模糊匹配,**Enter 触发**(`SQLite FTS5 trigram`),非逐键;空白分隔的多个词**每个都要出现**,顺序不限,可以分别落在文件名和标签里(§1 `ftsWords`)
 - 命中关键字高亮
 - 文件名 / 标签命中的结果行 = 文件类型图标 + 高亮名称 + 路径;snippet 只出现在全文结果行
 
@@ -125,6 +125,7 @@ loadExifProcessed(rootPath)                 // 查询(IPC `exif:load-processed`)
 
 - **DB 连接生命周期**：`index:close` 关连接、`index:shutdown` 干净 close（WAL checkpoint）;`before-quit` 两段式先 `shutdownIndexWorker()`（1s 超时兜底）。
 - **变更 → 重建**：仅当 `index:status.exists` 为真才重建（1.5s 去抖、per-root in-flight、dirty 补跑、失败按 1.5s 起翻倍到 60s 退避）;fulltext 仅当 `fulltext:has` 为真;`.whale/**` 回声过滤;Linux 无 recursive 时 per-dir 监听（上限 4096）。**监听句柄按位置的规范拼写打开**（`fs.realpathSync.native`:展开 8.3 短名与链接）——`fs.watch` 报的名字相对于交给它的路径,libuv 在 Windows 上还按该路径的长度从规范路径里截名字;位置用短名拼写（GitHub runner 的 `os.tmpdir()` 即 `C:\Users\RUNNER~1\…`）时报回的全是长路径的尾巴,广播里是不存在的路径、正文索引永远等不到自己的重建。监听表、广播的 `rootPath` 与发给索引的路径仍用配置里的拼写（[docs/09](./09-known-issues.md) §39）。退避期间持续到来的变更不会把定时器重置回 1.5s 去抖 —— 已排队的重试按原退避继续,反复抖动的目录不会把退避永久压平。`whenIndexSettled(rootPath, timeoutMs, kind)` 让调用方等这段去抖与进行中的重建结束(返回 `idle` / `timeout` / `error` / `unwatched`:上一次重建失败、只剩退避重试时为 `error`,不让人白等),`indexSyncState(rootPath, kind)` 只查不等;`kind` 为 `'files'`(默认,文件/标签索引)或 `'fulltext'`(位置内的正文索引根),两种索引各等各的——正文重建再慢也不拖住文件/标签搜索,反之亦然;增量正文构建要读文件清单,所以文件/标签索引欠着重建时 `'fulltext'` 也算未就绪,两者任一在失败即为 `error`。MCP 的文件/标签搜索在查询前用它,查询不再抢在去抖窗口内已排队的重建之前读到旧结果(见 [docs/21](./21-mcp.md) §5)。**手动全量重建撤销失败态**:不带 `paths` 的 `index:build`(界面 Build index、MCP `whale_build_index`)成功后调 `noteManualRebuild(rootPath)`,`fulltext:build` 成功后调 `noteManualFulltextRebuild(rootPath)`——清掉失败计数,并把还挂着的退避重试提前到普通去抖(失败之后攒下的变更照常落地)。不清的话,重建已经成功的位置还会在最长一分钟里继续报 `error`、继续劝客户端重建。失败计数同样跟着配置走:`setFulltextRoots` 对不再配置全文索引的根清掉它的失败计数与退避定时器,重新添加该位置时不会一上来就报 `error`、也不沿用上次的退避。
+- **监听起不来也重试,恢复后补一次对账**：`syncWatchedRoots` 对 `startWatch` 返回空的位置(盘没挂上、共享还没连上)同样挂上重连退避(5 s 起翻倍到 5 min)——此前这种位置整个会话都不被监听,直到下次应用启动。监听恢复时(重连定时器到期,或某次位置推送自己把监听建了起来)发一次溢出标记 `''`:广播一条根级变更让列表刷新,并排一次走查重建(文件/标签索引与正文索引各走各的;没建过索引的位置只刷新列表、不写盘),因为监听不在的那段时间里没人报告过变更,而之后的一次变更只会定向重建它自己那条路径。每个位置每分钟至多补一次,反复掉线的共享不会按重试节奏反复走查;位置离开配置时取消重试与这条记录。
 - **小批量变更走定向重建**：watcher 把自上次成功重建以来 flush 出的相对路径攒进 `reindexPaths`,`planReindex` 判定这批 ≤ 1000 条、不含溢出标记 `''`、且上一次重建没有失败时,发 `index:refreshPaths { rootPath, paths }` 而不是 `index:build`。MCP 的 `whale_build_index { paths }`、MCP 写工具与 GUI sidecar 写入后的刷新走同一条 op;[index-write-sync.ts](../src/main/index-write-sync.ts) 按真实允许根归组、过滤越界路径,每根最多取 1000 条并复用同一条 per-root 串行链。sidecar 已原子落盘后,派生索引刷新失败只记录错误,不把成功的元数据写入反报为失败。worker 端 `indexer.buildTouchReport` 只列这些路径:文件 → 单条行;目录 → 以它为根走一遍(`replaced`,连同目录自身一行);已不存在 → `removed`;`node_modules` / `.git` / `.whale` 下的路径跳过;经过位置内符号链接 / junction 目录的路径不跟随,进 `unreadable`(与全量 walk 不下降进链接目录同一规则);打不开的路径进 `unreadable`。`index-db.ingestTouchedPaths` 在一个事务里删掉 `removed` / `replaced` 前缀下的旧行（`unreadable` 之下的行原样保留,与不完整 walk 同一规则）,再按签名跳过后批量 upsert,最后重数 `files_count`。watcher 的任一降级条件不满足——溢出、超过上限、上一次重建失败——退回 `index:build` 全量,失败后的重试一定是全量。
 - **定向刷新的读取成本**：`buildTouchReport` 把同批触及的文件按父目录分组，每个目录只调一次 `readSidecars(dir, names)` 并回填同组条目的 tags；目录级读取失败仍按原合同把该组标成 `tagsUnreadable`，不会丢掉已读出的其他目录。`ingestTouchedPaths` 的 prior 查询只取 `report.entries` 涉及的路径，按 `files.path` 主键 `IN` 查询、每批最多 900 个绑定变量并自动去重；不会为了少量变更把整张 `files` 表 materialize 成 Map;全量 `ingestFiles` 仍用整表 prior 路径。
 - **静默失效防线**：worker 请求看门狗（`WorkerRequestTimeout`，60s / 30s / 5s）、watcher 自愈退避、走查不完整只冻结不可读子树。

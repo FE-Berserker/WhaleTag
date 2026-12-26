@@ -11,6 +11,8 @@ import {
 } from './mcp-approval-window';
 
 const WINDOWS_APP_ID = 'org.whaletag.app';
+/** The one approval whose toast must not carry an Allow button (see below). */
+const QUICK_ALLOW_EXCLUDED_TOOL = 'whale_add_location';
 let appUserModelIdConfigured = false;
 
 export type McpApprovalAnswer = (reqId: string, allowed?: boolean) => void;
@@ -70,6 +72,10 @@ function answer(
  * Deny is action 0; Allow is action 1. The 60-second queue timer remains the
  * authority because a toast timing out can still be actionable in Action
  * Center. A manual dismissal denies; a system timeout does not settle early.
+ *
+ * `whale_add_location` gets no buttons: it widens what every external MCP
+ * client can read from then on, and the toast shows no path (see the body
+ * below) — so the only way to allow it is the detail window, which does.
  */
 export function presentMcpApprovalNotification(
   request: McpApprovalRequest,
@@ -81,6 +87,7 @@ export function presentMcpApprovalNotification(
   }
   configureWindowsNotifications();
   const labels = labelsForLocale(app.getLocale());
+  const quickButtons = request.tool !== QUICK_ALLOW_EXCLUDED_TOOL;
   const options: NotificationConstructorOptions = {
     title: labels.title,
     // Full paths stay behind the body-click detail window. Windows may show
@@ -91,7 +98,7 @@ export function presentMcpApprovalNotification(
     timeoutType: 'never',
     silent: false,
   };
-  if (process.platform === 'win32' || process.platform === 'darwin') {
+  if (quickButtons && (process.platform === 'win32' || process.platform === 'darwin')) {
     options.actions = [
       { type: 'button', text: labels.deny },
       { type: 'button', text: labels.allow },
@@ -111,7 +118,8 @@ export function presentMcpApprovalNotification(
   notification.on('action', (details) => {
     // Unknown action indices fail closed. Only the explicit second button can
     // authorize a write; there is no notification-body-click shortcut for it.
-    answer(record, details.actionIndex === 1);
+    // A tool without buttons has no Allow at all, whatever index arrives.
+    answer(record, quickButtons && details.actionIndex === 1);
   });
   notification.on('close', (details) => {
     if (details.reason === 'userCanceled') answer(record, false);

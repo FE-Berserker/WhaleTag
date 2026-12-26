@@ -7,6 +7,8 @@ import {
   isBinaryExtension,
   isDrawioFile,
   isListedEntryName,
+  mergeSidecarPatch,
+  type SidecarMeta,
 } from './whale-meta';
 
 /**
@@ -118,5 +120,60 @@ describe('isListedEntryName', () => {
     assert.equal(isListedEntryName('a.txt', false), true);
     assert.equal(isListedEntryName('a.txt', true), true);
     assert.equal(isListedEntryName('.whale-like.txt', true), true, 'only the exact name is special');
+  });
+});
+
+/**
+ * A sidecar write is a patch. Under the whole-entry replace it used to be,
+ * every writer had to echo every other field; the properties tray sent
+ * `{ description }` alone and the file's tags were gone from `wsd.json` on the
+ * next blur.
+ */
+describe('mergeSidecarPatch', () => {
+  const stored = {
+    tags: ['idea', 'wip'],
+    color: '#ff0000',
+    description: 'first',
+    created: '2026-01-01',
+  };
+
+  it('a description-only patch keeps the tags and every other field', () => {
+    assert.deepEqual(mergeSidecarPatch(stored, { description: 'edited' }), {
+      ...stored,
+      description: 'edited',
+    });
+  });
+
+  it('a tags-only patch replaces the tag list and keeps the rest', () => {
+    assert.deepEqual(mergeSidecarPatch(stored, { tags: ['done'] }), {
+      ...stored,
+      tags: ['done'],
+    });
+  });
+
+  it('an empty string or array clears its field; undefined means "not sent"', () => {
+    assert.deepEqual(mergeSidecarPatch(stored, { color: '', tags: [] }), {
+      description: 'first',
+      created: '2026-01-01',
+    });
+    assert.deepEqual(mergeSidecarPatch(stored, { description: undefined }), stored);
+  });
+
+  it('leaves nothing once the patch clears the last field', () => {
+    assert.deepEqual(mergeSidecarPatch({ tags: ['a'] }, { tags: [] }), {});
+    assert.deepEqual(mergeSidecarPatch(undefined, { description: '' }), {});
+  });
+
+  it('applies to an entry that does not exist yet, and keeps fields the type does not name', () => {
+    assert.deepEqual(mergeSidecarPatch(undefined, { tags: ['new'] }), { tags: ['new'] });
+    // An older entry may still carry lat / lng until a read migrates them.
+    const legacy = { lat: 1, lng: 2 } as unknown as SidecarMeta;
+    assert.deepEqual(mergeSidecarPatch(legacy, { tags: ['x'] }), { lat: 1, lng: 2, tags: ['x'] });
+  });
+
+  it('never mutates the stored entry', () => {
+    const before = { ...stored };
+    mergeSidecarPatch(stored, { tags: [], description: '' });
+    assert.deepEqual(stored, before);
   });
 });

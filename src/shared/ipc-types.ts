@@ -281,8 +281,12 @@ export interface IpcChannels {
     args: [request: RecoverCorruptSidecarRequest];
     result: RecoverCorruptSidecarResult;
   };
+  /**
+   * Applies a PATCH to one file's sidecar: the fields `meta` carries replace
+   * their stored values (`''` / `[]` clears a field), the others keep theirs.
+   */
   'sidecar:write': { args: [filePath: string, meta: SidecarMeta]; result: void };
-  /** Same entry semantics as sidecar:write, one atomic aggregate write per directory. */
+  /** Same patch semantics as sidecar:write, one atomic aggregate write per directory. */
   'sidecar:writeMany': {
     args: [updates: { filePath: string; meta: SidecarMeta }[]];
     result: void;

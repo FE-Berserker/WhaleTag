@@ -223,15 +223,21 @@ export default function App() {
           revision: saveRevision,
         });
       } catch (err) {
+        // A failed save is not a failed load. `handleError` swaps the whole
+        // panel for the error screen, which unmounts draw.io and the user's
+        // unsaved edits with it — a slow export timing out on Ctrl+S threw the
+        // diagram away. The host keeps the tab dirty either way; say what
+        // happened and leave the editor standing so the save can be retried.
         if (mountedRef.current) {
-          handleError(err instanceof Error ? err.message : String(err));
+          console.error('[drawio] save failed:', err);
+          showNotice(messages.saveFailed);
         }
       } finally {
         pendingSaveRef.current = false;
       }
     });
     return unregister;
-  }, [bridge, file, handleError, onRequestSave]);
+  }, [bridge, file, onRequestSave, showNotice, messages.saveFailed]);
 
   // Clear dirty only when the acknowledged write covers the latest edit.
   useEffect(() => {
