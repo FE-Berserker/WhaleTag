@@ -71,7 +71,7 @@ IPC 契约在 [ipc-types.ts](../src/shared/ipc-types.ts) 的 `IpcChannels` / `Wh
 
 步骤(`applyWinShare` 经 [dir-lock.ts](../src/main/dir-lock.ts) 的 `withLock` 串行化,同一时刻只跑一个:两块面板同时点「应用」时,后一个等前一个落盘后再读旧配置,访问表的继承基准不会算在过时的列表上):
 
-1. `parseApplyRequest` 拒绝一切畸形载荷(见 §4)。
+1. `parseApplyRequest` 拒绝一切畸形载荷(见 §4)。`shares` 与 `access` 两种请求的 `folderPath` 还必须是本机路径:UNC(`\\主机\共享…`,两种分隔符都算)与设备命名空间(`\\?\` / `\\.\`)直接拒绝(`Only a folder on this computer can be shared: …` / `Invalid sharing request`)——不触盘,也不会先用当前登录身份向载荷指名的主机开一次 SMB 会话。
 2. 主进程先算出这份请求之后的意图态(上表的继承规则),再问 Windows。
 3. `shares` 请求里的每个文件夹经 `fs.realpathSync.native` 解析,以下情况直接抛、**不弹 UAC**:
    - 文件夹不存在或不是目录;
@@ -86,7 +86,7 @@ IPC 契约在 [ipc-types.ts](../src/shared/ipc-types.ts) 的 `IpcChannels` / `Wh
 
 超时:普通运行 30 s;提权运行 5 分钟(UAC 自己约 2 分钟后放弃)。
 
-临时目录:每次运行新建 `whaletag-winshare-<随机>` 目录放脚本与 `input.json`,`finally` 里删掉——删不掉就先把 `input.json` 覆写成 `{}` 再删一次(带重试),所以密码不会比这次运行活得久;上次崩溃留下的目录(超过一小时、不在运行中)在下次运行前清掉。
+临时目录:每次运行新建 `whaletag-winshare-<随机>` 目录放脚本与 `input.json`,`finally` 里删掉——删不掉就先把 `input.json` 覆写成 `{}` 再删一次(带重试),所以密码不会比这次运行活得久;上次崩溃留下的目录(超过一小时、不在运行中)在下次运行前清掉,**应用启动时也清一次**([main.ts](../src/main/main.ts) 调 `sweepStaleFolders`):崩溃或被杀的那次留下的 `input.json` 可能还带着密码,以前要等用户下一次用到共享才会被清,不再用共享的人会一直留着。
 
 ### 3.3 `.whale/wss.json` 与 `share:getBoard` → `ShareBoard | null`
 
@@ -140,9 +140,9 @@ IPC 契约在 [ipc-types.ts](../src/shared/ipc-types.ts) 的 `IpcChannels` / `Wh
 - **共享名**:1–80 字符,不含 `` \ / ] [ : | < > + = ; , * ? " `` 与控制字符(C0 / DEL / C1),不以 `$` 结尾(`$` 结尾是隐藏共享),不得是 `admin$` / `c$` / `ipc$` / `print$`。
 - **账户名**:1–20 字符,不含 `"/\[]:;|=,+*?<>`,也不含空白、`@` 与控制字符(用户以 `@名字` 被点名,带空格的名字永远点不到;控制字符是表单能输入、PowerShell 却会出错的东西),不以 `.` 结尾,不得是 `con` / `prn` / `aux` / `nul` / `com1–9` / `lpt1–9`;同一份名单里不区分大小写唯一。
 - **权限**(`permission`):只能是 `read` 或 `change`。主进程 `parseApplyRequest` 对缺失或别的值直接报 `Invalid permission for "用户名"`,不再悄悄当成只读;读回已保存配置时未知值退到 `read`。
-- **共享列表**(`shares` 请求):每项的 `folderPath` 必须是绝对路径(否则 `Choose a folder to share`);共享名可以留空(主进程补建议值),非空必须合法;文件夹不重复(`"…" is listed twice`)、共享名不重复(`The share name "…" is used twice`),两种比较都不分大小写。
+- **共享列表**(`shares` 请求):每项的 `folderPath` 必须是绝对路径(否则 `Choose a folder to share`),且必须是本机路径——UNC 与设备命名空间(`\\?\` / `\\.\`)一律拒绝(`Only a folder on this computer can be shared: …`);共享名可以留空(主进程补建议值),非空必须合法;文件夹不重复(`"…" is listed twice`)、共享名不重复(`The share name "…" is used twice`),两种比较都不分大小写。
 - **用户名单**(`users`):用户名合法、不区分大小写唯一(`User "…" is listed twice`);密码最多 127 字符、不含 NUL,可以不填(不填表示这个账户已经存在,见 §7)。
-- **访问表**(`access` 请求):`folderPath` 必须是已共享的文件夹;表里每项的用户名合法、权限合法、不重复。表可以是空的——一个共享可以暂时没有人能打开。
+- **访问表**(`access` 请求):`folderPath` 必须是已共享的文件夹(网络与设备命名空间路径同样拒绝,`Invalid sharing request`);表里每项的用户名合法、权限合法、不重复。表可以是空的——一个共享可以暂时没有人能打开。
 - **读回配置时的规范化**(`normalizeWinShareConfig`):用户名去重,共享按文件夹与共享名各去重一次,访问表里不在名单中的人被丢掉。文件里有 `shares` 数组(或有 `users` 数组而没有旧字段)按新布局读;否则按**旧版的单共享布局**迁移:`enabled` 为 true 的那一条变成列表里的第一个共享,原来的访问用户变成名单,权限不变;没启用的变成空配置。读不出或不是 JSON 对象时按空配置处理并打一条 `console.warn`,不覆盖文件。
 - `suggestShareName`:取路径最后一段,非法字符换 `_`,截到 80,去掉结尾的 `$` / 空格 / `.`,空则 `Share`。
 - **提权脚本里的第三份**:`APPLY_SCRIPT` 不信任交给它的名字,把上面两条规则用 PowerShell 正则再写一遍(`NAME_RULES_SCRIPT` 的 `Test-ShareName` / `Test-AccountName`:同一字符集、同一批保留名、尾 `$` / 尾点、全空白)。.NET 与 JS 的 `\s` 不是同一个集合(`\uFEFF` 只有 JS 当空白),所以差异处显式写进字符集;[scripts.test.ts](../src/main/win-share/scripts.test.ts) 把全部可打印 ASCII 单字与夹在字母间的写法、长度边界、保留名的大小写变体、以及 `\uFEFF` / `\u0085` / `\u200b` 这类两边分类不同的字符同时喂给两份实现,结论必须逐一一致——两份实现不能悄悄漂开。

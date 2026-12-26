@@ -110,9 +110,12 @@ const STALE_FOLDER_AGE_MS = 60 * 60_000;
 /**
  * Deletes folders left behind by earlier runs (a crash, or a cleanup Windows
  * refused). Best effort: a folder that is still refused is swept again later.
+ *
+ * Runs before each script and once at startup: a leftover's `input.json` can
+ * hold a share password, and it used to wait for the next share action —
+ * indefinitely, for someone who never shares again.
  */
-async function sweepStaleFolders(): Promise<void> {
-  const tmp = os.tmpdir();
+export async function sweepStaleFolders(tmp: string = os.tmpdir()): Promise<void> {
   let entries: string[];
   try {
     entries = await fs.promises.readdir(tmp);

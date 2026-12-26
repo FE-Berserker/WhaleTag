@@ -389,12 +389,17 @@ export default function App() {
         onLinkOpen={(_element, event) => {
           const el = _element as any;
           const link: string | null = el?.link ?? null;
-          if (link && !/^https?:/i.test(link)) {
-            event.preventDefault();
-            (event as any).detail?.nativeEvent?.preventDefault?.();
+          if (link) {
+            // Every link goes through the host. Left to Excalidraw, an
+            // http(s) link went through its own window.open, which the iframe
+            // sandbox has no `allow-popups` for — the click did nothing. The
+            // host sends http(s) to the browser and everything else to main.
             // docs/20: links are stored relative; resolve to an absolute path
             // against this .excalidraw's directory just before opening. (If the
-            // path ref isn't set yet, forward as-is.)
+            // path ref isn't set yet, forward as-is.) http(s) passes through
+            // `linkToAbsolute` unchanged.
+            event.preventDefault();
+            (event as any).detail?.nativeEvent?.preventDefault?.();
             window.whaleExt.postMessage({
               type: 'openLinkExternally',
               url: pathRef.current ? linkToAbsolute(link, pathRef.current) : link,

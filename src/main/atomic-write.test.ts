@@ -99,6 +99,67 @@ describe('atomic write helpers', () => {
     }
   });
 
+  /** Makes `fsp.rename` report `code` for the first `times` calls. */
+  function failRenamesWith(code: string, times: number): { attempts: () => number; restore: () => void } {
+    const realRename = fsp.rename;
+    let attempts = 0;
+    fsp.rename = ((from: Parameters<typeof fsp.rename>[0], to: Parameters<typeof fsp.rename>[1]) => {
+      attempts += 1;
+      if (attempts <= times) {
+        return Promise.reject(
+          Object.assign(new Error(`${code}: operation not permitted, rename`), { code })
+        );
+      }
+      return realRename(from, to);
+    }) as typeof fsp.rename;
+    return { attempts: () => attempts, restore: () => void (fsp.rename = realRename) };
+  }
+
+  it('retries a rename refused by a transient Windows sharing violation', async () => {
+    const dir = await tmpDir();
+    // An antivirus scanner, the search indexer or a sync client holding the
+    // just-written file: Windows answers EPERM (or EBUSY) until it lets go.
+    const failing = failRenamesWith('EPERM', 2);
+    try {
+      const file = path.join(dir, 'wsd.json');
+      await atomicWriteText(file, '{"tags":["a"]}');
+      assert.equal(await fsp.readFile(file, 'utf8'), '{"tags":["a"]}');
+      assert.equal(failing.attempts(), 3, 'two refused renames, then the real one');
+      assert.deepEqual((await fsp.readdir(dir)).filter((name) => name.endsWith('.tmp')), []);
+    } finally {
+      failing.restore();
+      await fsp.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('gives up after the bounded retries and leaves the old file in place', async () => {
+    const dir = await tmpDir();
+    const failing = failRenamesWith('EBUSY', Number.POSITIVE_INFINITY);
+    try {
+      const file = path.join(dir, 'wsd.json');
+      await fsp.writeFile(file, 'old');
+      await assert.rejects(atomicWriteText(file, 'new'), { code: 'EBUSY' });
+      assert.equal(failing.attempts(), 9, 'the first attempt plus eight retries');
+      assert.equal(await fsp.readFile(file, 'utf8'), 'old', 'the published file is untouched');
+      assert.deepEqual((await fsp.readdir(dir)).filter((name) => name.endsWith('.tmp')), []);
+    } finally {
+      failing.restore();
+      await fsp.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('does not retry a rename that failed for a reason other than a sharing violation', async () => {
+    const dir = await tmpDir();
+    const failing = failRenamesWith('ENOENT', Number.POSITIVE_INFINITY);
+    try {
+      await assert.rejects(atomicWriteText(path.join(dir, 'wsd.json'), 'new'), { code: 'ENOENT' });
+      assert.equal(failing.attempts(), 1, 'reported at once');
+    } finally {
+      failing.restore();
+      await fsp.rm(dir, { recursive: true, force: true });
+    }
+  });
+
   it('serializes same-target writes across path aliases and the stale-temp sweep', async () => {
     const dir = await tmpDir();
     try {

@@ -123,7 +123,12 @@ export function useInboundMessages({
             typeof msg.requestId === 'string' && msg.requestId
               ? msg.requestId
               : undefined
-          ).catch(() => undefined);
+          ).catch((error: unknown) => {
+            // The editor is waiting for a reply it never gets. Log why, or a
+            // drop that produced nothing is indistinguishable from a bug in
+            // the editor.
+            console.error('[ExtensionHost] file embed request failed:', msg.path, error);
+          });
           break;
         case 'requestFile': {
           // Extension (e.g. image-viewer) wants to navigate to a sibling file.

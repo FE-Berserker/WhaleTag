@@ -111,6 +111,7 @@ atomicWriteText(path, data, { mode? }) / atomicWriteJson(path, value, { mode? })
 - 临时文件名带 `pid + 单调计数器` 后缀,同一 target 的并发写各有自己的 tmp,不会互相 rename 掉对方的文件
 - **同一 target 的写串行排队,不同 target 并行**(模块级 `Map<string, Promise>`):既避免 sweep 删掉在途临时文件,也避免 Windows 上两个 rename 抢同一目标时的 `EPERM`;前一个写失败不会污染队列里的下一个
 - **队列键按 realpath 归一**:`targetKey` 先 `realpathSync` 再 `foldPath`(目标不存在时只 realpath 父目录 + 拼 basename,都失败才退回 `resolve`)。否则同一文件经符号链接 / 8.3 短名有两个键,两条队列各自 rename 同一 inode——Windows 报 `EPERM`,POSIX 上后写覆盖先写且不报错(静默丢一次写)
+- **`rename` 对 Windows 的瞬时失败做有界重试**:`EPERM` / `EBUSY` / `EACCES` 多半是杀毒软件、搜索索引器或同步客户端此刻正开着目标文件,按 20 / 40 / 80 / 160 ms…(其后固定 160 ms)最多重试 8 次、合计不到 1 秒;仍然失败就上抛并删除临时文件(旧文件原样保留),临时文件删不掉时清掉该目标的"已清理"标记,下一次写之前再扫一次。其它错误码(如 `ENOENT`)不重试,直接上抛
 - 递归缓存 `loadRecursiveScan` 在入口重新校验 IPC depth:非有限值回退 3,其余取整并限制在 1–5,避免异常 depth 影响缓存路径或扫描工作量
 - 用于 sidecar、索引迁移标志、known-roots.json、redux-persist 写盘
 - **扩展编辑器保存前校验目标仍存在**:`writeFileWithRevision`([src/main/ipc/extensions.ts](../src/main/ipc/extensions.ts))在做修订备份 + 原子写之前用 `existsSync` 校验父目录与目标文件;文件已被重命名 / 移动 / 删除时抛带路径的 `ENOENT`(渲染层 [useExtensionSave.ts](../src/renderer/components/extension-host/useExtensionSave.ts) 的 `handleSave` 捕获并以 `extensionSaveError` 提示),避免旧标签页的保存把用户刚改名掉的文件重新创建出来。存在性检查与写入之间仍有极小竞态窗口(检查后被删除),属已知取舍。

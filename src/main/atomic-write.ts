@@ -120,6 +120,45 @@ export interface AtomicWriteOptions {
   beforePublish?: (filePath: string) => void;
 }
 
+/**
+ * Waits before each retry of a rename that failed with a transient error.
+ * About a second in total: long enough for a scan to let go of the file,
+ * short enough to stay well inside the close-time flush grace period.
+ */
+const RENAME_RETRY_DELAYS_MS = [20, 40, 80, 160, 160, 160, 160, 160] as const;
+
+/**
+ * Windows hands a file that was just written to the antivirus scanner, the
+ * search indexer or a sync client, which hold it open for a moment without
+ * sharing delete access; a rename onto the target, or of the temp, then fails
+ * with EPERM, EBUSY or EACCES. Nothing is wrong with the path — the lock is
+ * gone milliseconds later — so a single attempt made a tag save or the
+ * close-time persist flush fail now and then on machines with real-time
+ * scanning. `build-extensions.js` retries the same errors for the same reason.
+ */
+function isTransientRenameError(error: NodeJS.ErrnoException): boolean {
+  return error.code === 'EPERM' || error.code === 'EBUSY' || error.code === 'EACCES';
+}
+
+async function renameWithRetry(tmp: string, filePath: string): Promise<void> {
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      await fsp.rename(tmp, filePath);
+      return;
+    } catch (error) {
+      if (
+        attempt >= RENAME_RETRY_DELAYS_MS.length ||
+        !isTransientRenameError(error as NodeJS.ErrnoException)
+      ) {
+        throw error;
+      }
+      await new Promise<void>((resolve) =>
+        setTimeout(resolve, RENAME_RETRY_DELAYS_MS[attempt])
+      );
+    }
+  }
+}
+
 async function atomicWriteNow(
   filePath: string,
   write: (fd: fsp.FileHandle) => Promise<void>,
@@ -143,12 +182,23 @@ async function atomicWriteNow(
     await fd.close();
     fd = undefined;
     options.beforePublish?.(filePath);
-    await fsp.rename(tmp, filePath);
+    await renameWithRetry(tmp, filePath);
   } catch (e) {
     if (fd) {
       await fd.close().catch(() => undefined);
     }
-    await fsp.rm(tmp, { force: true }).catch(() => undefined);
+    const removed = await fsp.rm(tmp, { force: true }).then(
+      () => true,
+      () => false
+    );
+    if (!removed) {
+      // The temp outlives this write. The stale-temp sweep runs once per
+      // target (or directory) per session and has already run, so forget that
+      // it did: the next write here sweeps again and picks this one up.
+      const scope = options.sweepScope ?? 'target';
+      const swept = scope === 'directory' ? sweptDirectories : sweptTargets;
+      swept.delete(canonicalPathKey(scope === 'directory' ? path.dirname(filePath) : filePath));
+    }
     throw e;
   } finally {
     activeTemps.delete(tmpKey);

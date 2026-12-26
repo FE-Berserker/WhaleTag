@@ -5,8 +5,16 @@
  */
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'fs';
+import os from 'os';
+import path from 'path';
 
-import { runPowerShellScript, sessionPidForTests, stopPowerShellSession } from './run';
+import {
+  runPowerShellScript,
+  sessionPidForTests,
+  stopPowerShellSession,
+  sweepStaleFolders,
+} from './run';
 
 const skip = process.platform !== 'win32' ? { skip: 'Windows only' } : {};
 
@@ -74,5 +82,31 @@ describe('runPowerShellScript session', () => {
     const second = await runPowerShellScript({ script: PID_SCRIPT, input: {} });
     assert.notEqual(pidOf(second.result), pid);
     stopPowerShellSession();
+  });
+});
+
+/** Plain folders only — no PowerShell, so this part runs on every platform. */
+describe('sweepStaleFolders', () => {
+  it('removes run folders past the age limit, and nothing else', async () => {
+    // A temp directory of this test's own: the sweep must not touch what the
+    // user's real %TEMP% holds.
+    const tmp = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'whale-sweep-test-'));
+    const make = (prefix: string) => fs.promises.mkdtemp(path.join(tmp, prefix));
+    const stale = await make('whaletag-winshare-');
+    const fresh = await make('whaletag-winshare-');
+    const foreign = await make('someone-elses-');
+    try {
+      const old = new Date(Date.now() - 2 * 60 * 60_000);
+      await fs.promises.utimes(stale, old, old);
+      await fs.promises.utimes(foreign, old, old);
+
+      await sweepStaleFolders(tmp);
+
+      assert.ok(!fs.existsSync(stale), 'a leftover older than an hour is gone');
+      assert.ok(fs.existsSync(fresh), 'a folder of a run that may be in flight stays');
+      assert.ok(fs.existsSync(foreign), 'a folder that is not ours stays');
+    } finally {
+      await fs.promises.rm(tmp, { recursive: true, force: true });
+    }
   });
 });
