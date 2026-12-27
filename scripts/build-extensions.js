@@ -407,7 +407,7 @@ function shouldCopyDrawioAsset(relativePath) {
 
 const DRAWIO_OFFLINE_VIEWER_MARKER = '<!-- whale-offline-viewer -->';
 
-/** Pin both lazy HTML-viewer paths to the packaged asset instead of the CDN. */
+/** Pin both lazy viewer paths of the drawio HTML shell page to the packaged asset instead of the CDN. */
 function configureDrawioOfflineViewer(html) {
   if (html.includes(DRAWIO_OFFLINE_VIEWER_MARKER)) return html;
   if (!html.includes('<head>')) {

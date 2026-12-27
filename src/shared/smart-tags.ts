@@ -38,7 +38,7 @@
  * Period tags (`YYYYMMDD-YYYYMMDD`) — parsing lives HERE (shared), not in
  * `renderer/domain/calendar`: main-process consumers (the HTTP provider's
  * `apply_tag` tool, the Phase-4 date migration) need `isPeriodTag` too, and
- * shared must never import from renderer (docs/01 §12). `renderer/domain/
+ * shared must never import from renderer (docs/01 §13). `renderer/domain/
  * calendar` re-exports these for its view-layer callers.
  */
 
@@ -86,7 +86,7 @@ export function dateTagRangeKey(tag: string): DateTagRange | null {
 /**
  * True when `tag` is a period tag (`YYYYMMDD-YYYYMMDD`).
  *
- * Period tags are an independent exclusive family (see docs/03-tagging.md §5):
+ * Period tags are an independent exclusive family (see docs/03-tagging.md §4):
  * a file can hold at most one, and they are NOT part of the smart-date family
  * even though they share the day parser for the start day.
  */
@@ -388,8 +388,8 @@ export function withSingleFromValues(
 /**
  * True when `tag` is one of the 7 date-family functionalities and is currently
  * FRESH with respect to `now` (default `new Date()`). Stale tags are NOT
- * considered part of the exclusive family — see docs/03-tagging.md §3 for the
- * freshness rule and §8 for the `日期` fold chip that captures them.
+ * considered part of the exclusive family — see docs/03-tagging.md §6 for the
+ * freshness rule and the `日期` fold chip that captures them.
  *
  * Note: this is the **date family only** (today / yesterday / tomorrow /
  * nextWeek / now / currentMonth / currentYear). Rating (`starN`) / workflow /
@@ -434,7 +434,7 @@ export function withSingleDateTag(tags: string[]): string[] {
 /**
  * One period tag per file: keep the newest `YYYYMMDD-YYYYMMDD` tag, drop
  * earlier ones. Periods are an independent exclusive family from the smart
- * date family (see docs/03-tagging.md §5) — a file can carry one of each.
+ * date family (see docs/03-tagging.md §4) — a file can carry one of each.
  */
 export function withSinglePeriodTag(tags: string[]): string[] {
   return withSingleFrom(tags, isPeriodTag);
@@ -719,7 +719,7 @@ export function resolveInputTag(tag: string, now: Date = new Date()): string {
  * form of `tag` must equal what `resolveSmartTag(fn, now)` produces today.
  * Otherwise the function returns null and the tag is treated as a stale
  * date stamp (the `日期` fold chip takes over in the tag library — see
- * docs/03-tagging.md §3).
+ * docs/03-tagging.md §6).
  *
  * Workflow / rating / quadrant are time-independent and unaffected by `now`.
  * The old prefixed forms (`today-...`, `week-...`, `month-...`, `year-...`,

@@ -258,7 +258,7 @@ describe('IPC boundary guards', () => {
     }
   });
 
-  // Sidecar batch reads are fenced like every other handler (docs/13 §13):
+  // Sidecar batch reads are fenced like every other handler (docs/13 §10):
   // one path outside every location rejects the whole call.
   it('sidecar:readManyDetailed is fenced to configured locations', async () => {
     const read = (dir: string) =>

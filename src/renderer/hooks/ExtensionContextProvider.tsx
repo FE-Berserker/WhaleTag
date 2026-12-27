@@ -739,8 +739,9 @@ export function ExtensionContextProvider({
 
   // External edit sync (docs/04 §10): when a location fs.watcher reports a
   // change to a file that's OPEN in an editor tab, reload that tab so the
-  // editor reflects the on-disk content — e.g. the AI assistant editing the
-  // .md you currently have open. Tabs with unsaved edits are skipped (above).
+  // editor reflects the on-disk content — e.g. an external MCP client
+  // (docs/21) or an external editor / sync tool changing the .md you
+  // currently have open. Tabs with unsaved edits are skipped (above).
   // A Whale-initiated save of the same file also trips the watcher, but the
   // re-read content then equals the editor's current text, so the reload is
   // benign (cursor preserved via CodeMirror's change mapping, no undo entry).

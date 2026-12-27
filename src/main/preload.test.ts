@@ -1,5 +1,5 @@
 /**
- * Preload bridge contract tests (docs/01 §12, docs/13 §1).
+ * Preload bridge contract tests (docs/01 §13, docs/13 §1).
  *
  * `preload.ts` is the only surface the sandboxed renderer gets, so a typo in
  * a channel name or a dropped subscription helper is invisible until the

@@ -137,15 +137,13 @@ IPC 契约在 [ipc-types.ts](../src/shared/ipc-types.ts) 的 `IpcChannels` / `Wh
 
 ## 4. 校验规则(渲染层、主进程与提权脚本同一套)
 
-- **共享名**:1–80 字符,不含 `` \ / ] [ : | < > + = ; , * ? " `` 与控制字符(C0 / DEL / C1),不以 `$` 结尾(`$` 结尾是隐藏共享),不得是 `admin$` / `c$` / `ipc$` / `print$`。
-- **账户名**:1–20 字符,不含 `"/\[]:;|=,+*?<>`,也不含空白、`@` 与控制字符(用户以 `@名字` 被点名,带空格的名字永远点不到;控制字符是表单能输入、PowerShell 却会出错的东西),不以 `.` 结尾,不得是 `con` / `prn` / `aux` / `nul` / `com1–9` / `lpt1–9`;同一份名单里不区分大小写唯一。
+- **共享名 / 账户名**:规则只有一份,在 [src/shared/win-share-rules.ts](../src/shared/win-share-rules.ts)(`isValidShareName` / `isValidAccountName`;共享名 ≤ 80、账户名 ≤ 20,各自的禁用字符集、`$` / `.` 结尾与 Windows 保留名都连着理由写在常量注释里),渲染层表单与主进程 `parseApplyRequest` 都调用同一对函数。提权脚本不信任交给它的名字,用 PowerShell 正则把同一套规则再写一遍(`NAME_RULES_SCRIPT` 的 `Test-ShareName` / `Test-AccountName`):.NET 与 JS 的 `\s` 不是同一个集合(`\uFEFF` 只有 JS 当空白),差异处显式写进字符集;[scripts.test.ts](../src/main/win-share/scripts.test.ts) 把全部可打印 ASCII 单字与夹在字母间的写法、长度边界、保留名的大小写变体、以及 `\uFEFF` / `\u0085` / `\u200b` 这类两边分类不同的字符同时喂给两份实现,结论必须逐一一致——两份实现不能悄悄漂开。
 - **权限**(`permission`):只能是 `read` 或 `change`。主进程 `parseApplyRequest` 对缺失或别的值直接报 `Invalid permission for "用户名"`,不再悄悄当成只读;读回已保存配置时未知值退到 `read`。
 - **共享列表**(`shares` 请求):每项的 `folderPath` 必须是绝对路径(否则 `Choose a folder to share`),且必须是本机路径——UNC 与设备命名空间(`\\?\` / `\\.\`)一律拒绝(`Only a folder on this computer can be shared: …`);共享名可以留空(主进程补建议值),非空必须合法;文件夹不重复(`"…" is listed twice`)、共享名不重复(`The share name "…" is used twice`),两种比较都不分大小写。
 - **用户名单**(`users`):用户名合法、不区分大小写唯一(`User "…" is listed twice`);密码最多 127 字符、不含 NUL,可以不填(不填表示这个账户已经存在,见 §7)。
 - **访问表**(`access` 请求):`folderPath` 必须是已共享的文件夹(网络与设备命名空间路径同样拒绝,`Invalid sharing request`);表里每项的用户名合法、权限合法、不重复。表可以是空的——一个共享可以暂时没有人能打开。
 - **读回配置时的规范化**(`normalizeWinShareConfig`):用户名去重,共享按文件夹与共享名各去重一次,访问表里不在名单中的人被丢掉。文件里有 `shares` 数组(或有 `users` 数组而没有旧字段)按新布局读;否则按**旧版的单共享布局**迁移:`enabled` 为 true 的那一条变成列表里的第一个共享,原来的访问用户变成名单,权限不变;没启用的变成空配置。读不出或不是 JSON 对象时按空配置处理并打一条 `console.warn`,不覆盖文件。
 - `suggestShareName`:取路径最后一段,非法字符换 `_`,截到 80,去掉结尾的 `$` / 空格 / `.`,空则 `Share`。
-- **提权脚本里的第三份**:`APPLY_SCRIPT` 不信任交给它的名字,把上面两条规则用 PowerShell 正则再写一遍(`NAME_RULES_SCRIPT` 的 `Test-ShareName` / `Test-AccountName`:同一字符集、同一批保留名、尾 `$` / 尾点、全空白)。.NET 与 JS 的 `\s` 不是同一个集合(`\uFEFF` 只有 JS 当空白),所以差异处显式写进字符集;[scripts.test.ts](../src/main/win-share/scripts.test.ts) 把全部可打印 ASCII 单字与夹在字母间的写法、长度边界、保留名的大小写变体、以及 `\uFEFF` / `\u0085` / `\u200b` 这类两边分类不同的字符同时喂给两份实现,结论必须逐一一致——两份实现不能悄悄漂开。
 
 ## 5. PowerShell 脚本做什么
 

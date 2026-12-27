@@ -154,5 +154,3 @@ export function useImageZoomPan({
     stopPan,
   };
 }
-
-export type ImageZoomPan = ReturnType<typeof useImageZoomPan>;

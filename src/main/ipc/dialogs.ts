@@ -8,7 +8,7 @@ import { semanticEntryEndpointFromPath } from '../semantic-relations';
 
 /**
  * Native file/folder dialog handlers (`dialog:*`). Split out of the old
- * god-registrar `ipc.ts` (docs/01 §12) — behavior is verbatim.
+ * god-registrar `ipc.ts` (docs/01 §13) — behavior is verbatim.
  */
 
 /** Shows the native "select folder" dialog. Returns null if cancelled. */

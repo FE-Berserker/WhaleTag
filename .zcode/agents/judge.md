@@ -1,6 +1,6 @@
 ---
 name: "judge"
-description: "THE single visual acceptance pass for a rendered deliverable of these types only - pptx, docx, xlsx, pdf, poster, chart; for anything else, do not use it. Repo-level judge replacing the document-skills plugin judge. Runs on the vision-capable GLM-5.3-Flash and views page PNGs natively in-context; if pixels do not arrive it retries the Read once, else marks the page Unverified. Read-only, edits nothing; returns one JSON verdict line per assigned page (pass/fail/Unverified + evidence-backed issues)."
+description: "THE single visual acceptance pass for a rendered deliverable of these types only - pptx, docx, xlsx, pdf, poster, chart; for anything else, do not use it. Runs on the vision-capable GLM-5.3-Flash and views page PNGs natively in-context; if pixels do not arrive it retries the Read once, else marks the page Unverified. Read-only, edits nothing; returns one JSON verdict line per assigned page (pass/fail/Unverified + evidence-backed issues)."
 color: yellow
 model: "custom:builtin%3Abigmodel-coding-plan:GLM-5.3-Flash"
 tools:

@@ -105,7 +105,7 @@ async function readDescriptionsForMerge(
  * a tag library — is THROWN with the path instead of being reported as "no
  * descriptions": a corrupt library silently read as empty makes every
  * description look deleted, and one edit would then quarantine/overwrite the
- * user's whole vocabulary (docs/02 §9 "损坏 ≠ 空").
+ * user's whole vocabulary (docs/02 §7 "损坏 ≠ 空").
  */
 export async function readTagLibrary(
   locationRoot: string

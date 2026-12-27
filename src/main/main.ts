@@ -151,10 +151,11 @@ function createWindow(): void {
 
   // Graceful shutdown: ask the renderer to flush redux-persist before the
   // window (and therefore the renderer process) is destroyed. The storage
-  // adapter writes synchronously in the main process, so the flush guarantees
-  // the latest state is on disk before the app exits. The same handshake also
-  // saves dirty extension editors (their buffers live in the iframe, not
-  // redux) — see renderer services/extension-save-flush.ts.
+  // adapter is async (invoke-based — see renderer store/storage.ts), so the
+  // flush handshake is what puts the latest state on disk before the app
+  // exits. The same handshake also saves dirty extension editors (their
+  // buffers live in the iframe, not redux) — see renderer
+  // services/extension-save-flush.ts.
   mainWindow.on('close', (event) => {
     const win = mainWindow;
     if (!win) return;

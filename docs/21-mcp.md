@@ -61,7 +61,7 @@
 5. **只读模式**(默认开):所有变更工具直接拒绝(含打标、描述、添加位置、以及会写索引的 `whale_build_index` / `whale_build_fulltext`),搜索与读取不受影响;只读模式下索引缺失或为空时,`whale_roots` 的 `hint` 会直接说明这一点,不必让客户端先试一次再撞拒绝。闸门是两道:调用开始前查一次,审批等待(最长 60s)返回后**再查一次**——等待期间用户打开只读,已点过的"允许"也不能放行;切换只读为开时立即 `denyAllPending()`,不让无效对话框继续挂在屏幕上。**位置的只读标记同样生效**:MCP 的写入工具复用主进程 `fs-write` / `sidecar` 函数，其中已接入 `assertWritable`，目标落在用户标记为只读的位置时直接拒绝（即使 MCP 的全局只读开关是关的）。
 6. **数据神圣**:删除默认仅回收站,永久模式必须显式 `permanent: true` 并经 MCP 审批与主进程原生确认,绝不自动回退;所有批量操作逐条收集错误、绝不静默吞,且**整批全失败时结果标 `isError`**(成功外壳 + errors 数组会让客户端误判);`createTextFile` 拒绝覆盖已存在文件,`renameEntry` 拒绝改名到已存在的目标名。
 7. **位置 root 是容器,不是条目**:`assertNotLocationRoot` 拒绝把配置的 root 本身作为打标 / 写描述 / rename / move / copy / delete 的目标——root 的 sidecar 会落在边界**上一层目录**,而整根删除只值一个泛化对话框。root 内的普通条目不受影响。
-8. **读上限 16 MiB**:`whale_read_text` 先 `stat()` 再整文件解码,非文件或超限直接报错并指向有 2 MB 读 / 200 KB 出上限的 `whale_extract_text`——避免客户端读一个多 GB 日志把主进程打爆。
+8. **读上限 16 MiB**:`whale_read_text` 先 `stat()` 再整文件解码,非文件或超限直接报错并指向有 2 MB 读 / 200 KB 出上限的 `whale_extract_text`(常量 `MAX_FULLTEXT_BYTES` / `MAX_TEXT_PER_FILE` 在 [fulltext.ts](../src/main/fulltext.ts))——避免客户端读一个多 GB 日志把主进程打爆。
 9. **Host 校验**:仅接受 `127.0.0.1` / `localhost` / `[::1]` 的 Host 头(先于 token 检查返回 403)——浏览器里的恶意页无法经 DNS rebinding 以同源方式探测端点。
 
 ## 5. 会话、生命周期与索引一致性

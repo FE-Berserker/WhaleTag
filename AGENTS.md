@@ -57,7 +57,7 @@ Whale：本地优先、离线、隐私安全的 Electron 文件管理与打标�
 - 新增模块文档：头部加 `← 返回 [plan.md](../plan.md)`，并登记进 plan.md 索引表。
 - 跨文档引用格式：plan.md → `./docs/0X.md`；docs 互引 → `./0X.md`；docs 指源码 → `../src/...`。
 - 审计追踪类文档（docs/15、19、20）遵守"完成即压缩成 ✅ 1-2 行"的闭环约定。
-- `CHANGELOG.md`：Keep a Changelog 风格，**中文段落 + 英文段落成对**，按 Added/Fixed 分节；发版时补齐。**版本号要同时改 `package.json` 和 `release/app/package.json` 两处**。只保留 Unreleased 与当前次版本系列（现为 0.8.x）；次版本系列被取代后，各段**原样**移到 `CHANGELOG-archive.md`（两个文件头部互相链接，不改写历史条目）。
+- `CHANGELOG.md`：Keep a Changelog 风格，**中文段落 + 英文段落成对**，按 Added/Changed/Fixed/Removed 分节。**发版时补齐**：bump 版本号的同一提交里新增 `## [x.y.z] - 日期` 段并把已冻结的条目从 Unreleased 移入，不打 tag 也照样补段。**版本号要同时改 `package.json` 和 `release/app/package.json` 两处**。只保留 Unreleased 与当前次版本系列（现为 0.8.x）；次版本系列被取代后，各段**原样**移到 `CHANGELOG-archive.md`（两个文件头部互相链接，不改写历史条目）。
 
 ## 提交约定（commit-helper 重点）
 
@@ -73,7 +73,7 @@ Whale：本地优先、离线、隐私安全的 Electron 文件管理与打标�
 3. 路径须过 `fs.realpathSync` 才能进 `setAllowedRoots`。
 4. `'system'` 与预设主题模式绝不能直接流入 `createTheme.palette.mode`。
 5. drawio/excalidraw 双层 iframe：扩展协议 + CSP + 协议注册三件套缺一不可。
-6. redux-persist 写盘必须 tmp+rename 原子操作。
+6. redux-persist 写盘走异步 IPC + `atomicWriteText`（tmp + rename，见红线 4）。
 7. `better-sqlite3` 是 V8/ABI 绑定模块（不是 N-API）：`npm ci` 装的是纯 Node 版，Electron 加载会报 `NODE_MODULE_VERSION` 不匹配——跑 `npx electron-rebuild -f -o better-sqlite3`；`npm run dev` 与 `npm test` 开头会自动做这项检查（`scripts/check-native-abi.cjs`）。
 
 ## 平台备注

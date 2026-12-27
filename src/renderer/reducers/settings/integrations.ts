@@ -3,7 +3,7 @@ import type { MapProvider } from './types';
 
 /**
  * Integrations domain of the settings slice: Mapique tiles, user shell
- * commands. Split out of the old god-slice `settings.ts` (docs/01 §12) —
+ * commands. Split out of the old god-slice `settings.ts` (docs/01 §13) —
  * verbatim fields / actions / migrations / reducer cases.
  */
 export interface IntegrationsFields {

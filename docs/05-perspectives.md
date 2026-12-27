@@ -17,7 +17,7 @@
 | `task` | active | TaskView | 第三档子视图:Kanban / Matrix / Gantt |
 | `calendar` | active | CalendarView | 5 档子视图:month / week / year / agenda / week-timeline(year 另有 tiles / heatmap 两种变体) |
 | `mapique` | active | MapiqueView | Leaflet 地图 + 右侧详情托盘 |
-| `folderviz` | active | FolderVizView | 4 图:tree / radial / treemap / sunburst(复用 Provider 递归结果,前端重建嵌套树);图表数据、图表选项、工具栏、节点右键菜单与各个 hook 在 [folder-viz/](../src/renderer/components/folder-viz/) 下,`FolderVizView.tsx` 只做数据投影、编排与组装(293 行) |
+| `folderviz` | active | FolderVizView | 4 图:tree / radial / treemap / sunburst(复用 Provider 递归结果,前端重建嵌套树);图表数据、图表选项、工具栏、节点右键菜单与各个 hook 在 [folder-viz/](../src/renderer/components/folder-viz/) 下,`FolderVizView.tsx` 只做数据投影、编排与组装(292 行) |
 | `tagcloud` | active | TagCloudView | echarts-wordcloud,字号按文件数 sqrt;字号自适应跟随**当前**图表容器(回调 ref + `ResizeObserver`,加载 / 空态 / matrix 互换时重新挂到新元素),prefs 每次变化只写一次(200ms 防抖),切位置 / 卸载时立即 flush;数据、两套 option、偏好、字号、图片动作、事件、工具栏与右键菜单在 [tag-cloud/](../src/renderer/components/tag-cloud/) 下,`TagCloudView.tsx` 只做编排与组装(270 行) |
 | `knowledge-graph` | active | KnowledgeGraphView | ECharts `series-graph` 标签共现网络与手工语义关系视图；共现节点大小表示覆盖条目数、边宽表示共同条目数，语义视图以标签 / 文件 / 文件夹为端点，显示有向 / 对称关系并支持创建、编辑、删除、缺失重连与条目定位。语义探索支持关系 / 端点筛选、1–3 跳邻里、有向或忽略方向的最短路径与步骤、关联条目列表；命名视图保存探索意图，当前显示图可导出 JSON / 2× PNG。保留搜索、详情与显式列表筛选；名称默认全部显示并按节点错开方位，过长的名称悬停或选中后查看，设置里的「精简标签」可只保留重要标签 |
 | `workbench` | active(条件) | [ShareBoard](../src/renderer/components/ShareBoard.tsx) | 位置级工作台:位置参与 Windows 文件夹共享时才提供([docs/22 §6](./22-win-share.md)),不是文件视角 |

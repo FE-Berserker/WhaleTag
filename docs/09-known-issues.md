@@ -187,21 +187,22 @@ IO 回调 `observed` 标志必须**双向同步**:`isIntersecting: true` 复位 
 
 ---
 
-## 15. 已移除模块的归档教训(media-player / office-viewer / pdf-viewer / md-editor)
+## 15. 已移除模块的归档教训(media-player / office-viewer / pdf-viewer / md-editor / html-viewer / json-viewer / font-viewer)
 
-✅ 四个扩展均随 0.4.9 瘦身移除,各自的历史坑清单随代码删除归档,只留仍然有效的通用教训:
+✅ 前四个扩展随 0.4.9 瘦身移除;html-viewer / json-viewer / font-viewer 随 2026-12-23 的 `fd83fc1` 移除(内置扩展只剩 drawio-editor、excalidraw-editor、heic-viewer、image-viewer、text-editor)。各自的历史坑清单随代码删除归档,只留仍然有效的通用教训:
 
 - **media-player**:Chromium `<video>` / `<audio>` 的 native controls 栏(含画中画图标)是 shadow DOM,与 React 工具栏无关;排查"用户报告的按钮"先看 `tagName`,抑制单个按钮用 `controlsList` / `disablePictureInPicture` / `disableRemotePlayback`。
 - **office-viewer**:通用资产(pdfjs 会话工厂、`computeDisplayScale` 三档缩放、a11y 模式)后随 pdf-viewer 一并移除;多页内容容器的高度管理走"溢出 + 滚动"而非"flex 平均压缩"——用户报"每页被挤成 1/N"几乎一定是子项默认 `flex-shrink: 1` 被压扁。
 - **pdf-viewer**:pdfjs 的 API 同型异名(`PDFDocumentProxy.cleanup(): Promise` vs `PDFPageProxy.cleanup(): boolean`)照 `.d.ts` 抄,别凭记忆。**PDF 支持没丢**:缩略图(`thumb-render.ts`)与全文索引(`fulltext.ts`)仍走 pdfjs-dist,见 [docs/06](./06-thumbnails.md) / [docs/04](./04-search-index.md)。
 - **md-editor**:postMessage 沙箱须校验 `e.source === contentWindow` 且 shape 匹配(规则见 [docs/07-extensions.md §9](./07-extensions.md));DOMPurify 放行属性要配 `FORBID_ATTR`;扩展 `applyTheme` 必须接受并解析 `'system'`(AGENTS.md 坑 #4)。
+- **html-viewer / json-viewer / font-viewer**(2026-12-23,审阅记录 [docs/19 P3-40](./19-code-audit.md)):打包后的资源路径必须按**构建产物的 main 目录**解析、与扩展注册表同一算法——[ipc/extensions.ts](../src/main/ipc/extensions.ts) 的 `heicWasmPathFor(mainDir)` = `path.join(mainDir, '..', 'extensions', 'heic-viewer', 'libheif.wasm')`;主进程 bundle 是 `dist/main/` 下的单文件,源码里 `ipc/` 的目录层级打包后不存在,按源码层级再多退一层就 `ENOENT`。
 - **dev 模式的扩展产物是 development 构建**:`npm run dev` 用 `build:extensions:dev` 出一次产物,`watch:extensions:dev` 盯着 `src/extensions/`(400 ms 去抖,整棵树原子替换,见 [docs/07 §1](./07-extensions.md));改完等 `Built N extension(s)` 再 `Ctrl+R` 刷新 iframe,已打开的 iframe 不会热替换。dev 产物未压缩、带 `.map`,第三方包仍解析到 production 入口(Excalidraw 不会切到 `dist/dev`);要验证压缩 / 分 chunk 或跑针对现有 `dist` 的冒烟之前先 `npm run build:extensions`。
 
 ## 19. webpack `module: 'esnext'` 把主进程 `createRequire` stub 成 undefined (2026-07-09)
 
 > 编号说明:原 §16–§18(office-viewer / pdf-viewer / md-editor 的历史坑清单)已并入 §15 并删除;编号不重排,以免源码注释里的章节引用错位。
 
-✅ **症状**:`npm run dev` / `npm start` 主进程启动即崩,electron 退出码 1,electronmon 崩溃循环,报 `App threw an error during load` → `TypeError: Cannot read properties of undefined (reading 'resolve')`(栈顶 `./src/main/fulltext.ts`,经 `./src/main/ipc.ts` 的 `__webpack_require__`)。
+✅ **症状**:`npm run dev` / `npm start` 主进程启动即崩,electron 退出码 1,electronmon 崩溃循环,报 `App threw an error during load` → `TypeError: Cannot read properties of undefined (reading 'resolve')`(栈顶 [fulltext.ts](../src/main/fulltext.ts),经 `__webpack_require__` 被 IPC 模块拉起——当时是单文件 `src/main/ipc.ts`,现已拆为 [ipc/search-index.ts](../src/main/ipc/search-index.ts) 等按域文件,`fulltext.ts` 则由 [index-worker.ts](../src/main/index-worker.ts) 引入、在索引 worker 产物里运行)。
 
 **根因**:为让 renderer 的 `React.lazy` 能 code-split,给 ts-loader 加了 `compilerOptions.module: 'esnext'`(让动态 `import()` 成为分割点)。这条**不能进主进程**:ESM 下 webpack 的 node-plugin 识别出 `import { createRequire } from 'module'` 的 `createRequire` 绑定,把 `createRequire(__filename)` **stub 成 `undefined`**(build 时无法解析 `__filename` 路径)。产物里 literally 是:
 

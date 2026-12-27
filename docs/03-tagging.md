@@ -25,6 +25,8 @@
 
 **per-directory 写锁**(`[src/main/dir-lock.ts](../src/main/dir-lock.ts)`):同目录写串行,跨目录并发。
 
+**位置级语义关系 `.whale/wrel.json`**:用户创建的语义关系保存在 `<locationRoot>/.whale/wrel.json`(`{ version: 2, relations: [...] }`;端点可以是标签、文件或文件夹,文件端点以位置相对路径保存),与逐文件 `wsd.json`、可重建索引和界面偏好分离。缺文件读取为空且不创建文件;损坏、不可读或版本 / 结构不符会在图谱中显示错误,不会伪装成"没有关系"。version 1 的纯标签文档只读兼容,读取时不改写;下一次创建 / 编辑 / 删除在同一位置锁内重新读取并只修改目标记录,再经 `atomicWriteJson` 以 version 2 原子升级落盘。文件损坏时创建、编辑、删除一律失败并原样保留文件——不隔离、不覆盖(比 `wsd.json` 的"确认后恢复"更保守),因为它可能是用户唯一可读的恢复来源。最后一条删除后移除稀疏存储;`.whale` 为链接、位置只读或路径越界时主进程拒绝写入。实现 [src/main/semantic-relations.ts](../src/main/semantic-relations.ts),契约 [src/shared/semantic-relations.ts](../src/shared/semantic-relations.ts)。`wrel.json` 与 `wtaglib.json` 均登记在 legacy sidecar 保留名单,不会被折叠进 `wsd.json`。
+
 ## 3. 标签库 / 标签组
 
 - **侧栏标签库**([src/renderer/components/TagLibrary.tsx](../src/renderer/components/TagLibrary.tsx)):可拖、可点击筛选
@@ -117,20 +119,20 @@
 
 1. Row visual fade to `opacity: 0.5`(drop accept)
 2. drop 时**不立即写**,弹 [src/renderer/components/PeriodTagDialog.tsx](../src/renderer/components/PeriodTagDialog.tsx)
-3. 对话框含 起始日 / 截止日 两个 date picker;`end >= start` 校验(允许单日)
+3. 对话框含 起始日 / 截止日 两个原生 `<input type="date">`(不引 MUI X DatePicker);`end >= start` 校验(允许单日)
 4. 确认 → 写 `YYYYMMDD-YYYYMMDD` 紧凑形;取消 / Esc / 关闭均不写
 
 日历 DayCell **不接** `period:` drop(期间属"跨日",日历单格无自然落入)。
 
 > **遮罩**：`NoopBackdrop` 使用真实无过渡 scrim（`position:fixed; inset:0; rgba(0,0,0,0.5)`），点击外部正常关闭，并保留 Modal 的焦点陷阱。
 
-对话框状态住在 [src/renderer/containers/MainLayout.tsx](../src/renderer/containers/MainLayout.tsx),`usePeriodTagDialog()` hook 暴露:
+对话框的 Provider、状态与 hook 都住在 [src/renderer/components/PeriodTagDialog.tsx](../src/renderer/components/PeriodTagDialog.tsx),`usePeriodTagDialog()` 暴露:
 
 ```ts
 type DialogState = {
   defaultStart?: string;
   defaultEnd?: string;
-  anchorPosition?: { x: number; y: number };  // Gantt 点击时弹,跟着锚点
+  anchorPosition?: { top: number; left: number };  // Gantt 点击时弹,跟着锚点
   onConfirm?: (period: string, start: string, end: string) => void;
 }
 openDialog(state: DialogState): void;  // 注意:无 entry,dialog target-agnostic

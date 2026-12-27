@@ -6,7 +6,7 @@ import { typedHandle } from './typed';
 /**
  * Window-control handlers (`window:*`) + the native file-drag bridge
  * (`drag:startFile`). Split out of the old god-registrar `ipc.ts`
- * (docs/01 §12) — behavior is verbatim.
+ * (docs/01 §13) — behavior is verbatim.
  */
 
 /** Cached generic "document" drag icon (Electron's startDrag rejects an empty or

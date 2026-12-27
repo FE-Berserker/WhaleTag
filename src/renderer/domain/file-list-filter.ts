@@ -22,7 +22,7 @@ export function filterEntriesByTag(
   }
   // Folded period filter ("period:") matches every file carrying a
   // YYYYMMDD-YYYYMMDD period tag (the fold key 'period:' itself is never
-  // stored on a file — see docs/03-tagging.md §5 / §8).
+  // stored on a file — see docs/03-tagging.md §6 / §7).
   if (activeTag === 'period:') {
     return entries.filter((e) =>
       (tagsByName.get(e.path) ?? []).some(isPeriodTag)

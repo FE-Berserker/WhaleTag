@@ -10,7 +10,7 @@
  *
  * Categories are deliberately coarse ("by domain", not per-extension): a few
  * hundred extensions are not worth enumerating precisely, so the long tail
- * falls back to `'generic'`. See docs/06-thumbnails.md § "File-type icons".
+ * falls back to `'generic'`. See docs/06-thumbnails.md §5.
  */
 import {
   IMAGE_EXT,

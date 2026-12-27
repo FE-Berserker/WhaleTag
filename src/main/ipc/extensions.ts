@@ -22,7 +22,7 @@ import type { ExtensionRegistry } from '../../shared/extension-types';
 /**
  * Extension-system handlers (`ext:*`): registry, revisions, bundled-asset
  * readers. Split out of the old god-registrar `ipc.ts`
- * (docs/01 §12) — behavior is verbatim.
+ * (docs/01 §13) — behavior is verbatim.
  */
 
 export function registerExtensionHandlers(): void {

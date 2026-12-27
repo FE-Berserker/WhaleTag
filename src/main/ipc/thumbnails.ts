@@ -13,7 +13,7 @@ import { isPickedFile } from '../picked-sources';
 
 /**
  * Thumbnail handlers (`thumbnail:*`): single-file + folder thumbnails and
- * backgrounds. Split out of the old god-registrar `ipc.ts` (docs/01 §12) —
+ * backgrounds. Split out of the old god-registrar `ipc.ts` (docs/01 §13) —
  * behavior is verbatim.
  */
 

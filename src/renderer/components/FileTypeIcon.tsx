@@ -114,7 +114,7 @@ function extOf(name: string): string {
 /**
  * Per-category glyph + distinguishing color used when a file has no thumbnail.
  * Colors are fixed mid-saturation hex (readable in both light and dark themes,
- * per docs/06-thumbnails.md § "File-type icons"); `generic` uses `undefined` so
+ * per docs/06-thumbnails.md §5); `generic` uses `undefined` so
  * it inherits the theme's default icon color rather than a fixed gray.
  */
 const CATEGORY_ICON: Record<

@@ -102,12 +102,13 @@ by allowed roots. See [docs/01-architecture.md](docs/01-architecture.md) and
 
 The optional **Streamable HTTP MCP server** exposes opened locations to external AI
 clients. It is **disabled and read-only by default**, listens only on `127.0.0.1`, and
-requires a Bearer token. Keep read-only enabled unless writes are necessary; moving,
-copying, zipping and creating files runs without approval inside configured locations,
-while deleting files and adding locations require approval in WhaleTag.
+requires a Bearer token. Moving, copying, zipping and creating files run without approval
+inside configured locations; deleting files and adding locations require approval in
+WhaleTag.
 
 1. Open **Settings → MCP Server**, enable the server, and copy the actual endpoint and token.
-2. Add WhaleTag to a Streamable HTTP client such as ZCode or Claude Desktop:
+2. Add WhaleTag to a Streamable HTTP client such as ZCode or Claude Desktop
+   (default port `7433`; the Settings endpoint wins if the port is taken):
 
 ```json
 {
@@ -123,37 +124,25 @@ while deleting files and adding locations require approval in WhaleTag.
 }
 ```
 
-Port `7433` is the default; WhaleTag chooses a free port if it is occupied, so the Settings
-endpoint is authoritative. Keep WhaleTag running while the client uses MCP, reconnect after
-an app restart, and update the client when the endpoint or token changes.
-
-Agents should call `whale_roots` first and follow each location's `hint` for index building.
-Call `whale_smart_tag_catalog` before semantic tagging. See
-[docs/21-mcp.md](docs/21-mcp.md) for all tools, write rules, approvals, and lifecycle details.
+Keep WhaleTag running while the client uses MCP, and update the client when the endpoint or
+token changes. Agents should call `whale_roots` first and follow each location's `hint` for
+index building. All 22 tools, write rules, approvals and lifecycle:
+[docs/21-mcp.md](docs/21-mcp.md).
 
 ### Folder sharing and LAN collaboration (Windows)
 
-- **Share folders**: Settings › Folder sharing turns folders into Windows SMB shares — as many as
-  you like, each with its own share name and address, and one list of share users (name + password)
-  for all of them. Who may open which folder, read-only or read / write, is decided on each shared
-  folder's workbench; apply once (one UAC prompt). Other devices open `\\COMPUTER\ShareName` in
-  Explorer. Passwords are never written to disk and WhaleTag only touches shares and accounts it
-  created itself.
-- **Join a share**: *Add network location* in the sidebar discovers the computers on the LAN
-  that publish shares, lists their shares, and connects with the account an admin gave you,
-  adding it as a location.
-- **Share board**: the shared folder's location (admin side) and the network location (user
-  side) each get a board — switch the main toolbar to *Workbench*. Admins get one card per related
-  share with the address, share status and that share's access list (pick people with the card's
-  "+", change permissions, apply); users see the address, the sharer, and their own permission.
-- **Messages**: people of a share address each other with `@name` from the workbench view or a
-  file's properties (unread / read). Messages are stored per file in the shared folder's
-  `.whale\messages\`, so everyone in the share sees them. While a location takes part in a
-  share, the sidebar also lists an `@username` chip for each account under *Smart tags* — drop
-  it on a file to tag it, or on the message panel to write to that person.
+- **Share folders**: Settings › Folder sharing turns folders into Windows SMB shares with
+  one shared list of share users; who may open which folder, read-only or read / write, is
+  decided on each shared folder's workbench and applied with a single UAC prompt. Passwords
+  are never written to disk; WhaleTag only touches shares and accounts it created itself.
+- **Join a share**: *Add network location* in the sidebar discovers the computers on the
+  LAN that publish shares and connects with the account an admin gave you.
+- **Share board and messages**: the workbench view shows each share's access list and lets
+  people address each other with `@name` messages that are stored per file in the shared
+  folder's `.whale\messages\`.
 
 WhaleTag opens no listening port for any of this; LAN access is provided by Windows' SMB
-service. See [docs/22-win-share.md](docs/22-win-share.md).
+service. Details: [docs/22-win-share.md](docs/22-win-share.md).
 
 ### Prerequisites
 
@@ -285,12 +274,12 @@ MCP 服务与 Windows 文件夹共享；preload 只暴露受控的 `window.whale
 ### 通过 MCP 接入 AI 客户端
 
 可选的 **Streamable HTTP MCP 服务器**把已打开的位置提供给外部 AI 客户端。服务器
-**默认关闭且只读**，只监听 `127.0.0.1`，并要求 Bearer token。只需要搜索和读取时请保持
-只读；移动、复制、打包与新建文件在已配置位置内无需逐项批准，删除文件和添加位置
-需要在 WhaleTag 中批准。
+**默认关闭且只读**，只监听 `127.0.0.1`，并要求 Bearer token。移动、复制、打包与新建文件
+在已配置位置内无需逐项批准，删除文件和添加位置需要在 WhaleTag 中批准。
 
 1. 打开 **设置 → MCP 服务器**，开启服务并复制实际 endpoint 与 token。
-2. 在 ZCode、Claude Desktop 等 Streamable HTTP 客户端中添加：
+2. 在 ZCode、Claude Desktop 等 Streamable HTTP 客户端中添加
+   （默认端口 `7433`，被占用时以设置页为准）：
 
 ```json
 {
@@ -306,30 +295,22 @@ MCP 服务与 Windows 文件夹共享；preload 只暴露受控的 `window.whale
 }
 ```
 
-默认端口为 `7433`，被占用时会选择空闲端口，因此以设置页为准。客户端使用 MCP 期间
-WhaleTag 必须保持运行；应用重启后需要重连，endpoint 或 token 变化后也要更新配置。
-
-Agent 应先调用 `whale_roots` 并按各位置的 `hint` 建索引；语义打标前调用
-`whale_smart_tag_catalog`。完整工具、写入规则、审批与生命周期见
-[docs/21-mcp.md](docs/21-mcp.md)。
+客户端使用 MCP 期间 WhaleTag 必须保持运行，endpoint 或 token 变化后要更新客户端配置。
+Agent 应先调用 `whale_roots` 并按各位置的 `hint` 建索引。全部 22 个工具、写入规则、审批与
+生命周期见 [docs/21-mcp.md](docs/21-mcp.md)。
 
 ### 文件夹共享与局域网协作（Windows）
 
-- **共享文件夹**：「设置 › 文件夹共享」通过 Windows 自带的 SMB 共享把文件夹共享出去，想共享几个都行：从位置里挑
-  文件夹、每个起自己的共享名，所有共享共用一份共享用户名单（用户名 + 密码）；谁能打开哪个文件夹、只读还是可读写，
-  在那个文件夹的工作台里定。一次应用（一次 UAC 确认）。其他设备在资源管理器打开
-  `\\计算机名\共享名` 即可访问。密码不会写入磁盘，WhaleTag 只改动自己创建的共享与账户。
-- **加入共享**：对方在侧栏点「添加网络位置」，就能发现局域网里共享的计算机、列出其共享，
-  用管理员给的账号密码连上并加为位置。
-- **共享看板**：共享文件夹所在的「位置」（管理员）和加进来的网络位置（使用者）各有一个**共享看板**——
-  主区域工具栏上切到「工作台」就能看到。管理员一侧与这个位置相关的每个共享文件夹一张卡：访问地址、共享状态、
-  这个共享的访问用户与权限，卡片右上「+」从名单里挑人，改完点卡片上的「应用」；使用者看到访问地址、共享者和自己的权限。
-- **留言**：共享里的人可以在工作台里或某个文件的属性面板里用 `@用户名` 互留留言（未读 / 已读 / 已发送）；
-  留言按文件存在共享文件夹的 `.whale\messages\` 里，共享里的每个人都能看到。位置参与共享时，
-  侧边栏「智能标签」下还有共享里每个账号的 `@用户名` 芯片，拖到文件上打标签，拖到留言面板上给 TA 留言。
+- **共享文件夹**：「设置 › 文件夹共享」通过 Windows 自带的 SMB 共享把文件夹共享出去，所有共享
+  共用一份共享用户名单（用户名 + 密码）；谁能打开哪个文件夹、只读还是可读写，在那个文件夹的
+  工作台里定，一次应用（一次 UAC 确认）。密码不会写入磁盘，WhaleTag 只改动自己创建的共享与账户。
+- **加入共享**：对方在侧栏点「添加网络位置」，就能发现局域网里共享的计算机，用管理员给的
+  账号连上并加为位置。
+- **共享看板与留言**：工作台视图展示每个共享的访问用户与权限；共享里的人可以在工作台或文件属性
+  面板里用 `@用户名` 互留留言，留言按文件存在共享文件夹的 `.whale\messages\` 里。
 
 这些都不需要 WhaleTag 自己开端口，局域网访问由 Windows 的 SMB 服务提供。
-见 [docs/22-win-share.md](docs/22-win-share.md)。
+详见 [docs/22-win-share.md](docs/22-win-share.md)。
 
 ### 前置要求
 

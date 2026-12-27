@@ -18,7 +18,7 @@
 ┌────────────────────────────────────────────────────┐
 │ PRELOAD (src/main/preload.ts)                       │
 │   contextBridge.exposeInMainWorld('whale', whaleApi) │
-│   ~100 个方法 + 事件订阅 + persist 同步通道         │
+│   107 个 invoke 通道 + 8 个事件订阅                  │
 └────────────────────────────────────────────────────┘
                        ↕ window.whale.* + 推送
 ┌────────────────────────────────────────────────────┐
@@ -34,7 +34,7 @@
 └────────────────────────────────────────────────────┘
 ```
 
-**Shared 层** (`src/shared/`):纯逻辑 + 类型,与进程无关,可以直跑 node:test。共 21 个模块:ipc-types、whale-meta、smart-tags、tags、trash、extension-types、extension-requests、mcp-types、win-share-types、win-share-rules、share-messages、shell-types、shell-csp、path-fold、search-query、date-utils、dedupe-name、name-collator、recursive-limits、whale-file-url、ipc-contract.typecheck;视角 / 领域纯逻辑(kanban、calendar、mapique、tag-colors、recursive-entries、knowledge-graph、tagcloud、gantt、lunar、gcj02 等)在 `src/renderer/domain/`(见 §13)。
+**Shared 层** (`src/shared/`):纯逻辑 + 类型,与进程无关,可以直跑 node:test。共 22 个模块:ipc-types、whale-meta、smart-tags、tags、trash、extension-types、extension-requests、mcp-types、win-share-types、win-share-rules、share-messages、shell-types、shell-csp、path-fold、search-query、date-utils、dedupe-name、name-collator、recursive-limits、semantic-relations、whale-file-url、ipc-contract.typecheck;视角 / 领域纯逻辑(kanban、calendar、mapique、tag-colors、recursive-entries、knowledge-graph、tagcloud、gantt、lunar、gcj02 等)在 `src/renderer/domain/`(见 §13)。
 
 ## 2. 元数据目录 `.whale/`
 
@@ -48,7 +48,7 @@ folder/
     ├── wsd.json                # 目录级聚合 sidecar(keyed by basename,只存有标签的文件)
     ├── wtaglib.json            # per-location 标签库描述
     ├── wrel.json               # per-location v2 手工语义关系(标签/文件/文件夹端点,仅位置根)
-    ├── index.db                # SQLite FTS5 索引(files + files_fts + fulltext_fts + exif_processed)
+    ├── index.db                # SQLite FTS5 索引(files + files_fts + fulltext_fts + exif_processed + file_tags + fulltext_sig,详见 [docs/04](./04-search-index.md))
     ├── thumbs/                 # 单文件缩略图(256px JPEG)
     ├── wst.jpg                 # 文件夹缩略图
     ├── wsb.jpg                 # 文件夹背景(1024px)
@@ -105,7 +105,7 @@ CurrentLocation → DirectoryContent → DirectoryTreeRefresh
 
 - `contextIsolation: true` `nodeIntegration: false` `sandbox: true`
 - 渲染层**永不**直接碰 Node,只经 `window.whale`
-- 文件 IO 的 IPC 入口在 [src/main/ipc/](../src/main/ipc/)(按域拆分:fs-read / fs-write / fs-roots / clipboard / dialogs / shell / search-index / meta / thumbnails / extensions / window / persist / win-share / app / mcp([src/main/mcp/ipc-mcp.ts](../src/main/mcp/ipc-mcp.ts)));`fs-roots` 在 `setAllowedRoots` 之前先经 known-roots(`acceptRootsFromRenderer`)过滤,只有用户实际选取过的目录才成为位置 root;读写**核心**在 [src/main/services/](../src/main/services/)(`fs-read.ts` / `fs-write.ts`,桌面 IPC 与 MCP 工具共用同一实现,写侧的 `assertWithinAllowedRoot` / 只读 / 自身子树守卫留在核心函数内)。通道的参数 / 返回值契约在 [ipc-types.ts](../src/shared/ipc-types.ts) 的 `IpcChannels`(100 个通道,即应用的全部 `invoke` 通道):主进程用 [typed.ts](../src/main/ipc/typed.ts) 的 `typedHandle` 注册、preload 一律用 `invokeChannel` 调用,渲染层 `WhaleApi` 的对应方法都是 `IpcInvoke<'…'>`(仍手写的只剩事件订阅、即发即弃调用,以及渲染层签名不同于线上的 `importExternalFiles` / `setUserCommandTemplates`);`ipc-contract.typecheck.ts` 在 `npm run type-check` 里钉住传错参数 / 写错返回值的反例,`typed.test.ts` 断言 `src/main` 下裸 `ipcMain.handle('…'` 的注册数为 0——新通道只能从契约表开始
+- 文件 IO 的 IPC 入口在 [src/main/ipc/](../src/main/ipc/)(按域拆分:fs-read / fs-write / fs-roots / clipboard / dialogs / shell / search-index / meta / thumbnails / extensions / window / persist / win-share / app / mcp([src/main/mcp/ipc-mcp.ts](../src/main/mcp/ipc-mcp.ts)));`fs-roots` 在 `setAllowedRoots` 之前先经 known-roots(`acceptRootsFromRenderer`)过滤,只有用户实际选取过的目录才成为位置 root;读写**核心**在 [src/main/services/](../src/main/services/)(`fs-read.ts` / `fs-write.ts`,桌面 IPC 与 MCP 工具共用同一实现,写侧的 `assertWithinAllowedRoot` / 只读 / 自身子树守卫留在核心函数内)。通道的参数 / 返回值契约在 [ipc-types.ts](../src/shared/ipc-types.ts) 的 `IpcChannels`(107 个通道,即应用的全部 `invoke` 通道):主进程用 [typed.ts](../src/main/ipc/typed.ts) 的 `typedHandle` 注册、preload 一律用 `invokeChannel` 调用,渲染层 `WhaleApi` 的对应方法都是 `IpcInvoke<'…'>`(仍手写的只剩事件订阅、即发即弃调用,以及渲染层签名不同于线上的 `importExternalFiles` / `setUserCommandTemplates`);`ipc-contract.typecheck.ts` 在 `npm run type-check` 里钉住传错参数 / 写错返回值的反例,`typed.test.ts` 断言 `src/main` 下裸 `ipcMain.handle('…'` 的注册数为 0——新通道只能从契约表开始
 - 扩展 iframe sandbox = `allow-same-origin allow-scripts allow-modals allow-downloads`;渲染层宿主只接受 `event.source === iframe.contentWindow` **且** `event.origin === whale-extension://<extId>` 的消息(共享层 `extensionOrigin`),主进程 `will-frame-navigate` 把子 frame 钉在 `whale-extension:` / `about:` / `blob:` / `data:`
 - 外部链接走 `shell.openExternal` / 系统浏览器,不在扩展内跳转
 - Windows 文件夹共享([docs/22](./22-win-share.md))不是应用自带的网络面:主进程只在用户点「应用」时以 UAC 提权跑一段 PowerShell,把文件夹交给 Windows 自己的 SMB 服务共享(共享名 / 访问用户 / 密码),局域网访问由系统提供;WhaleTag 自身除回环地址上的本地 MCP 服务外没有任何网络监听(「添加网络位置」的计算机发现是主进程主动发起的出站 TCP 连接——本机网段各地址的 445 端口,只连不监听)
@@ -129,18 +129,9 @@ npm test             # pretest 先跑 type-check，再由 electron 执行 node:t
 
 **renderer 代码分割**:`FileList` / `TaskView` / `SettingsDialogProvider` / `MainLayout` 里的视角组件 `React.lazy` + `<Suspense>`;`SearchBar` 的 `AdvancedSearchDialog` 首次点击才 `lazy` 加载,`advancedEverOpened` 让它在首次打开后保持挂载(关闭再开保留已填输入);`MainLayout` 的 `ExtensionViewPanel` 仅在 `activeView` 为扩展页时加载。这些 lazy 边界都有失败恢复:高级搜索加载失败时工具栏按钮改为重试,扩展页加载失败时保留 `ExtensionTabBar` 并可切换标签或点重试,设置页加载失败时在弹窗内给出重试/关闭(重试会重新创建 lazy 组件,失败不缓存);`Suspense` 的 fallback 不铺白屏,避免一次 chunk 404 把主界面卡死。echarts(Calendar / TagCloud / FolderViz / KnowledgeGraph)、leaflet(Mapique)各自独立异步 chunk；KnowledgeGraph 大图再按需加载 `@antv/layout` 的 ForceAtlas2 Worker chunk。`webpack.config.renderer.prod.ts` 的 `output.clean: true` 每次构建清掉旧 contenthash chunk,不累积进安装包。
 
-**dev 启动硬约束**(反复踩过的坑):
+**dev 启动硬约束**:`npm run dev` 前必须 `unset ELECTRON_RUN_AS_NODE`(残留会让 Electron 退化为 Node 解释器;症状速查与清理步骤见 [docs/09 §1](./09-known-issues.md))。
 
-```bash
-unset ELECTRON_RUN_AS_NODE              # 必须清,残留会让 Electron 退化为 Node 解释器
-netstat -ano | grep ":4002"             # 杀光堆积旧进程(electronmon + electron + dev server)
-cmd //c "taskkill /F /PID <pid>"
-npm run dev
-```
-
-**症状速查**:见到 `Cannot read properties of undefined (reading 'registerSchemesAsPrivileged')`、或 `process.type === undefined`、或 `require('electron')` 拿到字符串 —— 90% 是 `ELECTRON_RUN_AS_NODE=1` 残留,**先 unset 再查版本兼容**。
-
-**扩展 dist 同步**:Electron 在运行时加载的是 `release/app/dist/extensions/<id>/`(见 [`src/main/ipc/extensions.ts`](../src/main/ipc/extensions.ts) `loadExtensionRegistry` 路径),**不是 `src/extensions/<id>/`**。`npm run dev` 启动时先做一次扩展的 **dev 构建**(`build:extensions:dev`),随后 `watch:extensions:dev` 盯着 `src/extensions/`:改完其下的 **HTML / CSS / TS / 静态资源**后等终端打出 `Built N extension(s)`,再按 `Ctrl+R` 刷新 iframe 或重开该标签——扩展不会热替换,已经打开的 iframe 仍在跑旧 bundle。重建是整棵树原子替换,重建期间 `registry.json` 不再长时间缺失(只在换树的两次 rename 之间不存在,通常一瞬间、重试时最长约 1 秒;机制与 dev 模式的取舍见 [docs/07 §1](./07-extensions.md))。dev 产物是未压缩、带 `.map` 的 development 构建;要验证压缩 / 分 chunk 或跑针对现有 `dist` 的冒烟之前,手动出一次 production 产物:
+**扩展 dist 同步**:Electron 运行时加载的是 `release/app/dist/extensions/<id>/`([`src/main/ipc/extensions.ts`](../src/main/ipc/extensions.ts) `loadExtensionRegistry`),**不是 `src/extensions/<id>/`**;dev 模式下等终端打出 `Built N extension(s)` 再 `Ctrl+R`,已打开的 iframe 不会热替换。dev 产物是未压缩、带 `.map` 的 development 构建,验证压缩 / 分 chunk 或跑针对现有 `dist` 的冒烟前先手动出一次 production 产物(原子替换机制与 dev 取舍见 [docs/07 §1](./07-extensions.md)):
 
 ```bash
 npm run build:extensions       # 重新生成 release/app/dist/extensions/<id>/

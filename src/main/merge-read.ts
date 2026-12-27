@@ -9,7 +9,7 @@ import { existsSync, promises as fsp } from 'fs';
  * for a merge: `{...{}, ...patch}` would rewrite the whole file with just the
  * one changed field, silently dropping every other tag/description/
  * perspective the user had. (`readTagLibrary` used to be lenient too; it now
- * throws for everything except a missing file — docs/02 §9 "损坏 ≠ 空" — and
+ * throws for everything except a missing file — docs/02 §7 "损坏 ≠ 空" — and
  * its write path goes through this reader as well.) This reader therefore
  * distinguishes the two cases:
  *

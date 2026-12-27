@@ -54,7 +54,7 @@ function approveRestoredNetworkLocations(addresses: string[], win: BrowserWindow
 /**
  * Location-root handlers: the parent probe + the renderer's
  * `fs:setAllowedRoots` sync push. Split out of the old god-registrar `ipc.ts`
- * (docs/01 §12) — behavior is verbatim; only the module boundary is new.
+ * (docs/01 §13) — behavior is verbatim; only the module boundary is new.
  */
 
 export function registerFsRootsHandlers(): void {

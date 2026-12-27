@@ -56,11 +56,10 @@ export const FOLDABLE_EXTENSIONS: ReadonlySet<string> = new Set([
  * formatBytes(0) === '0 B'
  * formatBytes(1024) === '1.0 KB'
  * formatBytes(5_242_880) === '5.0 MB'
- * formatBytes(NaN) === STATUS_NO_VALUE
+ * formatBytes(NaN) === '0 B'
  *
- * Identical algorithm to 's `formatBytes` (deliberately kept
- * separate to keep each extension bundle independent; a shared
- * `extensions/shared/text-utils.ts` extraction is tracked separately).
+ * Re-exported from `../shared/format-bytes` so every extension bundle
+ * renders byte sizes identically.
  */
 export { formatBytes } from '../shared/format-bytes';
 

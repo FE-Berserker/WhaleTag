@@ -1,5 +1,5 @@
 /**
- * Application menu structure (docs/01 §12).
+ * Application menu structure (docs/16).
  *
  * The menu is built from a platform-dependent template; a wrong role on the
  * wrong platform is a UX-only regression that no other test would catch

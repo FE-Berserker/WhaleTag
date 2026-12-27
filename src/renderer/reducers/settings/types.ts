@@ -5,7 +5,7 @@ import type { KeyAction } from '../../domain/keybindings';
 
 /**
  * Shared settings types/constants — the composed `SettingsState` is the
- * union of the per-domain field interfaces in this directory (docs/01 §12:
+ * union of the per-domain field interfaces in this directory (docs/01 §13:
  * the 1.2k-line god-slice was split BY DOMAIN with the state shape frozen,
  * so every selector / redux-persist rehydration keeps working unchanged).
  */

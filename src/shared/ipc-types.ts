@@ -103,7 +103,7 @@ export interface IndexEntry {
   /**
    * The directory's sidecar could not be read, so `tags` only holds the
    * filename-derived tags. Indexing must keep the tags already stored for this
-   * row instead of overwriting them with this partial view (docs/04 §7).
+   * row instead of overwriting them with this partial view (docs/04 §2).
    */
   tagsUnreadable?: boolean;
 }

@@ -7,6 +7,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 格式基于 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),并遵循[语义化版本](https://semver.org/spec/v2.0.0.html)。
 
+没有对应段落的版本：`v0.2.0` / `v0.2.1` 标签早于本文件建立；`0.4.5` 一节由提交记录补记。
+Versions without an entry: the `v0.2.0` / `v0.2.1` tags predate this file; the `0.4.5` section was back-filled from commit titles.
+
 ## [0.7.1] - 2026-12-15
 
 ### Changed
@@ -400,6 +403,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **移除 pdf-viewer 扩展**(项目瘦身续):删除 `src/extensions/pdf-viewer/` 与其专属支撑——`shared/pdfjs-in-iframe.ts` 会话工厂(office-viewer 移除后仅剩它一个消费者)、AI 框选提问管线(`askAi` 消息 / marquee / `aiDraftBus` / `AskQuestionDialog` / 5 语言 `aiPdf*` 文案)、大文件 `requestFileBytes`/`fs:readFileRange` 字节桥、pdfjs 资产服务 `requestPdfAsset`/`ext:getPdfAsset`。`.pdf` 双击现回退系统默认应用打开;**PDF 缩略图与全文索引不受影响**(主进程 `thumb-render.ts` / `fulltext.ts` 自持 pdfjs-dist,依赖保留),文件类型图标不变。
   **Removed the pdf-viewer extension** (slimming round 2): deleted `src/extensions/pdf-viewer/` and its dedicated support — the `shared/pdfjs-in-iframe.ts` session factory (sole consumer since office-viewer's removal), the AI marquee ask pipeline (`askAi` message / marquee / `aiDraftBus` / `AskQuestionDialog` / the 5-locale `aiPdf*` strings), the large-file `requestFileBytes`/`fs:readFileRange` byte bridge, and the pdfjs asset service (`requestPdfAsset`/`ext:getPdfAsset`). Double-clicking `.pdf` now falls back to the OS default app; **PDF thumbnails and full-text indexing are unaffected** (main-process `thumb-render.ts` / `fulltext.ts` own their pdfjs-dist dependency, which is kept), and file-type icons are unchanged.
+
+## [0.4.5] - 2026-08-01
+
+> 本段由 `v0.4.4` 之后至发版提交 `4648f6e` 的提交标题补记（当时未写入 CHANGELOG）。
+> Back-filled from the commit titles between `v0.4.4` and the `release: 0.4.5` commit; this release never got a CHANGELOG entry at the time.
+
+### Added
+
+- **Draw.io / Excalidraw 相对文件链接**：图内嵌入可按相对路径引用同位置文件（`322a3f3`）。
+  **Relative file links for diagram embeds**: Draw.io and Excalidraw embeds reference sibling files by relative path (`322a3f3`).
+- **编程语言文件类型的品牌图标**（`bd8753e`）。
+  **Brand logos for programming-language file types** (`bd8753e`).
+- **扩展 RPC `requestListDirectory` / `requestDeleteFiles`**（`77b9a79`）。
+  **Extension RPC `requestListDirectory` / `requestDeleteFiles`** (`77b9a79`).
+- **md-editor 导出 PDF（页眉 / 页脚模板）**（`2b8022d`；该扩展已于 0.4.9 移除）。
+  **md-editor PDF export with header / footer templates** (`2b8022d`; the extension was removed in 0.4.9).
+
+### Fixed
+
+- **代码审计 P0–P2：正确性、类型安全与测试覆盖修复**（`186ff41`）。
+  **Code-audit P0–P2 fixes: correctness, type safety and test coverage** (`186ff41`).
 
 ## [0.4.4] - 2026-07-25
 
