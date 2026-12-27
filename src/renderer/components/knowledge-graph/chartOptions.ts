@@ -16,6 +16,13 @@ import {
 } from './networkViewState';
 import type { KnowledgeLayoutPositions } from './layoutWorkerProtocol';
 import { semanticRelationArrow, semanticRelationTypeLabel } from './semanticRelationType';
+import {
+  fitKnowledgeGraphPositionsToRect,
+  isKnowledgeGraphAnchor,
+  knowledgeGraphAnchorItems,
+  knowledgeGraphViewBox,
+  knowledgeGraphViewRect,
+} from './graphViewBox';
 
 export { clampKnowledgeGraphZoom } from './graphFit';
 
@@ -33,11 +40,24 @@ interface ChartNodeDatum {
   symbolSize: number | [number, number];
   itemStyle: Record<string, unknown>;
   label: Record<string, unknown>;
+  [key: string]: unknown;
 }
 
 // A real document silhouette instead of a small square: the folded corner and
 // the three text strokes remain legible at graph scale and in exported PNGs.
 const KNOWLEDGE_FILE_SYMBOL = 'path://M6 1H19L27 9V29Q27 31 25 31H6Q4 31 4 29V3Q4 1 6 1Z M19 1V7Q19 9 21 9H27 M10 16H21 M10 21H21 M10 26H17';
+
+// Markers keep their full size from a canvas of this area (CSS px) up, and
+// shrink a little on smaller ones down to the minimum share: the auto-fit
+// scales the layout with the canvas while a symbol stays the same size, so a
+// narrow panel would otherwise show relatively larger circles.
+const KNOWLEDGE_GRAPH_REFERENCE_AREA = 700 * 700;
+const KNOWLEDGE_GRAPH_MIN_MARKER_SCALE = 0.6;
+
+export function knowledgeGraphMarkerScale(canvasSize: { width: number; height: number } | null | undefined): number {
+  if (!canvasSize || !(canvasSize.width > 0) || !(canvasSize.height > 0)) return 1;
+  return Math.max(KNOWLEDGE_GRAPH_MIN_MARKER_SCALE, Math.min(1, Math.sqrt((canvasSize.width * canvasSize.height) / KNOWLEDGE_GRAPH_REFERENCE_AREA)));
+}
 
 interface ChartEdgeDatum {
   id: string;
@@ -76,7 +96,9 @@ export function buildKnowledgeNetworkOption({
   viewport,
   localFocus = false,
   positions = null,
+  frozen = false,
   reduceLabels = false,
+  canvasSize = null,
 }: {
   network: KnowledgeNetwork;
   selectedNodeId: string | null;
@@ -89,10 +111,19 @@ export function buildKnowledgeNetworkOption({
   viewport?: KnowledgeGraphViewport | null;
   /** A projected local neighborhood is already filtered; do not blur its context. */
   localFocus?: boolean;
-  /** Coordinates computed by AntV ForceAtlas2 in a Web Worker. */
+  /** Coordinates computed by AntV ForceAtlas2 in a Web Worker, or a settled force layout frozen by the view. */
   positions?: KnowledgeLayoutPositions | null;
+  /** `positions` are a layout the view rereads from the chart before every render, so ECharts may drag them. */
+  frozen?: boolean;
   /** Name only the most frequently used tags (see `effectiveLabelReduction`). */
   reduceLabels?: boolean;
+  /**
+   * CSS size of the chart canvas. With `positions` it pins the coordinate
+   * system to the layout box (see `graphViewBox`) and fits worker coordinates
+   * into it; it also scales the markers with the canvas. Null or sizeless:
+   * ECharts' own bounding rect, full-size markers.
+   */
+  canvasSize?: { width: number; height: number } | null;
 }) {
   const selectedEdge = network.edges.find((edge) => edge.id === selectedEdgeId) ?? null;
   const selectedEdgeEndpoints = new Set(selectedEdge ? [selectedEdge.source, selectedEdge.target] : []);
@@ -113,7 +144,16 @@ export function buildKnowledgeNetworkOption({
   }
   const hasFocus = activeIds.size > 0;
   const reducedMotion = network.nodes.length > 120 || network.edges.length > 3000;
-  const positionedNodes = positions ? Object.values(positions) : [];
+  // Worker coordinates come in a unit of their own: fit them into the layout
+  // box, where a coordinate is a canvas pixel at zoom 1 (see `graphViewBox`).
+  // A frozen layout is in that unit already.
+  const fixedPositions = positions && canvasSize && !frozen
+    ? fitKnowledgeGraphPositionsToRect(
+      positions,
+      knowledgeGraphViewRect(canvasSize.width, canvasSize.height, knowledgeGraphViewBox(layoutMode)),
+    )
+    : positions ?? null;
+  const positionedNodes = fixedPositions ? Object.values(fixedPositions) : [];
   const positionsCenter: [number, number] | null = positionedNodes.length > 0 ? [
     (Math.min(...positionedNodes.map((point) => point.x)) + Math.max(...positionedNodes.map((point) => point.x))) / 2,
     (Math.min(...positionedNodes.map((point) => point.y)) + Math.max(...positionedNodes.map((point) => point.y))) / 2,
@@ -138,7 +178,7 @@ export function buildKnowledgeNetworkOption({
   );
 
   const data: ChartNodeDatum[] = network.nodes.map((node, index) => {
-    const point = positions?.[node.id];
+    const point = fixedPositions?.[node.id];
     const focused = !hasFocus || activeIds.has(node.id);
     const selected = node.id === selectedNodeId;
     const longLabel = isLongKnowledgeLabel(node.label, layoutMode);
@@ -150,17 +190,25 @@ export function buildKnowledgeNetworkOption({
       : node.kind === 'directory'
         ? theme.palette.warning.main
         : theme.palette.info.main;
+    // Markers are kept small: symbols keep their pixel size at every zoom
+    // level, a few dozen tags settle into one blob, and every extra pixel of
+    // radius is a neighbour hidden. Selection is signalled by the ring and
+    // the name, not by a larger circle.
+    const markerScale = knowledgeGraphMarkerScale(canvasSize);
     const baseSymbolSize: number | [number, number] = node.kind === 'tag'
-      ? Math.min(64, 32 + Math.sqrt(Math.max(1, node.count)) * 7)
-      : node.kind === 'directory' ? 25 : [28, 34];
+      ? Math.min(28, 10 + Math.sqrt(Math.max(1, node.count)) * 3.5)
+      : node.kind === 'directory' ? 12 : [14, 17];
+    const scaledSymbolSize: number | [number, number] = typeof baseSymbolSize === 'number'
+      ? baseSymbolSize * markerScale
+      : [baseSymbolSize[0] * markerScale, baseSymbolSize[1] * markerScale];
     const isolatedOverviewNode = reducedMotion && node.kind === 'tag' && !connectedNodeIds.has(node.id);
     const symbolSize = reducedMotion
       ? isolatedOverviewNode
         ? 3.5
-        : Array.isArray(baseSymbolSize)
-          ? baseSymbolSize.map((size) => Math.max(8, size * 0.25)) as [number, number]
-          : Math.max(8, baseSymbolSize * 0.25)
-      : baseSymbolSize;
+        : Array.isArray(scaledSymbolSize)
+          ? scaledSymbolSize.map((size) => Math.max(8, size * 0.25)) as [number, number]
+          : Math.max(8, scaledSymbolSize * 0.25)
+      : scaledSymbolSize;
     return {
       id: node.id,
       ...(point ? { x: point.x, y: point.y } : {}),
@@ -183,9 +231,10 @@ export function buildKnowledgeNetworkOption({
           : fileNode ? alpha(color, 0.85) : alpha(theme.palette.common.white, 0.85),
         borderWidth: selected ? (reducedMotion ? 1.5 : 3) : reducedMotion ? 0.5 : fileNode ? 1.5 : 1,
         borderType: node.missing ? 'dashed' : 'solid',
-        shadowBlur: selected ? (reducedMotion ? 5 : 14) : focused && !reducedMotion ? fileNode ? 8 : 5 : 0,
-        shadowColor: alpha(color, selected ? 0.55 : 0.24),
-        shadowOffsetY: fileNode && focused && !reducedMotion ? 2 : 0,
+        // A drop shadow on every node costs a blur pass per marker per frame
+        // and reads as dirt once the markers sit close together.
+        shadowBlur: selected ? (reducedMotion ? 5 : 14) : 0,
+        shadowColor: alpha(color, 0.55),
       },
       label: {
         // Names are the default. The reduced mode keeps the important set, and
@@ -304,6 +353,7 @@ export function buildKnowledgeNetworkOption({
       formatter: (raw: TooltipParams) => {
         const datum = raw.data;
         if (!datum) return '';
+        if (isKnowledgeGraphAnchor(datum.id)) return '';
         if (isNodeDatum(datum)) {
           const detail = datum.missing
             ? t('kgRelPathMissing')
@@ -319,14 +369,22 @@ export function buildKnowledgeNetworkOption({
     series: [{
       id: 'knowledge-network',
       type: 'graph',
-      // AntV ForceAtlas2 computes large-graph coordinates off the UI thread.
-      layout: reducedMotion ? 'none' : 'force',
-      data,
+      // AntV ForceAtlas2 computes large-graph coordinates off the UI thread,
+      // and a settled force layout is frozen by handing its coordinates back
+      // the same way: 'none' places every node at the x/y of its item.
+      layout: reducedMotion || fixedPositions ? 'none' : 'force',
+      // Fixed coordinates change what the coordinate system's bounding rect
+      // is; the anchors keep it at the layout box (see `graphViewBox`).
+      data: fixedPositions && canvasSize
+        ? [...data, ...knowledgeGraphAnchorItems(canvasSize.width, canvasSize.height, layoutMode) as unknown as ChartNodeDatum[]]
+        : data,
       links: edges,
       roam: true,
-      // AntV coordinates are controlled React input. Allowing ECharts to drag
-      // them only in its internal layout would snap nodes back on next render.
-      draggable: !reducedMotion,
+      // AntV coordinates are controlled React input: letting ECharts drag them
+      // only in its internal layout would snap nodes back on the next render.
+      // A frozen small graph rereads the live positions before every render,
+      // so its nodes stay draggable.
+      draggable: !reducedMotion && (!fixedPositions || frozen),
       zoom: viewport?.zoom ?? (reducedMotion ? 0.8 : layoutMode === 'narrow' ? 0.72 : layoutMode === 'compact' ? 0.85 : 1),
       center: viewport?.center ?? positionsCenter ?? ['50%', '50%'],
       scaleLimit: { min: KNOWLEDGE_GRAPH_MIN_ZOOM, max: KNOWLEDGE_GRAPH_MAX_ZOOM },

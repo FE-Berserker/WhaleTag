@@ -73,11 +73,19 @@ import { extractTags } from '-/services/tags';
 import { echarts } from '-/services/echarts-setup';
 import { buildKnowledgeNetworkOption } from './chartOptions';
 import { calculateKnowledgeGraphFit, clampKnowledgeGraphZoom, type KnowledgeGraphViewport } from './graphFit';
+import { relaxKnowledgeGraphLayout } from './graphRelax';
+import { isKnowledgeGraphAnchor, knowledgeGraphViewBox, knowledgeGraphViewRect } from './graphViewBox';
 import {
+  type KnowledgeGraphChart,
+  isKnowledgeGraphLayoutAnimated,
+  readKnowledgeGraphPositions,
+  readKnowledgeGraphRelaxNodes,
   readKnowledgeGraphLayoutPoints,
   readKnowledgeGraphViewport,
+  setKnowledgeGraphLayout,
   setKnowledgeGraphViewport,
 } from './graphRuntime';
+import type { KnowledgeLayoutPositions } from './layoutWorkerProtocol';
 import { KnowledgeGraphDetails } from './KnowledgeGraphDetails';
 import { KnowledgeGraphSidePanel } from './KnowledgeGraphSidePanel';
 import { SemanticExplorationControls } from './SemanticExplorationControls';
@@ -151,7 +159,22 @@ function KnowledgeNetworkViewContent({ data }: { data: FileCellData }) {
   const graphSizeRef = useRef<{ width: number; height: number } | null>(null);
   const viewportRef = useRef<KnowledgeGraphViewport | null>(null);
   const viewportTopologyRef = useRef<string | null>(null);
-  const autoFitTimersRef = useRef<number[]>([]);
+  // Coordinates frozen after the force layout settled. While this is null the
+  // series runs its own simulation; once set, it is React-controlled input.
+  const frozenPositionsRef = useRef<KnowledgeLayoutPositions | null>(null);
+  // The freeze runs from a chart callback, outside React's data flow, so it
+  // reads the node list and the layout kind through this ref. The chart
+  // itself is looked up live: echarts-for-react swaps a temporary instance
+  // for the real one after mount without a React render in between.
+  const freezeContextRef = useRef<{ nodeIds: string[]; forceLayout: boolean }>({
+    nodeIds: [],
+    forceLayout: true,
+  });
+  // Set while a freeze is still to run for the displayed topology.
+  const freezePendingRef = useRef(false);
+  // Set once the user panned, zoomed, dragged or chose a viewport: the freeze
+  // then spreads the markers in place instead of snapping to the auto-fit.
+  const freezeInteractedRef = useRef(false);
   const selectionRef = useRef<{
     selectedNodeId: string | null;
     selectedEdge: { source: string; target: string } | null;
@@ -177,6 +200,12 @@ function KnowledgeNetworkViewContent({ data }: { data: FileCellData }) {
   const [expandedTag, setExpandedTag] = useState<string | null>(null);
   const [search, setSearch] = useState('');
   const [chartEpoch, setChartEpoch] = useState(0);
+  // Bumped after the settled layout was frozen outside React's data flow.
+  const [layoutVersion, setLayoutVersion] = useState(0);
+  // CSS size of the graph container, measured once it is laid out. The chart
+  // mounts only once this is known: fixed coordinates need the canvas size to
+  // pin the coordinate system, and the markers scale with it.
+  const [canvasSize, setCanvasSize] = useState<{ width: number; height: number } | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [settingsAnchor, setSettingsAnchor] = useState<HTMLElement | null>(null);
   // Wide layouts keep the settings in the side column; a selection takes it over until the gear brings them back.
@@ -293,7 +322,12 @@ function KnowledgeNetworkViewContent({ data }: { data: FileCellData }) {
   if (viewportTopologyRef.current !== displayTopologyKey) {
     viewportTopologyRef.current = displayTopologyKey;
     viewportRef.current = null;
+    frozenPositionsRef.current = null;
   }
+  freezeContextRef.current = {
+    nodeIds: displayNetwork.nodes.map((node) => node.id),
+    forceLayout: !usesAntvLayout,
+  };
   const autoHiddenIsolateCount = Math.max(0, displayNetwork.hiddenTagCount - exploredNetwork.hiddenTagCount);
 
   selectionRef.current = { selectedNodeId, selectedEdge };
@@ -318,7 +352,18 @@ function KnowledgeNetworkViewContent({ data }: { data: FileCellData }) {
 
   useEffect(() => {
     const element = graphContainerRef.current;
-    if (!element || typeof ResizeObserver === 'undefined') return undefined;
+    if (!element) return undefined;
+    const measure = (): { width: number; height: number } => {
+      const { width, height } = element.getBoundingClientRect();
+      return width > 0 && height > 0 ? { width, height } : { width: 0, height: 0 };
+    };
+    // Measured once the container is laid out, so the chart mounts with its
+    // canvas size already known. A sizeless container (a hidden tab, a test
+    // DOM) still mounts the chart, with default marker sizes and no anchors.
+    const initial = measure();
+    graphSizeRef.current = initial.width > 0 ? initial : null;
+    setCanvasSize(initial);
+    if (typeof ResizeObserver === 'undefined') return undefined;
     let timer: ReturnType<typeof setTimeout> | undefined;
     let observedSize = { width: 0, height: 0 };
     const observer = new ResizeObserver(([entry]) => {
@@ -327,16 +372,14 @@ function KnowledgeNetworkViewContent({ data }: { data: FileCellData }) {
       if (width <= 0 || height <= 0) return;
       observedSize = { width, height };
       const previous = graphSizeRef.current;
-      if (!previous) {
-        graphSizeRef.current = { width, height };
-        return;
-      }
-      if (previous && (Math.abs(previous.width - width) > 24 || Math.abs(previous.height - height) > 24)) {
+      if (!previous || Math.abs(previous.width - width) > 24 || Math.abs(previous.height - height) > 24) {
         if (timer) clearTimeout(timer);
         // ECharts resizes its canvas automatically, but a force graph keeps its
-        // old pan/layout. Recreate it after the resize settles to fit the graph.
+        // old pan/layout, and a chart mounted without a size has no anchors.
+        // Recreate it after the resize settles to fit the graph.
         timer = setTimeout(() => {
           graphSizeRef.current = observedSize;
+          setCanvasSize(observedSize);
           // Graph center is expressed in the old canvas coordinate space.
           // Never carry it across a resize/remount; the new chart starts neutral
           // and the scheduled fit uses its own dimensions and layout rectangle.
@@ -448,10 +491,17 @@ function KnowledgeNetworkViewContent({ data }: { data: FileCellData }) {
     [displayNetwork, layoutMode, selectedNodeId, selectedEdge]
   );
 
+  const frozenPositions = frozenPositionsRef.current;
   const option = useMemo(
     () => {
       // A remount must reread the ref even when no React state option changed.
       void chartEpoch;
+      void layoutVersion;
+      // Once frozen the chart owns the coordinates: a node may have been
+      // dragged since, and a remount still renders against the outgoing
+      // instance. The stored ones only stand in when no chart can be read.
+      const chart = chartRef.current?.getEchartsInstance() ?? null;
+      const live = frozenPositions && chart ? readKnowledgeGraphPositions(chart, freezeContextRef.current.nodeIds) : null;
       return buildKnowledgeNetworkOption({
         network: displayNetwork,
         selectedNodeId,
@@ -463,16 +513,96 @@ function KnowledgeNetworkViewContent({ data }: { data: FileCellData }) {
         layoutMode,
         viewport: viewportRef.current,
         localFocus: !!autoFocusNodeId,
-        positions: usesAntvLayout ? antvLayout.positions : null,
+        canvasSize,
+        positions: usesAntvLayout ? antvLayout.positions : live ?? frozenPositions,
+        frozen: !usesAntvLayout && !!frozenPositions,
         reduceLabels: labelsReduced,
       });
     },
-    [displayNetwork, selectedNodeId, selectedEdgeId, autoFocusNodeId, data.tagColors, data.groups, theme, t, layoutMode, chartEpoch, usesAntvLayout, antvLayout.positions, labelsReduced]
+    [displayNetwork, selectedNodeId, selectedEdgeId, autoFocusNodeId, data.tagColors, data.groups, theme, t, layoutMode, canvasSize, chartEpoch, layoutVersion, usesAntvLayout, antvLayout.positions, labelsReduced, frozenPositions]
   );
 
+  // Selection changes emphasis only. Fit always uses the complete displayed
+  // topology so an active node/edge cannot hide the rest off-canvas.
+  const measureFit = useCallback((chart: KnowledgeGraphChart) => {
+    const points = readKnowledgeGraphLayoutPoints(chart);
+    const viewport = readKnowledgeGraphViewport(chart);
+    if (!viewport) return null;
+    const fit = calculateKnowledgeGraphFit(points, chart.getWidth(), chart.getHeight(), viewport.zoom);
+    return fit ? { viewport, fit } : null;
+  }, []);
+  // Returns false, and leaves the chart alone, when its first render has not
+  // happened yet (no series, so no viewport to read).
+  const applyFit = useCallback((options?: { pin?: boolean }): boolean => {
+    const chart = chartRef.current?.getEchartsInstance();
+    if (!chart) return false;
+    const measured = measureFit(chart);
+    if (!measured) return false;
+    viewportRef.current = setKnowledgeGraphViewport(chart, measured.fit, options);
+    return true;
+  }, [measureFit]);
+
+  // The settled force layout is the shape of the graph; the pixels it leaves
+  // are not. Markers keep their size at every zoom and the auto-fit zooms
+  // until the bounding box fills the canvas, so the dense core of a few dozen
+  // tags ends up as a pile of stacked circles. Once the chart goes quiet: read
+  // the live coordinates, spread the overlapping footprints on the canvas, and
+  // hand the result back as fixed coordinates with the simulation switched
+  // off, so it neither drifts nor costs main-thread time any more. The result
+  // is written as the canvas pixels it was computed as, which is what a
+  // coordinate is in a view centred on the layout box at zoom 1 (see
+  // `graphViewBox`): the force layout's own extent no longer matters, so
+  // nothing is rescaled behind the spread's back.
+  const freezeKnowledgeGraphLayout = useCallback((): boolean => {
+    const { nodeIds, forceLayout } = freezeContextRef.current;
+    if (!forceLayout) return false;
+    const chart = chartRef.current?.getEchartsInstance();
+    if (!chart) return false;
+    const positions = readKnowledgeGraphPositions(chart, nodeIds);
+    const nodes = readKnowledgeGraphRelaxNodes(chart);
+    const measured = measureFit(chart);
+    if (!positions || !nodes || !measured) return false;
+    const width = chart.getWidth();
+    const height = chart.getHeight();
+    const rect = knowledgeGraphViewRect(width, height, knowledgeGraphViewBox(layoutMode));
+    // Roaming before the chart went quiet keeps what is on screen — every
+    // node stays at its pixel — unless the viewport has pushed nodes out of
+    // the layout box, where a coordinate is no longer a pixel at zoom 1 (see
+    // `graphViewBox`). Such a viewport gives way to the fit.
+    const keepViewport = freezeInteractedRef.current
+      && Object.values(positions).every((point) => point.x >= rect.x && point.x <= rect.x + rect.width
+        && point.y >= rect.y && point.y <= rect.y + rect.height);
+    const relaxed = relaxKnowledgeGraphLayout(nodes, {
+      width,
+      height,
+      zoom: measured.viewport.zoom,
+      fitToView: !keepViewport,
+    });
+    const viewport: KnowledgeGraphViewport = { center: [rect.x + rect.width / 2, rect.y + rect.height / 2], zoom: 1 };
+    if (!setKnowledgeGraphLayout(chart, relaxed, viewport)) return false;
+    const frozen: Record<string, { x: number; y: number }> = {};
+    for (const id of nodeIds) {
+      const point = relaxed.get(id);
+      frozen[id] = point ? { x: point[0], y: point[1] } : positions[id];
+    }
+    frozenPositionsRef.current = frozen;
+    viewportRef.current = viewport;
+    setLayoutVersion((version) => version + 1);
+    return true;
+  }, [layoutMode, measureFit]);
+
+  // Runs the end of the auto-fit cycle for whichever layout is on screen: the
+  // force layout is frozen in place, the worker layout is fitted to the
+  // canvas. False means the chart has not rendered yet and this is to be
+  // called again (the chart's `finished` event).
+  const settleGraph = useCallback((): boolean => {
+    const done = freezeContextRef.current.forceLayout ? freezeKnowledgeGraphLayout() : applyFit();
+    if (done) freezePendingRef.current = false;
+    return done;
+  }, [applyFit, freezeKnowledgeGraphLayout]);
+
   const cancelAutoFit = useCallback(() => {
-    for (const timer of autoFitTimersRef.current) window.clearTimeout(timer);
-    autoFitTimersRef.current = [];
+    freezeInteractedRef.current = true;
   }, []);
 
   const syncViewport = useCallback(() => {
@@ -483,13 +613,22 @@ function KnowledgeNetworkViewContent({ data }: { data: FileCellData }) {
 
   const chartEvents = useMemo(() => ({
     click: (params: GraphClickParams) => {
-      if (!params.data?.id) return;
+      if (!params.data?.id || isKnowledgeGraphAnchor(params.data.id)) return;
       if (params.dataType === 'node') selectNode(params.data.id);
       if (params.dataType === 'edge') selectEdge(params.data.id);
     },
+    // The chart goes quiet once the entry animation and the force layout are
+    // done: settle right then.
+    finished: () => {
+      if (freezePendingRef.current) settleGraph();
+    },
     graphRoam: syncViewport,
     dragstart: cancelAutoFit,
-  }), [selectNode, selectEdge, syncViewport, cancelAutoFit]);
+  }), [selectNode, selectEdge, settleGraph, syncViewport, cancelAutoFit]);
+
+  const handleChartReady = useCallback((chart: KnowledgeGraphChart) => {
+    if (freezePendingRef.current && !isKnowledgeGraphLayoutAnimated(chart)) settleGraph();
+  }, [settleGraph]);
 
   const persistSavedViews = (views: SavedKnowledgeGraphView[]) => {
     localStorage.setItem(savedKnowledgeGraphViewsKey(currentLocation?.id), serializeSavedKnowledgeGraphViews(views));
@@ -667,18 +806,6 @@ function KnowledgeNetworkViewContent({ data }: { data: FileCellData }) {
     viewportRef.current = setKnowledgeGraphViewport(chart, { ...viewport, zoom: next });
   };
 
-  const applyFit = useCallback((options?: { pin?: boolean }) => {
-    const chart = chartRef.current?.getEchartsInstance();
-    if (!chart) return;
-    // Selection changes emphasis only. Fit always uses the complete displayed
-    // topology so an active node/edge cannot hide the rest off-canvas.
-    const points = readKnowledgeGraphLayoutPoints(chart);
-    const viewport = readKnowledgeGraphViewport(chart);
-    if (!viewport) return;
-    const fit = calculateKnowledgeGraphFit(points, chart.getWidth(), chart.getHeight(), viewport.zoom);
-    if (!fit) return;
-    viewportRef.current = setKnowledgeGraphViewport(chart, fit, options);
-  }, []);
   const fitGraph = useCallback(() => {
     cancelAutoFit();
     applyFit();
@@ -691,22 +818,22 @@ function KnowledgeNetworkViewContent({ data }: { data: FileCellData }) {
     cancelAutoFit();
     if (loading || !graphReady || displayNetwork.nodes.length === 0) return undefined;
     // Force layout and the details-panel resize can both outlive the first
-    // paint. The first pass only fits, so a force layout that is still
-    // settling keeps moving; the second pass fits the settled positions and
-    // pins them, so later zooms, saved views and reveal do not reshuffle the
-    // graph. Either pass is cancelled as soon as the user pans, zooms, or
-    // explicitly chooses a viewport.
-    // The passes must not cancel each other: they call applyFit directly,
-    // whereas fitGraph (the toolbar button) cancels whatever is still pending.
-    const passes: Array<{ delay: number; pin: boolean }> = [
-      { delay: 900, pin: false },
-      { delay: 2500, pin: true },
-    ];
-    autoFitTimersRef.current = passes.map(({ delay, pin }) => window.setTimeout(() => {
-      applyFit({ pin });
-    }, delay));
+    // paint. The settle waits for the chart to go quiet, then fits the
+    // viewport, spreads the stacked markers where the force layout settled
+    // and freezes the coordinates, so later zooms, saved views and reveal do
+    // not reshuffle the graph. The auto-fit is cancelled as soon as the user
+    // pans, zooms, or explicitly chooses a viewport; the freeze is not, it
+    // keeps the chosen viewport instead of applying the auto-fit.
+    // echarts-for-react mounts a temporary, option-less instance first and
+    // the real one a frame later, so nothing is read from the chart here: a
+    // chart with an animation reports `finished` to its bound handler, one
+    // with fixed coordinates reports it inside its own first render, before
+    // any handler could be bound, and is settled from `onChartReady`.
+    // fitGraph (the toolbar button) cancels whatever is still pending.
+    freezePendingRef.current = true;
+    freezeInteractedRef.current = false;
     return cancelAutoFit;
-  }, [displayTopologyKey, chartEpoch, displayNetwork.nodes.length, applyFit, cancelAutoFit, loading, graphReady]);
+  }, [displayTopologyKey, chartEpoch, displayNetwork.nodes.length, cancelAutoFit, loading, graphReady, canvasSize]);
 
   const hiddenNodeCount = graphMode === 'semantic' ? filteredNetwork.hiddenTagCount : displayNetwork.hiddenTagCount;
   const hiddenRelationCount = graphMode === 'semantic' ? filteredNetwork.hiddenEdgeCount : displayNetwork.hiddenEdgeCount;
@@ -1043,7 +1170,7 @@ function KnowledgeNetworkViewContent({ data }: { data: FileCellData }) {
                 </Badge>
               </IconButton>
             </Tooltip>
-            <Tooltip title={t('kgRelayout')}><span><IconButton size="small" aria-label={t('kgRelayout')} data-testid="kg-relayout" disabled={displayNetwork.nodes.length === 0 || (usesAntvLayout && antvLayout.status === 'calculating')} onClick={() => { viewportRef.current = null; setChartEpoch((value) => value + 1); if (usesAntvLayout) setLayoutEpoch((value) => value + 1); if (graphMode === 'semantic') semanticPaths.reload(); }}><RestartAltIcon /></IconButton></span></Tooltip>
+            <Tooltip title={t('kgRelayout')}><span><IconButton size="small" aria-label={t('kgRelayout')} data-testid="kg-relayout" disabled={displayNetwork.nodes.length === 0 || (usesAntvLayout && antvLayout.status === 'calculating')} onClick={() => { viewportRef.current = null; frozenPositionsRef.current = null; setChartEpoch((value) => value + 1); if (usesAntvLayout) setLayoutEpoch((value) => value + 1); if (graphMode === 'semantic') semanticPaths.reload(); }}><RestartAltIcon /></IconButton></span></Tooltip>
             <Tooltip title={t('kgResetFocus')}><span><IconButton size="small" aria-label={t('kgResetFocus')} data-testid="kg-reset-focus" disabled={!hasSelection} onClick={resetFocus}><CenterFocusStrongIcon /></IconButton></span></Tooltip>
             <Tooltip title={t('kgGraphSettings')}>
               <IconButton
@@ -1113,15 +1240,19 @@ function KnowledgeNetworkViewContent({ data }: { data: FileCellData }) {
           ) : (
             <>
               <Box data-testid="kg-graph-canvas" role="img" aria-label={networkSummary} sx={{ position: 'absolute', inset: 0 }}>
-                <ReactECharts
-                  key={chartEpoch}
-                  ref={chartRef}
-                  echarts={echarts}
-                  option={option}
-                  onEvents={chartEvents}
-                  style={{ height: '100%', width: '100%' }}
-                  lazyUpdate
-                />
+                {/* One render after mount, once the container has been measured. */}
+                {canvasSize !== null && (
+                  <ReactECharts
+                    key={chartEpoch}
+                    ref={chartRef}
+                    echarts={echarts}
+                    option={option}
+                    onEvents={chartEvents}
+                    onChartReady={handleChartReady}
+                    style={{ height: '100%', width: '100%' }}
+                    lazyUpdate
+                  />
+                )}
               </Box>
               {semanticPaths.error && (
                 <Alert severity="warning" action={<Button color="inherit" size="small" onClick={semanticPaths.reload}>{t('retry')}</Button>} sx={{ position: 'absolute', zIndex: 3, top: 12, left: 12, right: 12 }}>

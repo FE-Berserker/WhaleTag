@@ -1097,7 +1097,7 @@ async function main() {
 
   const readGraphState = async () => {
     await page.waitForTimeout(500);
-    const state = await page.getByTestId('knowledge-graph-view').evaluate((root) => {
+    const readCanvasState = () => page.getByTestId('knowledge-graph-view').evaluate((root) => {
       const canvasRoot = root.querySelector('[data-testid="kg-graph-canvas"]');
       const canvases = canvasRoot
         ? [
@@ -1114,6 +1114,17 @@ async function main() {
         canvases,
       };
     });
+    // The graph settles in phases: the force layout runs, then the view is
+    // fitted to the settled coordinates and the entry animation of that last
+    // render plays. A screenshot taken between phases shows an intermediate
+    // state, so wait until the canvas has stopped changing (bounded).
+    let state = await readCanvasState();
+    for (let attempt = 0; attempt < 20; attempt += 1) {
+      await page.waitForTimeout(300);
+      const next = await readCanvasState();
+      if (next.canvases.join('\n') === state.canvases.join('\n')) break;
+      state = next;
+    }
     assert.ok(state.summary, 'kg-graph-summary must be visible and non-empty');
     assert.ok(state.canvases.length > 0, 'kg-graph-canvas must contain a canvas');
     return {
@@ -1197,6 +1208,10 @@ async function main() {
           id: String(node.id),
           name: String(node.name ?? node.id),
           kind: node.kind,
+          // Option coordinates are the fixed ones once a layout is frozen.
+          fixed: node.fixed === true,
+          x: typeof node.x === 'number' ? node.x : null,
+          y: typeof node.y === 'number' ? node.y : null,
           symbol: node.symbol ?? null,
           path: node.path ?? null,
           missing: Boolean(node.missing),
@@ -1273,6 +1288,43 @@ async function main() {
     10_000,
     'mounted ECharts option to become readable'
   );
+
+  // Compact view of a chart snapshot for the result file: layout kind,
+  // viewport, and where the node centres ended up on the canvas.
+  const chartDigest = (snapshot) => {
+    if (!snapshot?.available) return { available: false };
+    const centres = snapshot.nodes.filter((node) => node.center).map((node) => node.center);
+    const bounds = centres.length
+      ? {
+          minX: Math.min(...centres.map((centre) => centre.x)),
+          maxX: Math.max(...centres.map((centre) => centre.x)),
+          minY: Math.min(...centres.map((centre) => centre.y)),
+          maxY: Math.max(...centres.map((centre) => centre.y)),
+        }
+      : null;
+    return {
+      available: true,
+      width: snapshot.width,
+      height: snapshot.height,
+      layout: snapshot.debug.optionLayout,
+      zoom: snapshot.debug.optionZoom,
+      center: snapshot.debug.optionCenter,
+      nodes: snapshot.nodes.length,
+      edges: snapshot.edges.length,
+      fixedNodes: snapshot.nodes.filter((node) => node.fixed).length,
+      missingCenters: snapshot.missingCenterIds.length,
+      outOfBounds: snapshot.outOfBoundsCenterIds.length,
+      centreBounds: bounds,
+      symbolSizes: [...new Set(snapshot.nodes.map((node) => node.symbolSize))],
+      sample: snapshot.nodes.slice(0, 4).map((node) => ({
+        id: node.id,
+        fixed: node.fixed,
+        x: node.x,
+        y: node.y,
+        center: node.center,
+      })),
+    };
+  };
 
   const isolatedTagIds = (snapshot) => {
     const connected = new Set();
@@ -6032,10 +6084,14 @@ async function main() {
         }
       }
       const screenshot = await capture('01-default-1440x900');
+      // Read-only diagnostics of the settled chart (layout kind, viewport,
+      // node centres), recorded for every mode that shows this graph first.
+      const chart = chartDigest(await readChartSnapshot());
       return {
         viewport,
         route: graph.route,
         graphState: graph.state,
+        chart,
         screenshot: screenshot.file,
         requiredControls: BASELINE ? 'baseline-only' : 'all-present',
       };

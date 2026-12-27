@@ -77,12 +77,119 @@ describe('knowledge network chart options', () => {
     const file = option.series[0].data.find((node) => node.kind === 'file');
     assert.ok(file);
     assert.ok(file.symbol.startsWith('path://'), 'expanded files use a document silhouette, not a square');
-    assert.deepEqual(file.symbolSize, [28, 34]);
+    assert.deepEqual(file.symbolSize, [14, 17]);
     assert.equal(file.label.position, 'bottom', 'file names form a readable caption under the document');
     assert.equal(file.label.textBorderWidth, 3, 'a paper-colored halo keeps captions clear over edges');
     assert.notEqual(file.itemStyle.color, file.itemStyle.borderColor, 'a pale fill and stronger outline give the document depth');
     const formatter = option.tooltip.formatter as (params: unknown) => string;
     assert.equal(formatter({ data: assignment }), 'kgAssignedEntry');
+  });
+
+  it('keeps markers small and lets only the selection cast a shadow', () => {
+    const series = optionFor('tag:x').series[0];
+    const tags = series.data.filter((node) => node.kind === 'tag');
+    assert.equal(tags.find((node) => node.id === 'tag:z')?.symbolSize, 13.5, 'a tag used once is the smallest marker');
+    assert.ok(tags.every((node) => Number(node.symbolSize) >= 13.5 && Number(node.symbolSize) <= 28), 'usage grows a marker only up to 28');
+    assert.ok(Number(series.data.find((node) => node.id === 'tag:x')?.itemStyle.shadowBlur) > 0);
+    assert.ok(series.data.filter((node) => node.id !== 'tag:x').every((node) => node.itemStyle.shadowBlur === 0));
+
+    const heavy = Array.from({ length: 30 }, (_, index) => ({
+      ...graphEntries[0],
+      name: `heavy-${index}.txt`,
+      path: `/root/heavy-${index}.txt`,
+    }));
+    const capped = buildKnowledgeNetworkOption({
+      network: buildKnowledgeNetwork(heavy, new Map(heavy.map((entry) => [entry.path, ['heavy']]))),
+      selectedNodeId: null,
+      selectedEdgeId: null,
+      tagColors: {},
+      groups: [],
+      theme: createTheme(),
+      t,
+    });
+    assert.equal(capped.series[0].data[0].symbolSize, 28);
+  });
+
+  it('scales every marker with the canvas, down to a floor, and not below it', () => {
+    const network = buildKnowledgeNetwork(graphEntries, tagsByName, { maxTags: 20 });
+    const base = { network, selectedNodeId: null, selectedEdgeId: null, tagColors: {}, groups: [], theme: createTheme(), t };
+    const sizes = (canvasSize: { width: number; height: number } | null) => {
+      const data = buildKnowledgeNetworkOption({ ...base, canvasSize }).series[0].data;
+      return data.map((node) => ({ id: node.id, size: Number(node.symbolSize) }));
+    };
+    const reference = sizes(null);
+    const referenceSizes = reference.map((node) => node.size);
+    const at = (id: string) => reference.find((node) => node.id === id)!.size;
+    assert.deepEqual(sizes({ width: 0, height: 0 }).map((node) => node.size), referenceSizes, 'a sizeless canvas keeps the default sizes');
+    assert.deepEqual(sizes({ width: 700, height: 700 }).map((node) => node.size), referenceSizes, 'the reference canvas is the default');
+    // A 560×760 narrow panel is about 0.93 of the reference area: a tag used
+    // once goes from 13.5 to about 12.6 pixels.
+    const scale = Math.sqrt((560 * 760) / (700 * 700));
+    const narrow = sizes({ width: 560, height: 760 });
+    assert.ok(narrow.every((node, index) => Math.abs(node.size - referenceSizes[index] * scale) < 1e-9));
+    assert.equal(narrow.find((node) => node.id === 'tag:z')!.size, at('tag:z') * scale);
+    // A 200×200 canvas would need 0.08: the floor keeps the markers legible.
+    const tiny = sizes({ width: 200, height: 200 }).map((node) => node.size);
+    assert.ok(tiny.every((size, index) => Math.abs(size - referenceSizes[index] * 0.6) < 1e-9), 'the floor is 0.6 of the default');
+  });
+
+  it('keeps a frozen small graph draggable while worker coordinates stay fixed', () => {
+    const network = buildKnowledgeNetwork(graphEntries, tagsByName);
+    const positions = Object.fromEntries(network.nodes.map((node, index) => [node.id, { x: index * 60, y: (index % 3) * 60 }]));
+    const base = { network, selectedNodeId: null, selectedEdgeId: null, tagColors: {}, groups: [], theme: createTheme(), t, positions };
+    const frozen = buildKnowledgeNetworkOption({ ...base, frozen: true });
+    assert.equal(frozen.series[0].layout, 'none');
+    assert.equal(frozen.series[0].draggable, true, 'the view rereads live positions, so a drag is kept');
+    assert.equal(buildKnowledgeNetworkOption(base).series[0].draggable, false);
+  });
+
+  it('pins the coordinate system to the layout box with two invisible anchors, once positions are fixed', () => {
+    const network = buildKnowledgeNetwork(graphEntries, tagsByName);
+    const positions = Object.fromEntries(network.nodes.map((node, index) => [node.id, { x: index * 60, y: (index % 3) * 60 }]));
+    const base = { network, selectedNodeId: null, selectedEdgeId: null, tagColors: {}, groups: [], theme: createTheme(), t };
+    const ids = (option: ReturnType<typeof buildKnowledgeNetworkOption>) => option.series[0].data.map((node) => node.id);
+    const nodeCount = network.nodes.length;
+    assert.equal(ids(buildKnowledgeNetworkOption(base)).length, nodeCount, 'a force layout needs no anchors');
+    assert.equal(ids(buildKnowledgeNetworkOption({ ...base, canvasSize: { width: 800, height: 600 } })).length, nodeCount, 'nor does a canvas without positions');
+    assert.equal(ids(buildKnowledgeNetworkOption({ ...base, positions })).length, nodeCount, 'positions without a canvas size fall back to the chart bounding rect');
+    const anchored = buildKnowledgeNetworkOption({ ...base, positions, canvasSize: { width: 800, height: 600 } });
+    const anchors = anchored.series[0].data.filter((node) => node.kind === 'anchor');
+    assert.deepEqual(anchors.map((node) => [node.id, node.x, node.y, node.symbolSize]), [
+      ['knowledge-network:view-anchor:min', 30, 24, 0],
+      ['knowledge-network:view-anchor:max', 760, 536, 0],
+    ]);
+    assert.ok(anchors.every((node) => node.fixed === true && node.silent === true && node.label.show === false));
+    const formatter = anchored.tooltip.formatter as (params: unknown) => string;
+    assert.equal(formatter({ dataType: 'node', data: anchors[0] }), '');
+  });
+
+  it('fits worker coordinates into the layout box and leaves a frozen layout where it is', () => {
+    const network = buildKnowledgeNetwork(graphEntries, tagsByName);
+    const positions = Object.fromEntries(network.nodes.map((node, index) => [node.id, { x: index * 3000, y: (index % 3) * 9000 - 9000 }]));
+    const base = { network, selectedNodeId: null, selectedEdgeId: null, tagColors: {}, groups: [], theme: createTheme(), t, positions, canvasSize: { width: 800, height: 600 } };
+    const option = buildKnowledgeNetworkOption(base);
+    const nodes = option.series[0].data.filter((node) => node.kind !== 'anchor');
+    const xs = nodes.map((node) => Number(node.x));
+    const ys = nodes.map((node) => Number(node.y));
+    const minX = Math.min(...xs);
+    const maxX = Math.max(...xs);
+    const minY = Math.min(...ys);
+    const maxY = Math.max(...ys);
+    const box = { x: 30, y: 24, width: 730, height: 512 };
+    assert.ok(minX >= box.x && maxX <= box.x + box.width && minY >= box.y && maxY <= box.y + box.height, 'every node is a pixel of the layout box');
+    assert.ok(
+      Math.abs(maxX - minX - box.width) < 1e-6 || Math.abs(maxY - minY - box.height) < 1e-6,
+      'the bounding box fills the box in its tighter axis',
+    );
+    assert.ok(Math.abs((minX + maxX) / 2 - (box.x + box.width / 2)) < 1e-6, 'and is centred in the other');
+    const source = positions as Record<string, { x: number; y: number }>;
+    const distance = (left: { x: number; y: number }, right: { x: number; y: number }) => Math.hypot(left.x - right.x, left.y - right.y);
+    const [first, second, third] = nodes.map((node) => ({ id: node.id, x: Number(node.x), y: Number(node.y) }));
+    const ratio = distance(first, second) / distance(source[first.id], source[second.id]);
+    assert.ok(ratio > 0 && ratio < 1);
+    assert.ok(Math.abs(distance(first, third) / distance(source[first.id], source[third.id]) - ratio) < 1e-9, 'the shape of the layout survives');
+    const frozen = buildKnowledgeNetworkOption({ ...base, frozen: true });
+    assert.deepEqual([frozen.series[0].data[0].x, frozen.series[0].data[0].y], [source[network.nodes[0].id].x, source[network.nodes[0].id].y]);
   });
 
   it('treats brace characters in tag names as literal data and enables aria', () => {
