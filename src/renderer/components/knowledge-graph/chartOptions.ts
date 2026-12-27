@@ -30,10 +30,14 @@ interface ChartNodeDatum {
   missing?: boolean;
   count: number;
   symbol: string;
-  symbolSize: number;
+  symbolSize: number | [number, number];
   itemStyle: Record<string, unknown>;
   label: Record<string, unknown>;
 }
+
+// A real document silhouette instead of a small square: the folded corner and
+// the three text strokes remain legible at graph scale and in exported PNGs.
+const KNOWLEDGE_FILE_SYMBOL = 'path://M6 1H19L27 9V29Q27 31 25 31H6Q4 31 4 29V3Q4 1 6 1Z M19 1V7Q19 9 21 9H27 M10 16H21 M10 21H21 M10 26H17';
 
 interface ChartEdgeDatum {
   id: string;
@@ -138,17 +142,25 @@ export function buildKnowledgeNetworkOption({
     const focused = !hasFocus || activeIds.has(node.id);
     const selected = node.id === selectedNodeId;
     const longLabel = isLongKnowledgeLabel(node.label, layoutMode);
+    const fileNode = node.kind === 'file';
     const color = node.missing
       ? theme.palette.text.disabled
       : node.kind === 'tag'
       ? getTagColor(node.tag ?? node.label, tagColors, groups) ?? theme.palette.primary.main
       : node.kind === 'directory'
         ? theme.palette.warning.main
-        : theme.palette.text.secondary;
-    const baseSymbolSize = node.kind === 'tag'
+        : theme.palette.info.main;
+    const baseSymbolSize: number | [number, number] = node.kind === 'tag'
       ? Math.min(64, 32 + Math.sqrt(Math.max(1, node.count)) * 7)
-      : node.kind === 'directory' ? 25 : 22;
+      : node.kind === 'directory' ? 25 : [28, 34];
     const isolatedOverviewNode = reducedMotion && node.kind === 'tag' && !connectedNodeIds.has(node.id);
+    const symbolSize = reducedMotion
+      ? isolatedOverviewNode
+        ? 3.5
+        : Array.isArray(baseSymbolSize)
+          ? baseSymbolSize.map((size) => Math.max(8, size * 0.25)) as [number, number]
+          : Math.max(8, baseSymbolSize * 0.25)
+      : baseSymbolSize;
     return {
       id: node.id,
       ...(point ? { x: point.x, y: point.y } : {}),
@@ -158,21 +170,22 @@ export function buildKnowledgeNetworkOption({
       path: node.path,
       missing: node.missing,
       count: node.count,
-      symbol: node.kind === 'tag' ? 'circle' : node.kind === 'directory' ? 'diamond' : 'roundRect',
+      symbol: node.kind === 'tag' ? 'circle' : node.kind === 'directory' ? 'diamond' : KNOWLEDGE_FILE_SYMBOL,
       // ECharts keeps graph symbols at screen size while roaming. A full
       // 1,000-tag overview therefore needs genuinely small isolate markers;
       // connected nodes stay prominent and carry the actual topology.
-      symbolSize: reducedMotion
-        ? isolatedOverviewNode ? 3.5 : Math.max(8, baseSymbolSize * 0.25)
-        : baseSymbolSize,
+      symbolSize,
       itemStyle: {
-        color,
+        color: fileNode ? alpha(color, theme.palette.mode === 'dark' ? 0.28 : 0.12) : color,
         opacity: focused ? (isolatedOverviewNode && !hasFocus ? 0.32 : 0.96) : 0.12,
-        borderColor: selected ? theme.palette.text.primary : alpha(theme.palette.common.white, 0.85),
-        borderWidth: selected ? (reducedMotion ? 1.5 : 3) : reducedMotion ? 0.5 : 1,
+        borderColor: selected
+          ? theme.palette.text.primary
+          : fileNode ? alpha(color, 0.85) : alpha(theme.palette.common.white, 0.85),
+        borderWidth: selected ? (reducedMotion ? 1.5 : 3) : reducedMotion ? 0.5 : fileNode ? 1.5 : 1,
         borderType: node.missing ? 'dashed' : 'solid',
-        shadowBlur: selected ? (reducedMotion ? 5 : 14) : focused && !reducedMotion ? 5 : 0,
+        shadowBlur: selected ? (reducedMotion ? 5 : 14) : focused && !reducedMotion ? fileNode ? 8 : 5 : 0,
         shadowColor: alpha(color, selected ? 0.55 : 0.24),
+        shadowOffsetY: fileNode && focused && !reducedMotion ? 2 : 0,
       },
       label: {
         // Names are the default. The reduced mode keeps the important set, and
@@ -184,12 +197,14 @@ export function buildKnowledgeNetworkOption({
             : pathCount <= KNOWLEDGE_GRAPH_FULL_LABEL_LIMIT)
         ),
         // Neighbours take different sides so their names do not stack.
-        position: staggeredKnowledgeLabelPosition(index),
-        distance: 7,
+        position: fileNode ? 'bottom' : staggeredKnowledgeLabelPosition(index),
+        distance: fileNode ? 8 : 7,
         color: focused ? theme.palette.text.primary : theme.palette.text.disabled,
         opacity: focused ? 1 : 0.15,
         fontSize: selected ? 12 : 11,
         fontWeight: selected ? 700 : 500,
+        textBorderColor: theme.palette.background.paper,
+        textBorderWidth: 3,
         // A raw user tag is data, not an ECharts `{b}` / `{c}` template.
         formatter: '{b}',
       },

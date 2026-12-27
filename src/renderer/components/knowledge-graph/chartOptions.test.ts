@@ -74,6 +74,13 @@ describe('knowledge network chart options', () => {
     assert.ok(assignment);
     assert.equal(assignment.lineStyle.type, 'dashed');
     assert.equal(network.nodes.filter((node) => node.kind === 'file').length, 2);
+    const file = option.series[0].data.find((node) => node.kind === 'file');
+    assert.ok(file);
+    assert.ok(file.symbol.startsWith('path://'), 'expanded files use a document silhouette, not a square');
+    assert.deepEqual(file.symbolSize, [28, 34]);
+    assert.equal(file.label.position, 'bottom', 'file names form a readable caption under the document');
+    assert.equal(file.label.textBorderWidth, 3, 'a paper-colored halo keeps captions clear over edges');
+    assert.notEqual(file.itemStyle.color, file.itemStyle.borderColor, 'a pale fill and stronger outline give the document depth');
     const formatter = option.tooltip.formatter as (params: unknown) => string;
     assert.equal(formatter({ data: assignment }), 'kgAssignedEntry');
   });
