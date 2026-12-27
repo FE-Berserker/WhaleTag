@@ -14,6 +14,9 @@ Only the unreleased work and the current minor series (0.8.x) are kept here. Rel
 
 ### Added
 
+- **知识图谱 GUI 巡检的 npm 入口**：`npm run test:gui:kg` 对当前 `npm run build` 产物运行 [knowledge-graph-gui-check.cjs](scripts/knowledge-graph-gui-check.cjs) 的 `--baseline` 视觉基线。同一脚本的 `--explore-acceptance`、`--saved-views-acceptance`、`--relations-bulk-acceptance` 三组验收此前把渲染层 bundle 的文件名和主进程的哈希写死，换一次构建就必然失败；现在改为核对应用加载的是当前构建产出的 bundle，三组重新可用。
+  **npm entry for the knowledge-graph GUI check**: `npm run test:gui:kg` runs the `--baseline` visual baseline of [knowledge-graph-gui-check.cjs](scripts/knowledge-graph-gui-check.cjs) against the existing `npm run build` output. The script's `--explore-acceptance`, `--saved-views-acceptance` and `--relations-bulk-acceptance` modes used to pin the renderer bundle name and the main-process hash, so every later build failed them; they now check that the app loaded the bundle the current build produced, and the three modes work again.
+
 ### Removed
 
 - **移除两个已无引用的运行时依赖**：`dompurify` 与 `opentype.js` 是随 HTML 查看器、字体查看器一起删掉后残留在 `package.json` 里的直接依赖，源码、脚本与构建配置里都已没有导入（`dompurify` 仍作为 mermaid 的传递依赖存在，不受影响）。

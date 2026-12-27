@@ -10,6 +10,8 @@
  *   node scripts/knowledge-graph-gui-check.cjs --depth-real
  *   node scripts/knowledge-graph-gui-check.cjs --stress-matrix
  *   node scripts/knowledge-graph-gui-check.cjs --p1-acceptance
+ *   node scripts/knowledge-graph-gui-check.cjs --p1-synthetic-only
+ *   node scripts/knowledge-graph-gui-check.cjs --viewport-real
  *   node scripts/knowledge-graph-gui-check.cjs --stress-full-1000
  *   node scripts/knowledge-graph-gui-check.cjs --semantic-acceptance
  *   node scripts/knowledge-graph-gui-check.cjs --semantic-stress-only
@@ -17,6 +19,7 @@
  *   node scripts/knowledge-graph-gui-check.cjs --mixed-stress-only
  *   node scripts/knowledge-graph-gui-check.cjs --explore-acceptance
  *   node scripts/knowledge-graph-gui-check.cjs --saved-views-acceptance
+ *   node scripts/knowledge-graph-gui-check.cjs --relations-bulk-acceptance
  *
  * --baseline covers only cold start, the default graph, Dark, and narrow
  * windows. The full mode additionally requires all of the kg-* controls named
@@ -33,6 +36,7 @@ const { _electron, expect } = require('@playwright/test');
 
 const ROOT = path.resolve(__dirname, '..');
 const MAIN = path.join(ROOT, 'release', 'app', 'dist', 'main', 'main.js');
+const RENDERER_HTML = path.join(ROOT, 'release', 'app', 'dist', 'renderer', 'index.html');
 const ELECTRON = require('electron');
 const ARGUMENTS = process.argv.slice(2);
 const BASELINE = ARGUMENTS.includes('--baseline');
@@ -82,10 +86,6 @@ const MIXED_V1_ID = 'rel_mixed_v1_legacy_001';
 const MIXED_FILE_PATH = 'assets/score.txt';
 const MIXED_RENAMED_FILE_PATH = 'assets/score-renamed.txt';
 const MIXED_DIRECTORY_PATH = 'collections/classical';
-const P3_FINAL_MAIN_SHA256 = '0f48e812ae34e7eb45efb17dfb41fda388bda4c067ee0d323eb728f1b8685095';
-const P4_RENDERER_FILENAME = 'main.286fc749ae13b5a86811.js';
-const P5_RENDERER_FILENAME = 'main.286fc749ae13b5a86811.js';
-const P7_RENDERER_FILENAME = 'main.286fc749ae13b5a86811.js';
 
 const FIXTURE_FILES = [
   { name: 'A.txt', tags: ['x', 'y', '5star', 'in-progress'] },
@@ -120,6 +120,15 @@ function fileFingerprint(filePath) {
     mtimeMs: stat.mtimeMs,
     sha256: crypto.createHash('sha256').update(fs.readFileSync(filePath)).digest('hex'),
   };
+}
+
+// The renderer bundle name carries the content hash of the current build, so it
+// is read from that build instead of being pinned: a pinned name passes only on
+// the single build it was written for and rejects every later one.
+function currentRendererFilename() {
+  const rendererMatch = fs.readFileSync(RENDERER_HTML, 'utf8').match(/main\.[a-f0-9]+\.js/);
+  assert.ok(rendererMatch, 'built renderer hash must be present');
+  return rendererMatch[0];
 }
 
 async function poll(read, milliseconds, label) {
@@ -580,7 +589,7 @@ async function main() {
   assert.equal(
     [BASELINE, STRESS, DEPTH_REAL, STRESS_MATRIX, P1_ACCEPTANCE, VIEWPORT_REAL, STRESS_FULL_1000, SEMANTIC_ACCEPTANCE, MIXED_ACCEPTANCE, EXPLORE_ACCEPTANCE, SAVED_VIEWS_ACCEPTANCE, RELATIONS_BULK_ACCEPTANCE].filter(Boolean).length <= 1,
     true,
-    '--baseline, --stress, --depth-real, --stress-matrix, --p1-acceptance, --p1-synthetic-only, --viewport-real, and --stress-full-1000 are mutually exclusive'
+    '--baseline, --stress, --depth-real, --stress-matrix, --p1-acceptance, --p1-synthetic-only, --viewport-real, --stress-full-1000, --semantic-acceptance, --semantic-stress-only, --mixed-acceptance, --mixed-stress-only, --explore-acceptance, --saved-views-acceptance, and --relations-bulk-acceptance are mutually exclusive'
   );
   assert.equal(
     P1_REAL_ACCEPTANCE && P1_SYNTHETIC_ONLY,
@@ -1391,6 +1400,16 @@ async function main() {
     return counts;
   };
 
+  // The app under test must be running the bundle the current build produced.
+  // Returns the loaded script URL for the result record.
+  const assertCurrentRendererLoaded = async (rendererFilename, label) => {
+    const loadedRenderer = await page.evaluate(() => Array.from(document.scripts)
+      .map((script) => script.src)
+      .find((name) => /main\.[a-f0-9]+\.js(?:$|\?)/.test(name)) ?? null);
+    assert.ok(loadedRenderer && loadedRenderer.includes(rendererFilename), `${label} must load the current renderer build ${rendererFilename}, got ${loadedRenderer}`);
+    return loadedRenderer;
+  };
+
   const runRealDepthBaseline = async ({ p1 = false } = {}) => {
     await setContentSize(1440, 900);
     await openKnowledgeGraph();
@@ -2100,12 +2119,8 @@ async function main() {
   const runExploreAcceptance = async () => {
     assert.ok(exploreFixture && exploreLongFixture && exploreStressFixture, 'explore fixtures must exist');
     result.exploreAcceptance = { renderer: null, queries: [], longPath: null, stress: null };
-    const rendererHtml = fs.readFileSync(path.join(ROOT, 'release', 'app', 'dist', 'renderer', 'index.html'), 'utf8');
-    const rendererMatch = rendererHtml.match(/main\.[a-f0-9]+\.js/);
-    assert.ok(rendererMatch, 'built renderer hash must be present');
-    assert.equal(rendererMatch[0], P4_RENDERER_FILENAME, 'P4 must launch the reviewed renderer build');
-    assert.equal(fileFingerprint(MAIN).sha256, P3_FINAL_MAIN_SHA256, 'P4 must reuse the final P3 Main build');
-    result.exploreAcceptance.renderer = rendererMatch[0];
+    const rendererFilename = currentRendererFilename();
+    result.exploreAcceptance.renderer = rendererFilename;
     const waitSummary = async (nodes, relations) => {
       await page.getByTestId('kg-graph-summary')
         .getByText(`${nodes} nodes · ${relations} semantic relationships`, { exact: true })
@@ -2230,6 +2245,7 @@ async function main() {
     };
 
     await step('explore-add-p3-derived-isolated-fixture', async () => {
+      await assertCurrentRendererLoaded(rendererFilename, 'P4');
       await setContentSize(1440, 900);
       await addLocation(exploreFixture, 'P4 explore mixed');
       await waitSummary(7, 7);
@@ -2551,16 +2567,13 @@ async function main() {
 
   const runSavedViewsAcceptance = async () => {
     assert.ok(savedViewsFixture, 'saved views acceptance requires its isolated mixed fixture');
-    const rendererHtml = fs.readFileSync(path.join(ROOT, 'release', 'app', 'dist', 'renderer', 'index.html'), 'utf8');
-    const rendererMatch = rendererHtml.match(/main\.[a-f0-9]+\.js/);
-    assert.ok(rendererMatch, 'P5 built renderer hash must be present');
-    assert.equal(rendererMatch[0], P5_RENDERER_FILENAME, 'P5 must launch the latest reviewed renderer build');
+    const rendererFilename = currentRendererFilename();
     const exportDirectory = path.join(captureDirectory, 'exports');
     const importDirectory = path.join(captureDirectory, 'imports');
     fs.mkdirSync(exportDirectory, { recursive: true });
     fs.mkdirSync(importDirectory, { recursive: true });
     result.savedViewsAcceptance = {
-      renderer: P5_RENDERER_FILENAME,
+      renderer: rendererFilename,
       exportDirectory,
       importDirectory,
       screenshots: [],
@@ -2877,10 +2890,7 @@ async function main() {
     };
 
     await step('saved-views-real-launch-read-only-test-and-isolated-mixed-fixture', async () => {
-      const loadedRenderer = await page.evaluate(() => Array.from(document.scripts)
-        .map((script) => script.src)
-        .find((name) => /main\.[a-f0-9]+\.js(?:$|\?)/.test(name)) ?? null);
-      assert.ok(loadedRenderer && loadedRenderer.includes(P5_RENDERER_FILENAME), `P5 renderer must load, got ${loadedRenderer}`);
+      await assertCurrentRendererLoaded(rendererFilename, 'P5');
       assert.ok(activeLocationIsReal, 'P5 must begin at real Test in read-only mode');
       assert.equal(fixture.fixtureRoot, REAL_TEST_ROOT);
       const networkKeysBefore = await page.evaluate(() => Object.keys(localStorage).filter((key) => key.startsWith('whale.kg.network.') && !key.startsWith('whale.kg.network.views.')));
@@ -3824,7 +3834,7 @@ async function main() {
   const runRelationsBulkAcceptance = async () => {
     assert.ok(relationsBulkFixture, 'P7 requires the isolated 240-relation fixture');
     const acceptance = {
-      renderer: P7_RENDERER_FILENAME,
+      renderer: currentRendererFilename(),
       fixtureRoot: relationsBulkFixture.fixtureRoot,
       fixtureWrelPath: relationsBulkFixture.wrelPath,
       initialRelationCount: 240,
@@ -3980,10 +3990,7 @@ async function main() {
     };
 
     await step('p7-real-readonly-launch-and-isolated-240-relation-fixture', async () => {
-      const loadedRenderer = await page.evaluate(() => Array.from(document.scripts)
-        .map((script) => script.src)
-        .find((name) => /main\.[a-f0-9]+\.js(?:$|\?)/.test(name)) ?? null);
-      assert.ok(loadedRenderer?.includes(P7_RENDERER_FILENAME), `P7 must load ${P7_RENDERER_FILENAME}, got ${loadedRenderer}`);
+      const loadedRenderer = await assertCurrentRendererLoaded(acceptance.renderer, 'P7');
       assert.ok(activeLocationIsReal, 'P7 starts at real Test read-only');
       assert.equal(fixture.fixtureRoot, REAL_TEST_ROOT);
       assertReadOnlyBoundaries();

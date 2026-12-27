@@ -204,6 +204,7 @@ Installers are written to `release/build/`.
 | `npm run clean` | Remove build output |
 | `npm run test:gui` | GUI regression against a packaged build (`test:gui:current` reuses the existing build) |
 | `npm run test:gui:drop` | File-drop acceptance on every drop target against the existing build (`test:gui:drop:explorer` also drags from Windows Explorer and needs an interactive desktop) |
+| `npm run test:gui:kg` | Knowledge-graph visual baseline (`--baseline` mode of `scripts/knowledge-graph-gui-check.cjs`) against the existing build |
 | `npm run test:visual` | Visual walkthrough of the existing build (`test:visual:packaged` runs on a fresh package) |
 | `npm run audit` | `npm audit` over runtime dependencies only |
 
