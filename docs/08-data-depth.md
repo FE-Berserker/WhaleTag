@@ -19,7 +19,8 @@ interface DirectoryContentMetaValue {
   tagsByName: Map<string, string[]>;     // path → tags
   descByName: Map<string, string>;       // path → description
   geoByName: Map<string, { lat: number; lng: number } | null>; // path → geo
-  recursiveTruncated: boolean;
+  recursiveTruncated: boolean;            // 递归扫描被 MAX_RECURSIVE_ENTRIES 截断
+  flatTruncated?: boolean;                // 平铺列表触到 MAX_DIRECTORY_ENTRIES(可能只是大目录的采样)
   sidecarIssues?: SidecarIssue[];        // 最近一次加载里损坏 / 读不出的 wsd.json
 }
 interface DirectoryUIValue {
@@ -129,7 +130,7 @@ context 暴露:
 
 ## 10. 深度设置存储
 
-全局 `viewDepth` 是唯一的深度设置，不分视角、不分位置。旧版本写进 localStorage 的 `whale.folderViz.<id>` / `whale.tagCloud.<id>` / `whale.kg.<id>` 里可能还有 `maxDepth` 字段：启动时不清理、也不再读取，无害；`vizType` 在 FolderViz 仍按位置保存。
+全局 `viewDepth` 是唯一的深度设置,不分视角、不分位置(`vizType` 在 FolderViz 仍按位置保存);旧版本写进 localStorage 的 `whale.folderViz.<id>` / `whale.tagCloud.<id>` / `whale.kg.<id>` 里的 `maxDepth` 字段启动时不清理、也不再读取,无害。
 
 ## 11. 已知取舍
 

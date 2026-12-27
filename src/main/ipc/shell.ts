@@ -11,7 +11,7 @@ import { COMMAND_NOT_APPROVED } from '../../shared/shell-types';
 
 /**
  * OS-integration `shell:*` handlers: trash, reveal-in-folder, reveal+select,
- * user commands. Split out of the old god-registrar `ipc.ts` (docs/01 §12) —
+ * user commands. Split out of the old god-registrar `ipc.ts` (docs/01 §13) —
  * behavior is verbatim.
  */
 

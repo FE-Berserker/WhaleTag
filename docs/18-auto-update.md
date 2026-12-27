@@ -1,3 +1,5 @@
+← 返回 [plan.md](../plan.md)
+
 # Application auto-update (electron-updater + GitHub Releases)
 
 End-to-end auto-update flow backed by
@@ -42,8 +44,8 @@ are kept terse and defer to here for the "why".
 
 To publish a new version:
 
-1. Bump `package.json#version` (semver).
-2. `npm run build && npm run package:win` (or `:mac` / `:linux`).
+1. Bump `package.json#version` (semver) **and** `release/app/package.json` (both files must carry the same version).
+2. `npm run package:win` (or `:mac` / `:linux`) — the script runs `npm run build` first.
 3. `electron-builder` will auto-upload the artifacts to the GitHub
    release named with the version tag. **Caveat:** this assumes the
    release exists on GitHub first — see "Release workflow" below.
@@ -59,8 +61,11 @@ git tag v<version> && git push --tags
 npm run package:win
 ```
 
-`electron-builder` then uploads `WhaleTag-Setup-<version>.exe` +
-`latest.yml` to the existing `v<version>` release. End-users running an
+`electron-builder` then uploads the NSIS installer + `latest.yml` to the existing
+`v<version>` release. **Rename before uploading:** the NSIS output is
+`WhaleTag Setup <version>.exe` (spaces) while `latest.yml` references
+`WhaleTag-Setup-<version>.exe` — rename the `.exe` and `.exe.blockmap` to the
+name in the yml first ([docs/14 坑 7](./14-packaging.md)). End-users running an
 older build see the manifest change on the next startup check.
 
 ## Wire shape
@@ -163,16 +168,13 @@ idempotent in flight rather than to rely on the UI:
 
 ## Tests
 
-`src/main/auto-update.test.ts` stubs both `electron`
-and `electron-updater` by patching `Module._load` before importing the
-module under test, and drives a `FakeUpdater` extending `EventEmitter`.
-It pins the feed wiring (`FE-Berserker/WhaleTag`, `autoDownload=false`,
-`autoInstallOnAppQuit=false`, idempotent `initAutoUpdater`), release-note
-normalization (string and array form), "no update" on equal/newer
-versions, error translation, in-flight dedupe for check and download,
-event fan-out isolation, the `quitAndInstall` guard, the dev-mode
-short-circuit, and the delayed startup probe (fires once when enabled,
-never when disabled).
+`src/main/auto-update.test.ts` stubs `electron` and `electron-updater` by patching
+`Module._load` before importing the module under test, and drives a `FakeUpdater`
+extending `EventEmitter`. It pins the feed wiring, release-note normalization,
+"no update" on equal/newer versions, error translation, in-flight dedupe for check
+and download, event fan-out isolation, the `quitAndInstall` guard, the dev-mode
+short-circuit and the delayed startup probe (fires once when enabled, never when
+disabled).
 
 ## macOS / Linux status
 
@@ -180,13 +182,10 @@ never when disabled).
   from `<install-dir>/resources/`, downloads the new NSIS exe, runs
   the new installer on `quitAndInstall()`. The user sees the standard
   NSIS dialog during install.
-- **macOS (DMG):** blocked on Apple notarization (see `docs/16` §hard
-  block). The renderer is fully wired; the *publish* step needs the
-  notarized DMG to exist on the GitHub release.
-- **Linux (AppImage):** `electron-updater` supports AppImage. The
-  remaining Linux work is tracked in `docs/16` (icon resources C-3
-  and a Linux CI runner). Same as macOS — code is in place, the build
-  pipeline is the gating dependency.
+- **macOS (DMG) / Linux (AppImage):** both code paths are wired and
+  `electron-updater` supports both targets; the *publish* side is gated by
+  [docs/16](./16-cross-platform.md) — macOS on notarization (hard block B-1),
+  Linux on icon resources (C-3) and a Linux CI runner.
 
 ## Security considerations
 
@@ -207,10 +206,8 @@ never when disabled).
 
 - **Release automation:** tag-driven `gh release create` script that
   runs `package:*` after the release exists.
-- **macOS notarization:** unblock the full macOS update path
-  (currently a hard block in `docs/16`).
-- **Linux AppImage:** needs a Linux build host + smoke test before
-  we can promise auto-update on Linux.
+- **macOS / Linux:** see [docs/16](./16-cross-platform.md) (notarization B-1,
+  icon resources C-3, a Linux CI runner).
 - **Migrating from auto-updater to something user-hostable:** the
   current design depends on GitHub Releases being reachable from
   every user's machine. Behind the GFW this can be slow. A future
@@ -219,10 +216,11 @@ never when disabled).
 
 ## See also
 
-- `docs/01-architecture.md` §1 and §5 — three-process model +
+- [docs/01-architecture.md](./01-architecture.md) §1 and §5 — three-process model +
   window.whale bridge (the IPC plumbing this feature rides on).
-- `docs/14-packaging.md` — the build pipeline that produces the
+- [docs/14-packaging.md](./14-packaging.md) — the build pipeline that produces the
   manifests this module consumes.
-- `docs/16-cross-platform.md` §hard block — macOS notarization.
-- `src/main/auto-update.ts` — the main-side state machine.
-- `src/renderer/components/UpdateSection.tsx` — the renderer UI.
+- [docs/16-cross-platform.md](./16-cross-platform.md) B-1 — macOS notarization.
+- [src/main/auto-update.ts](../src/main/auto-update.ts) — the main-side state machine.
+- [src/renderer/components/UpdateSection.tsx](../src/renderer/components/UpdateSection.tsx)
+  — the renderer UI.

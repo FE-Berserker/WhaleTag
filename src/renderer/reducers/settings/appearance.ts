@@ -14,7 +14,7 @@ import {
 /**
  * Appearance domain of the settings slice: theme / tag colors / language /
  * typography / list & tray presentation. Split out of the old god-slice
- * `settings.ts` (docs/01 §12) — fields, actions, migrations and reducer
+ * `settings.ts` (docs/01 §13) — fields, actions, migrations and reducer
  * cases are verbatim; only the module boundary is new.
  */
 export interface AppearanceFields {

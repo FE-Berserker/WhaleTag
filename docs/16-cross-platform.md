@@ -45,17 +45,11 @@
 ## 🟠 需要改的代码(都不大)
 
 ### C-1. Linux 大小写敏感路径守卫过宽(安全相关)✅ 已解决
-- 路径守卫的比较统一走 [path-fold.ts](../src/main/path-fold.ts) 的 `foldPath(p)`:`win32` / `darwin` 小写、linux 原样。[allowed-roots.ts](../src/main/allowed-roots.ts) 的 3 个位点与 [extension-protocol.ts](../src/main/extension-protocol.ts) 的 `isWithinRoot` 都用它——linux 上注册 `/home/u/Photos` 不会把 `/home/u/photos/...` 也放进写白名单。
-- **为什么 darwin 也折叠**:mac 默认 APFS 大小写不敏感,且 `realpath` 已把 case 归一到磁盘真实大小写,折叠与精确比较结果一致;只在罕见的大小写敏感 mac 上略宽(可接受)。
-- 渲染层不另写一份:[path-util.ts](../src/renderer/services/path-util.ts) 的 `isSameOrDescendant` 直接委托 [shared/path-fold.ts](../src/shared/path-fold.ts) 的 `isSameOrDescendantPath`(主进程包装的也是它),两侧不可能漂移;平台由渲染层解析(`process.platform`,纯浏览器回落 `navigator.userAgent`)成 `CASE_INSENSITIVE_FS`。
-- 测试:[path-fold.test.ts](../src/main/path-fold.test.ts)、[path-util.test.ts](../src/renderer/services/path-util.test.ts) 各覆盖两种平台分支;allowed-roots / extension-protocol 的 case 断言按 `CASE_INSENSITIVE_FS` 取舍。
+- 路径比较统一走 [path-fold.ts](../src/main/path-fold.ts) 的 `foldPath(p)`:`win32` / `darwin` 小写、linux 原样。[allowed-roots.ts](../src/main/allowed-roots.ts) 的全部路径比较位点与 [extension-protocol.ts](../src/main/extension-protocol.ts) 的 `isWithinRoot` 都用它——linux 上注册 `/home/u/Photos` 不会把 `/home/u/photos/...` 也放进写白名单。darwin 也折叠:mac 默认 APFS 大小写不敏感,折叠与精确比较结果一致,只在罕见的大小写敏感 mac 上略宽(可接受)。
+- 渲染层不另写一份:[path-util.ts](../src/renderer/services/path-util.ts) 的 `isSameOrDescendant` 直接委托 [shared/path-fold.ts](../src/shared/path-fold.ts) 的 `isSameOrDescendantPath`(主进程包装的也是它),两侧不可能漂移;测试见 [path-fold.test.ts](../src/main/path-fold.test.ts)、[path-util.test.ts](../src/renderer/services/path-util.test.ts)。
 
 ### C-2. Linux 桌面环境 fallback 链 ✅ 已解决
-GNOME / KDE / Cinnamon 默认不带 `xterm`,reveal 不能只认 `nautilus`,Ubuntu Desktop 默认不装 `zip`。[desktop-linux.ts](../src/main/desktop-linux.ts) 把三处桌面相关知识收敛成可单测的「有序候选链」,调用方只负责执行与报错:
-
-- **终端**:`linuxTerminalCandidates()` — `$TERMINAL` → `x-terminal-emulator` → `gnome-terminal(--)` → `konsole(-e)` → `xfce4-terminal(-x)` → `tilix` → `kitty` → `alacritty` → `xterm(-e)`;`launchLinuxTerminal()` 逐个 spawn 并等待 `spawn` 事件(ENOENT 是异步到达的,不能看返回值),全失败才抛错,渲染层弹出真实错误;窗口用 `; exec bash` 保持打开。
-- **reveal**:`linuxRevealSteps()` — D-Bus `org.freedesktop.FileManager1.ShowItems`(让运行中的文件管理器选中,URI 编码)→ `nautilus --select` → `dolphin --select` → `xdg-open 父目录`;某一步缺失或非零退出就跳过,全失败才报错。
-- **打包**:[fs-write.ts](../src/main/services/fs-write.ts) 的 POSIX 分支在 `zip` 报 ENOENT 时退回 `python3` + 内置 `zipfile` 脚本(`pythonZipPairs` 保持 `commonParentDir` 的相对布局;唯一差异是空目录不入包)。
+- [desktop-linux.ts](../src/main/desktop-linux.ts) 把三处桌面知识收敛成可单测的「有序候选链」,调用方只负责执行与报错:**终端** `$TERMINAL` → `x-terminal-emulator` → `gnome-terminal` → `konsole` → `xfce4-terminal` → `tilix` → `kitty` → `alacritty` → `xterm`(`launchLinuxTerminal()` 逐个 spawn 并等待 `spawn` 事件——ENOENT 是异步到达的,不能看返回值;窗口用 `; exec bash` 保持打开);**reveal** D-Bus `org.freedesktop.FileManager1.ShowItems` → `nautilus --select` → `dolphin --select` → `xdg-open 父目录`;**打包** [fs-write.ts](../src/main/services/fs-write.ts) 的 POSIX 分支在 `zip` 报 ENOENT 时退回 `python3` + 内置 `zipfile`(唯一差异是空目录不入包)。
 - 测试:[desktop-linux.test.ts](../src/main/desktop-linux.test.ts)(候选顺序与 argv 形状、跳过缺失终端、全失败时的错误清单、D-Bus URI 编码、跨目录相对路径映射)。
 
 ### C-3. 图标资源(构建)
@@ -71,8 +65,7 @@ GNOME / KDE / Cinnamon 默认不带 `xterm`,reveal 不能只认 `nautilus`,Ubunt
 - [ ] 按分发策略定 arch
 
 ### C-5. Linux 无递归目录监听(功能性)✅ 已解决
-- Linux 的 `fs.watch { recursive: true }` 抛 `ERR_FEATURE_UNAVAILABLE_ON_PLATFORM`(Windows / macOS 正常,机制见 [docs/04](./04-search-index.md) §10),否则该 root 只能回落到手动刷新 / 手动重建。
-- **现状**:recursive 创建失败即切 **per-dir 递归监听**——启动遍历目录树逐目录 `fs.watch`,新目录出现补挂、删除 / 改名释放其下 watcher;`.whale` / `node_modules` / `.git` 不下降(自写回声 + inotify 预算),上限 4096 个 watcher(到顶警告一次)。没有引入 chokidar:省掉一个大依赖,POSIX 上语义等价。Windows / macOS 仍走 single recursive watcher;测试用强制 per-dir 的 test seam 在任意平台跑同一代码路径(docs/04 §10 有完整描述)。
+- Linux 的 `fs.watch { recursive: true }` 抛 `ERR_FEATURE_UNAVAILABLE_ON_PLATFORM`,此时切 **per-dir 递归监听**:启动遍历目录树逐目录 `fs.watch`,新目录出现补挂、删除 / 改名释放其下 watcher;`.whale` / `node_modules` / `.git` 不下降(自写回声 + inotify 预算),上限 4096 个 watcher(到顶警告一次)。没有引入 chokidar:省掉一个大依赖,POSIX 上语义等价;Windows / macOS 仍走 single recursive watcher。完整机制与 test seam 见 [docs/04](./04-search-index.md) §10。
 
 ---
 

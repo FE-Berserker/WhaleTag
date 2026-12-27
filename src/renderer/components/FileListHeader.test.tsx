@@ -1,5 +1,5 @@
 /**
- * The toolbar above the file list (docs/05 §5, docs/10 §2): sort menu, clear
+ * The toolbar above the file list (docs/05 §6, docs/01 §12): sort menu, clear
  * selection, zoom, the per-view display toggles and the view switcher. The
  * view switcher's folding rules and the workbench perspective have their own
  * suite (FileListHeader.workbench.test.tsx). jsdom has no layout, so

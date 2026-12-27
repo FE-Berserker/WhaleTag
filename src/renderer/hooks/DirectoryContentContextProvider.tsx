@@ -300,7 +300,7 @@ export function DirectoryContentContextProvider({
       setError(null);
       try {
         // Listing (flat + recursive) and folder metadata reads are confined to
-        // the registered locations (docs/13 §13); on the first mount this
+        // the registered locations (docs/13 §10); on the first mount this
         // effect runs before Root has pushed the roots.
         await waitForAllowedRoots();
         if (!isCurrent()) return;

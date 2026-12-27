@@ -34,7 +34,7 @@ import type { RecoverCorruptSidecarRequest } from '../../shared/ipc-types';
 
 /**
  * `.whale/` metadata handlers: sidecars, folder meta, per-location tag
- * library. Split out of the old god-registrar `ipc.ts` (docs/01 §12) —
+ * library. Split out of the old god-registrar `ipc.ts` (docs/01 §13) —
  * behavior is verbatim; since then the two batch reads are fenced like every
  * other handler in this file.
  */
@@ -157,7 +157,7 @@ export function registerMetaHandlers(): void {
   );
 
   // ---- Folder metadata (`.whale/wsm.json`): tags/color/description + view prefs ----
-  // Reads are confined too (docs/13 §13): the metadata of a directory is still
+  // Reads are confined too (docs/13 §10): the metadata of a directory is still
   // data about a location the user did not grant access to.
   typedHandle('folderMeta:read', (_event, dirPath: string) => {
     assertWithinAllowedRoot(dirPath);

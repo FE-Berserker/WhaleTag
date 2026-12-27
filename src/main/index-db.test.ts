@@ -342,7 +342,7 @@ describe('index-db (SQLite + FTS5 trigram)', () => {
     }
   });
 
-  it('keeps the stored tags when the walk could not read the sidecar (docs/04 §7)', async () => {
+  it('keeps the stored tags when the walk could not read the sidecar (docs/04 §2)', async () => {
     const root = await tmpRoot();
     try {
       await setup(root);

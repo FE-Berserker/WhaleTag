@@ -1,6 +1,6 @@
 /**
  * Image viewer — lightbox-style surface for jpg/jpeg/png/gif/webp/bmp/avif/
- * tiff/tif/ico/svg. Built per `docs/07-extensions.md` §四.
+ * tiff/tif/ico/svg. Built per `docs/07-extensions.md` §五.
  *
  * Pure helpers (keymap, sibling nav, pan clamp) live in `./keymap.ts`; the
  * shared `keymapAction` was extracted to `../shared/keymap.ts` so other

@@ -54,7 +54,7 @@ import { pendingStartupMigrationForTests } from './migrate-date-tags';
 const require_ = createRequire(__filename);
 
 // The 2026-07-18 god-file split moved the handlers from `ipc.ts` into
-// `ipc/*.ts` domain modules (docs/01 §12). Every one of them must be dropped
+// `ipc/*.ts` domain modules (docs/01 §13). Every one of them must be dropped
 // from require.cache between tests so each rig re-evaluates them against
 // the freshly injected `electron` / `child_process` stubs — clearing only
 // `./ipc` (the registrar) would leave the domain modules pinned to a stale
@@ -557,7 +557,7 @@ describe('shell:revealAndSelect handler', () => {
 });
 
 /**
- * Read-side confinement (docs/13 §13): `fs:readFileBase64` / `fs:readTextFile` /
+ * Read-side confinement (docs/13 §10): `fs:readFileBase64` / `fs:readTextFile` /
  * `fs:openNative` must refuse paths outside the configured locations —
  * previously they were bare `fsp.readFile` / `shell.openPath`, so an
  * extension iframe (`openLinkExternally`) could read or

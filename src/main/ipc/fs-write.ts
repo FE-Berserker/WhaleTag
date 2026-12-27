@@ -156,7 +156,7 @@ export function registerFsWriteHandlers(): void {
       writeBinaryFile(filePath, base64)
   );
 
-  // Read/exec-side confinement (docs/13 §13): extensions' `openLinkExternally`
+  // Read/exec-side confinement (docs/13 §10): extensions' `openLinkExternally`
   // (non-http) and `openNative` messages funnel here; the OS handler must not
   // be launchable on paths outside configured locations. `file://` URLs are
   // converted to a filesystem path BEFORE the check.

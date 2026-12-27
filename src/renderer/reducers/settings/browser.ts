@@ -11,7 +11,7 @@ import {
 /**
  * File-browser behavior domain of the settings slice: default view, trash,
  * hidden files, lunar calendar, global view depth, full-text roots. Split
- * out of the old god-slice `settings.ts` (docs/01 §12) — verbatim fields /
+ * out of the old god-slice `settings.ts` (docs/01 §13) — verbatim fields /
  * actions / migrations / reducer cases.
  */
 export interface BrowserFields {

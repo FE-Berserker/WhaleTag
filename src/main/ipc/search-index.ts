@@ -9,7 +9,7 @@ import type { ExifProcessedRecord } from '../../shared/ipc-types';
 /**
  * Search-index + EXIF handlers: thin forwarders to the index utilityProcess
  * (P0-2) plus the local EXIF probes. Split out of the old god-registrar
- * `ipc.ts` (docs/01 §12) — behavior is verbatim.
+ * `ipc.ts` (docs/01 §13) — behavior is verbatim.
  *
  * `assertWithinAllowedRoot` stays in the main process — never trust the
  * renderer with path validation, and never duplicate the check downstream.

@@ -16,14 +16,14 @@ import { registerAppHandlers, type AppHandlerDeps } from './app';
 
 /**
  * IPC registrar — thin composition root after the 2026-07-18 god-file split
- * (docs/01 §12). The old 1.4k-line `ipc.ts` mixed 87 inline handlers with
+ * (docs/01 §13). The old 1.4k-line `ipc.ts` mixed 87 inline handlers with
  * ~600 lines of business logic; each domain now owns a module in this
  * directory and this file only wires them up. Behavior is unchanged.
  *
  * Every `ipcMain.handle` / `ipcMain.on` of the desktop transport is
  * registered here — including the `app:*` family, which used to live in
  * main.ts next to the window lifecycle. `appDeps` carries the three things
- * those handlers need from that lifecycle (docs/01 §12).
+ * those handlers need from that lifecycle (docs/01 §13).
  *
  * Called once from main.ts after the app is ready.
  */

@@ -16,7 +16,7 @@ import { decodeTextBuffer } from '../text-decode';
  * NOT check the allowed roots themselves: listing a directory is a pure
  * read, so each transport applies its own confinement right before the call
  * (`assertWithinAllowedRoot` for desktop IPC and MCP). A transport that
- * forgets it reads outside the locations — see docs/13 §10, §13.
+ * forgets it reads outside the locations — see docs/13 §10.
  */
 
 /** Names of entries that are never useful to show in a file browser. */

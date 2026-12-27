@@ -15,7 +15,7 @@ import { typedHandle } from './typed';
  * `src/main/services/fs-read.ts`, shared with the MCP tools; this module binds
  * them to `ipcMain` and owns the desktop transport's half of the
  * confinement. Every path-taking handler here is confined to the configured
- * location roots. Split out of the old god-registrar `ipc.ts` (docs/01 §12).
+ * location roots. Split out of the old god-registrar `ipc.ts` (docs/01 §13).
  */
 
 export function registerFsReadHandlers(): void {
@@ -53,7 +53,7 @@ export function registerFsReadHandlers(): void {
     return readTextFile(filePath);
   });
 
-  // Read-side confinement (docs/13 §13): reads, like writes, are confined to
+  // Read-side confinement (docs/13 §10): reads, like writes, are confined to
   // configured locations.
   // Encode in Main so binary embeds cross IPC as one string rather than a
   // large numeric byte array that the renderer must convert one byte at a time.

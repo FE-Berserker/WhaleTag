@@ -9,7 +9,7 @@ import { typedHandle } from './typed';
  * same durability as the removed sendSync + sync-fs variant, but without
  * blocking the renderer main thread or the main event loop (2026-07-18).
  *
- * Split out of the old god-registrar `ipc.ts` (docs/01 §12) — behavior is
+ * Split out of the old god-registrar `ipc.ts` (docs/01 §13) — behavior is
  * verbatim.
  */
 

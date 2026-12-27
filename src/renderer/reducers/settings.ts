@@ -27,7 +27,7 @@ import {
 
 /**
  * Persisted UI/user preferences — the composition of the per-domain field
- * interfaces in `./settings/` (docs/01 §12: the 1.2k-line god-slice was
+ * interfaces in `./settings/` (docs/01 §13: the 1.2k-line god-slice was
  * split by domain with the state shape frozen, so every selector and the
  * redux-persist rehydration keep working unchanged; this file re-exports
  * the full public surface so consumers' imports are untouched).

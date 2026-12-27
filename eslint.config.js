@@ -116,11 +116,11 @@ module.exports = [
       // `const x = require()` is idiomatic in this CommonJS build (preload,
       // test rigs); v8 folded `no-var-requires` (off before) into this rule.
       '@typescript-eslint/no-require-imports': 'off',
-      // First run with the plugin on (2026-12): 38 findings, 36 of them the
-      // deliberate `import i18next from 'i18next'; i18next.use(...)` instance
-      // pattern in test rigs and i18n.ts, the other `opentype.parse` on
-      // opentype.js's default export — the documented usage of both. The
-      // import-site variant (`no-named-as-default`) stays on: it had none.
+      // Off since the first run with the plugin (2026-12): the findings are the
+      // documented instance pattern `import i18next from 'i18next';
+      // i18next.use(...)` in test rigs (re-counted 2026-12-27: 64 findings,
+      // all in `*.test.ts(x)`). The import-site variant (`no-named-as-default`)
+      // stays on: it had none.
       'import/no-named-as-default-member': 'off',
       // Two blind spots of the resolvers, not of the code: style sheets are
       // bundled by webpack; and `@modelcontextprotocol/sdk` maps `./*` to

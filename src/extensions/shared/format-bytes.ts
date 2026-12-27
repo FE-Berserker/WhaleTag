@@ -1,10 +1,10 @@
 /**
  * Human-readable byte sizes shared by the bundled extension viewers.
  *
- * Each viewer used to carry its own copy (font / html / text; json had an
- * unguarded variant). They all render the same four thresholds, so this lives
- * in one module — the extension bundle resolves it through the same relative
- * import the other `shared/*` helpers use.
+ * text-editor is the consumer today (`editor-stats.ts` re-exports it); the
+ * helper lives here so every extension bundle renders the same four
+ * thresholds through the same relative import the other `shared/*` helpers
+ * use.
  */
 export function formatBytes(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes < 0) return '0 B';

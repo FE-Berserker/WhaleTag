@@ -4,7 +4,7 @@ import { DELETE_CANCELLED } from '../shared/trash';
 import { visibleApprovalText } from './visible-text';
 
 /**
- * Native approval for PERMANENT deletion (docs/13 §13).
+ * Native approval for PERMANENT deletion (docs/13 §7).
  *
  * `fs:delete` with `useTrash=false` is reachable from the renderer, and the
  * in-app confirm that normally precedes it is renderer code — a compromised

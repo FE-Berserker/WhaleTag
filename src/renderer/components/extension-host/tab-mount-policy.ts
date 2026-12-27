@@ -22,7 +22,7 @@
  * `tab.fileContent` on the next activation. That is the same code path as an
  * external-edit reload, so the semantics are already tested; the visible cost
  * is the extension's own short boot and a scroll position reset, both
- * documented in docs/07 §4.
+ * documented in docs/07 §3.
  */
 
 /** How many tab iframes may live at once (including the active one). */

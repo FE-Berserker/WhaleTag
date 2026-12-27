@@ -2,7 +2,7 @@
  * Gantt (Tasks §3.3) — pure helpers for the time-axis view.
  *
  * INVARIANTS — DO NOT CHANGE without updating the plan in
- * docs/05-perspectives.md §3.3:
+ * docs/05-perspectives.md §2c:
  *
  *   1. **No new metadata.** Gantt is a READ-ONLY consumer of the existing
  *      `period:YYYYMMDD-YYYYMMDD` and smart-date tags. Bar mutations

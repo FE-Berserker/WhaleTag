@@ -38,7 +38,7 @@ src/extensions/
   name: string;                 // 'Text Editor'
   type: 'viewer' | 'editor';
   color: string;                // 主题色
-  fileTypes: string[];          // ['txt','log','csv','tsv','json','js','ts','css','html','xml','yaml','yml']
+  fileTypes: string[];          // ['txt','log','csv','tsv','json','js','ts','css','html','htm','xml','yaml','yml']
   entryPoint: string;           // 相对目录的 index.html
   enabled: boolean;             // 必填
   isDefault: boolean;           // 必填;用户未指定时该扩展默认打开
@@ -107,7 +107,7 @@ CSP 不手抄在 5 份 `index.html` 里,而是由 [src/extensions/shared/csp-pol
 
 | id | type | fileTypes | isDefault |
 |---|---|---|---|
-| text-editor | editor | txt/log/csv/tsv/json/js/ts/css/html/xml/yaml/yml | ✅ |
+| text-editor | editor | txt/log/csv/tsv/json/js/ts/css/html/htm/xml/yaml/yml(13 种) | ✅ |
 | image-viewer | viewer | jpg/jpeg/png/gif/webp/bmp/avif/tiff/tif/ico/svg(**11 种**) | ✅ |
 | heic-viewer | viewer | heic/heif | ✅ |
 | excalidraw-editor | editor | excalidraw | ✅ |

@@ -11,7 +11,7 @@ import { REMOVE_STAGE } from '-/reducers/workflow';
  * System domain of the settings slice: default location, auto-update,
  * keybindings, task reminder (+ the two cross-slice reactions:
  * REMOVE_LOCATION / REMOVE_STAGE). Split out of the old god-slice
- * `settings.ts` (docs/01 §12) — verbatim fields / actions / migrations /
+ * `settings.ts` (docs/01 §13) — verbatim fields / actions / migrations /
  * reducer cases.
  */
 export interface SystemFields {
