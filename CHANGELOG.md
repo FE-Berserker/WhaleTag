@@ -12,6 +12,8 @@ Only the unreleased work and the current minor series (0.8.x) are kept here. Rel
 
 ## [Unreleased]
 
+## [0.8.7] - 2026-12-28
+
 ### Added
 
 - **知识图谱 GUI 巡检的 npm 入口**：`npm run test:gui:kg` 对当前 `npm run build` 产物运行 [knowledge-graph-gui-check.cjs](scripts/knowledge-graph-gui-check.cjs) 的 `--baseline` 视觉基线。同一脚本的 `--explore-acceptance`、`--saved-views-acceptance`、`--relations-bulk-acceptance` 三组验收此前把渲染层 bundle 的文件名和主进程的哈希写死，换一次构建就必然失败；现在改为核对应用加载的是当前构建产出的 bundle，三组重新可用。
