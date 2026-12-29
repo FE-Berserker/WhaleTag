@@ -74,8 +74,6 @@ export function useTagActions({
       if (updates.length === 0) return;
       try {
         if (entries.length === 1) {
-          // Single: avoid the merge path — saveMany exists but is one IPC round
-          // trip less if we go straight to `save` for the common single-file case.
           await save(updates[0].entry, updates[0].meta);
         } else {
           await saveMany(updates);

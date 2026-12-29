@@ -1,3 +1,4 @@
+import { useLayoutEffect, useMemo, useRef } from 'react';
 import type { TFunction } from 'i18next';
 
 import type { DirEntry } from '../../../shared/ipc-types';
@@ -35,7 +36,7 @@ export interface UseFileListCellDataOptions {
   onOpen: FileCellData['onOpen'];
   selection: Pick<
     FileCellData,
-    'isSelected' | 'onSelectRow' | 'selectedPaths'
+    'isSelected' | 'subscribeSelection' | 'onSelectRow' | 'selectedPaths'
   >;
   /** The four IO commands the cells/tiles call directly. */
   commands: Pick<
@@ -106,6 +107,20 @@ export function useFileListCellData({
   layout,
   inlineRename,
 }: UseFileListCellDataOptions): FileCellData {
+  // The command bundle and copy closure capture the latest multi-selection.
+  // Cells only call these from events. Forward to the last committed handlers
+  // so a new selection doesn't change five props on every virtual row.
+  const latest = useRef({ commands, copy: setters.onCopy });
+  useLayoutEffect(() => {
+    latest.current = { commands, copy: setters.onCopy };
+  }, [commands, setters.onCopy]);
+  const actions = useMemo(() => ({
+    onCopy: (...args: Parameters<FileCellData['onCopy']>) => latest.current.copy(...args),
+    onMove: (...args: Parameters<ListCommands['handleMove']>) => latest.current.commands.handleMove(...args),
+    onDelete: (...args: Parameters<ListCommands['handleDelete']>) => latest.current.commands.handleDelete(...args),
+    onDropTag: (...args: Parameters<ListCommands['handleDropTag']>) => latest.current.commands.handleDropTag(...args),
+    onDropFiles: (...args: Parameters<ListCommands['handleDropFiles']>) => latest.current.commands.handleDropFiles(...args),
+  }), []);
   return useStableBag<FileCellData>({
     entries: visible,
     knowledgeGraph,
@@ -118,16 +133,13 @@ export function useFileListCellData({
     readOnly,
     t,
     isSelected: selection.isSelected,
+    subscribeSelection: selection.subscribeSelection,
     selectedPaths: selection.selectedPaths,
     onSelectRow: selection.onSelectRow,
     onOpen,
     ...cellActions,
-    onCopy: setters.onCopy,
+    ...actions,
     onRename: setters.onRename,
-    onMove: commands.handleMove,
-    onDelete: commands.handleDelete,
-    onDropTag: commands.handleDropTag,
-    onDropFiles: commands.handleDropFiles,
     onSetEntryDateTag: tagActions.handleSetEntryDateTag,
     onRemoveEntryDateTag: tagActions.handleRemoveEntryDateTag,
     onSetEntryDateTags: tagActions.handleSetEntryDateTags,

@@ -1,7 +1,7 @@
 /**
  * The lightbox's object-URL cache on its own (P1-3 / P1-4 / P3-19): one read
- * per path, a read that checks the window when it LANDS, and a session tag
- * that close and unmount both move. `MediaLightbox.load.test.tsx` covers the
+ * per path, window changes, aborts and late responses after close or unmount.
+ * `MediaLightbox.load.test.tsx` covers the
  * same contract through the component; these pin the hook's own edges.
  */
 import globalJsdom from 'global-jsdom';
@@ -102,6 +102,39 @@ afterEach(() => cleanup());
 after(() => cleanupDom?.());
 
 describe('useImageObjectUrlCache', () => {
+  it('aborts obsolete reads, preserves neighbors and starts fresh on a rapid return', async (t) => {
+    const signals: AbortSignal[] = [];
+    t.mock.method(globalThis, 'fetch', (_url: string, { signal }: RequestInit) =>
+      new Promise<Response>((_resolve, reject) => {
+        assert.ok(signal);
+        signals.push(signal);
+        signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+      }));
+    const view = mount();
+    const cache = view.result.current;
+    cache.keep(paths('a.jpg', 'b.jpg'));
+    const first = cache.load('/album/a.jpg');
+    const neighbor = cache.load('/album/b.jpg');
+    cache.keep(paths('b.jpg', 'c.jpg'));
+    assert.equal(signals[0].aborted, true);
+    assert.equal(signals[1].aborted, false);
+    assert.equal(cache.load('/album/b.jpg'), neighbor);
+    cache.keep(paths('a.jpg', 'b.jpg'));
+    const second = cache.load('/album/a.jpg');
+    assert.notEqual(first, second);
+    assert.equal(await first, null);
+    assert.equal(cache.load('/album/a.jpg'), second, 'late cleanup kept the new read');
+    cache.reset();
+    assert.deepEqual(await Promise.all([neighbor, second]), [null, null]);
+    cache.keep(paths('b.jpg'));
+    const reopened = cache.load('/album/b.jpg');
+    view.unmount();
+    assert.equal(await reopened, null);
+    assert.equal(signals.length, 4);
+    assert.ok(signals.every((signal) => signal.aborted));
+    assert.equal(created, 0);
+  });
+
   it('reads a path at most once at a time and hands every caller the same URL', async () => {
     const cache = mount().result.current;
     cache.keep(paths('a.jpg'));

@@ -71,14 +71,14 @@ export function useFileListLayout({
   // `preventScroll: true` (it must not yank the page while clicking), and
   // react-window unmounts off-screen rows — so without this the caret could
   // walk past the last visible row and disappear.
-  useEffect(() => {
+  const scrollToIndex = useCallback((index: number) => {
     // A focus index the list has no row for (the entries are not there yet)
     // is left alone: react-window throws on an index past its last row.
-    if (focusIndex === null || focusIndex >= visibleCount) return;
+    if (index < 0 || index >= visibleCount) return;
     if (viewMode === 'grid') {
       gridRef.current?.scrollToCell({
-        rowIndex: Math.floor(focusIndex / gridColumns),
-        columnIndex: focusIndex % gridColumns,
+        rowIndex: Math.floor(index / gridColumns),
+        columnIndex: index % gridColumns,
         rowAlign: 'smart',
         columnAlign: 'smart',
         behavior: 'auto',
@@ -87,12 +87,16 @@ export function useFileListLayout({
     }
     if (viewMode === 'list') {
       listRef.current?.scrollToRow({
-        index: focusIndex,
+        index,
         align: 'smart',
         behavior: 'auto',
       });
     }
-  }, [focusIndex, viewMode, gridColumns, visibleCount, gridRef, listRef]);
+  }, [viewMode, gridColumns, visibleCount, gridRef, listRef]);
+
+  useEffect(() => {
+    if (focusIndex !== null) scrollToIndex(focusIndex);
+  }, [focusIndex, scrollToIndex]);
 
   return {
     gridContainerRef,
@@ -100,5 +104,6 @@ export function useFileListLayout({
     gridColumns,
     gridColumnWidth,
     handleGridResize,
+    scrollToIndex,
   };
 }

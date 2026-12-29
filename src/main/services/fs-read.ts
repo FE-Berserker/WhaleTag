@@ -1,9 +1,12 @@
 import path from 'path';
-import { promises as fsp } from 'fs';
+import { promises as fsp, stat, type Dirent, type Stats } from 'fs';
 import { DirEntry } from '../../shared/ipc-types';
+import { entryFromName, expandTree, type DirectoryProgress, type TreeNames } from '../../shared/directory-stream';
 import { compareNames } from '../../shared/name-collator';
-import { MAX_RECURSIVE_ENTRIES } from '../../shared/recursive-limits';
+import { MAX_DIRECTORY_CHANGES, MAX_RECURSIVE_ENTRIES } from '../../shared/recursive-limits';
+import { compactTree, directorySelection, invalidateSelection, takeTree, visibleChild } from './directory-selection';
 import { mapWithConcurrency } from '../concurrency';
+import { foldPath } from '../path-fold';
 import { decodeTextBuffer } from '../text-decode';
 
 /**
@@ -19,57 +22,119 @@ import { decodeTextBuffer } from '../text-decode';
  * forgets it reads outside the locations — see docs/13 §10.
  */
 
-/** Names of entries that are never useful to show in a file browser. */
-const HIDDEN = new Set(['.DS_Store', 'Thumbs.db', 'ehthumbs.db']);
-
-function entryFromName(dirPath: string, name: string): DirEntry {
-  const fullPath = path.join(dirPath, name);
-  return {
-    name,
-    path: fullPath,
-    isDirectory: false,
-    isFile: true,
-    size: 0,
-    modified: '',
-    extension: name.includes('.')
-      ? name.slice(name.lastIndexOf('.') + 1).toLowerCase()
-      : '',
-  };
+// Only for direct child names returned by readdir (never arbitrary input).
+// Normalize the parent once, preserving drive-relative paths and UNC roots.
+function childPrefix(dirPath: string): string {
+  return path.join(dirPath, '_').slice(0, -1);
 }
 
-/**
- * Stats one directory entry (falling back to lstat for broken symlinks).
- * Returns null when the entry can't be read at all, so the caller can skip it.
- */
-async function buildEntry(dirPath: string, name: string): Promise<DirEntry | null> {
-  const entry = entryFromName(dirPath, name);
-  try {
-    const stat = await fsp.stat(entry.path);
-    entry.isDirectory = stat.isDirectory();
-    entry.isFile = stat.isFile();
-    entry.size = stat.isFile() ? stat.size : 0;
-    entry.modified = stat.mtime.toISOString();
-    if (entry.isDirectory) entry.extension = '';
-  } catch {
-    // Broken symlink / unreadable entry: fall back to lstat, skip if still bad.
-    try {
-      const lstat = await fsp.lstat(entry.path);
-      entry.isDirectory = lstat.isDirectory();
-      entry.isFile = lstat.isFile();
-    } catch {
-      return null;
-    }
-  }
+function fromDirent(prefix: string, child: Dirent): DirEntry {
+  const entry = entryFromName(prefix, child.name);
+  entry.isDirectory = child.isDirectory();
+  entry.isFile = child.isFile();
+  if (entry.isDirectory) entry.extension = '';
   return entry;
+}
+
+/** Keep broken links via lstat. Skip an entry that can no longer be read. */
+async function fallbackEntry(entry: DirEntry): Promise<DirEntry | null> {
+  try {
+    const link = await fsp.lstat(entry.path);
+    entry.isDirectory = link.isDirectory();
+    entry.isFile = link.isFile();
+    return entry;
+  } catch {
+    return null;
+  }
+}
+
+function applyStat(entry: DirEntry, info: Stats): DirEntry {
+  entry.isDirectory = info.isDirectory();
+  entry.isFile = info.isFile();
+  entry.size = entry.isFile ? info.size : 0;
+  entry.modified = info.mtime.toISOString();
+  if (entry.isDirectory) entry.extension = '';
+  return entry;
+}
+
+async function buildEntry(prefix: string, name: string): Promise<DirEntry | null> {
+  const entry = entryFromName(prefix, name);
+  try {
+    return applyStat(entry, await fsp.stat(entry.path));
+  } catch {
+    return fallbackEntry(entry);
+  }
+}
+
+const STAT_CONCURRENCY = 16;
+
+/** Worker-only optional bulk reader. A directory is represented by size -1.
+ * Reject the whole batch on a missing name, an unsupported entry or a race
+ * that changes a type. The ordinary stat/lstat reader is authoritative. */
+export type ReadAttributes = (prefix: string, names: string[]) => Float64Array | null;
+
+function batchEntries(prefix: string, children: Dirent[], read?: ReadAttributes): DirEntry[] | null {
+  if (!read || children.length < 256 || !children.every((d) => d.isFile() || d.isDirectory())) return null;
+  const pairs = read(prefix, children.map((d) => d.name));
+  if (!pairs || pairs.length !== children.length * 2) return null;
+  const entries: DirEntry[] = [];
+  for (let i = 0; i < children.length; i++) {
+    const size = pairs[2 * i];
+    const modified = new Date(pairs[2 * i + 1]);
+    if (!Number.isSafeInteger(size) || size < -1 || (size === -1) !== children[i].isDirectory() ||
+        !Number.isFinite(modified.getTime())) return null;
+    const entry = fromDirent(prefix, children[i]);
+    entry.size = size === -1 ? 0 : size;
+    entry.modified = modified.toISOString();
+    entries.push(entry);
+  }
+  return entries;
+}
+
+// A large flat scan would otherwise allocate a Promise chain (and resume
+// multiple microtasks) for every successful stat. Each lane holds one slot
+// until its result, including a possible broken-link fallback, is complete.
+function statChildren(prefix: string, children: Dirent[]): Promise<(DirEntry | null)[]> {
+  if (children.length < 256) {
+    return mapWithConcurrency(children, STAT_CONCURRENCY, (d) => buildEntry(prefix, d.name));
+  }
+  const results = new Array<DirEntry | null>(children.length);
+  let next = 0;
+  return new Promise((resolve, reject) => {
+    let remaining = children.length;
+    function schedule(): void {
+      if (next >= children.length) return;
+      const index = next++;
+      const entry = entryFromName(prefix, children[index].name);
+      const finish = (value: DirEntry | null) => {
+        results[index] = value;
+        if (--remaining === 0) resolve(results);
+        else schedule();
+      };
+      try {
+        stat(entry.path, (error, info) => {
+          if (error || !Number.isFinite(info.mtime.getTime())) {
+            void fallbackEntry(entry).then(finish).catch(reject);
+          } else {
+            finish(applyStat(entry, info));
+          }
+        });
+      } catch (error) {
+        reject(error);
+      }
+    }
+    for (let i = 0; i < STAT_CONCURRENCY; i++) schedule();
+  });
 }
 
 /** Resolves metadata for every direct child of `dirPath`. */
 export async function listDirectory(dirPath: string): Promise<DirEntry[]> {
-  const names = (await fsp.readdir(dirPath)).filter((n) => !HIDDEN.has(n));
+  const names = (await fsp.readdir(dirPath)).filter((n) => visibleChild(n));
+  const prefix = childPrefix(dirPath);
   // Stat entries with bounded concurrency — a 10k-file directory would
   // otherwise fan out 10k simultaneous stat syscalls.
-  const entries = await mapWithConcurrency(names, 16, (name) =>
-    buildEntry(dirPath, name)
+  const entries = await mapWithConcurrency(names, STAT_CONCURRENCY, (name) =>
+    buildEntry(prefix, name)
   );
   const results = entries.filter((e): e is DirEntry => e !== null);
 
@@ -82,6 +147,57 @@ export async function listDirectory(dirPath: string): Promise<DirEntry[]> {
   });
 
   return results;
+}
+
+/** Tree rows only need identity, type and extension. Resolve links just as
+ * the main list does, without stat-ing every ordinary file in a huge folder. */
+export async function listDirectoryForTree(dirPath: string): Promise<DirEntry[]> {
+  return expandTree(await treeSnapshot(dirPath));
+}
+
+export async function treeSnapshot(dirPath: string): Promise<TreeNames | DirEntry[]> {
+  const shared = await takeTree(dirPath);
+  if (shared) return shared;
+  const children = await fsp.readdir(dirPath, { withFileTypes: true });
+  const prefix = childPrefix(dirPath);
+  if (children.length >= 512) {
+    const snapshot = compactTree(prefix, children);
+    if (snapshot) return snapshot;
+  }
+  const entries: DirEntry[] = [];
+  const links: string[] = [];
+  for (const child of children) {
+    if (!visibleChild(child.name, true)) continue;
+    if (child.isSymbolicLink()) {
+      links.push(child.name);
+      continue;
+    }
+    entries.push(fromDirent(prefix, child));
+  }
+  for (const link of await mapWithConcurrency(links, STAT_CONCURRENCY, (name) => buildEntry(prefix, name))) {
+    if (link) entries.push(link);
+  }
+  // The tree reducer sorts once, after the complete listing arrives.
+  return entries;
+}
+
+/** Reconcile against the spelling actually on disk, including case-only
+ * renames. Never join a watcher or IPC-supplied string to a filesystem path. */
+export async function listDirectoryChanges(
+  dirPath: string, names: string[], showHiddenFiles: boolean
+): Promise<{ entries: DirEntry[]; total: number }> {
+  if (!Array.isArray(names) || !names.length || names.length > MAX_DIRECTORY_CHANGES ||
+    names.some((n) => typeof n !== 'string' || !n || n === '.' || n === '..' ||
+      n.includes('\0') || /[\\/]/.test(n))) {
+    throw new Error('Invalid directory change names');
+  }
+  const wanted = new Set(names.map((name) => foldPath(name)));
+  invalidateSelection(dirPath);
+  const children = (await fsp.readdir(dirPath, { withFileTypes: true }))
+    .filter((d) => visibleChild(d.name, showHiddenFiles));
+  const changed = children.filter((d) => wanted.has(foldPath(d.name)));
+  const entries = await statChildren(childPrefix(dirPath), changed);
+  return { entries: entries.filter((e): e is DirEntry => !!e), total: children.length };
 }
 
 /**
@@ -99,8 +215,12 @@ export async function listDirectory(dirPath: string): Promise<DirEntry[]> {
  */
 export async function listDirectoryLimited(
   dirPath: string,
-  rawLimit: number
-): Promise<{ entries: DirEntry[]; total: number }> {
+  rawLimit: number,
+  // Desktop filters before spending the budget. Omitted for the MCP listing.
+  showHiddenFiles?: boolean,
+  progress?: (message: DirectoryProgress) => void,
+  readAttributes?: ReadAttributes
+): Promise<{ entries: DirEntry[]; total: number; streamed?: boolean }> {
   // `limit` arrives over IPC from the renderer (or from an MCP caller), so
   // it is untrusted: a NaN / negative / fractional value would make `slice`
   // return nothing or an odd count and silently hide the whole directory.
@@ -108,30 +228,62 @@ export async function listDirectoryLimited(
     throw new Error(`listDirectoryLimited: invalid limit ${String(rawLimit)}`);
   }
   const limit = Math.max(1, Math.floor(rawLimit));
-  const dirents = (await fsp.readdir(dirPath, { withFileTypes: true })).filter(
-    (d) => !HIDDEN.has(d.name)
-  );
-  const total = dirents.length;
-  dirents.sort((a, b) => {
-    const aDir = a.isDirectory();
-    const bDir = b.isDirectory();
-    if (aDir !== bDir) return aDir ? -1 : 1;
-    return compareNames(a.name, b.name);
-  });
-
-  const selected = dirents.slice(0, limit).map((d) => d.name);
-  const built = await mapWithConcurrency(selected, 16, (name) =>
-    buildEntry(dirPath, name)
-  );
-  const entries = built.filter((e): e is DirEntry => e !== null);
-  entries.sort((a, b) => {
-    if (a.isDirectory !== b.isDirectory) {
-      return a.isDirectory ? -1 : 1;
+  const { selected, total } = await directorySelection(dirPath, limit, showHiddenFiles, !!progress);
+  const prefix = childPrefix(dirPath);
+  // Publish all names so the scrollbar and select-all already cover the
+  // directory. Read the first screens once, then spend the same bounded
+  // stat budget on the rest. Links need real types before we can order them.
+  let built: (DirEntry | null)[];
+  let streamed = false;
+  if (progress && selected.length >= 512 && selected.every((d) => d.isFile() || d.isDirectory())) {
+    built = await statChildren(prefix, selected.slice(0, 96));
+    const head = built.filter((e): e is DirEntry => !!e);
+    const tail = selected.slice(built.length);
+    streamed = head.length === built.length &&
+      head.every((e, i) => e.isDirectory === selected[i].isDirectory() && e.isFile === selected[i].isFile());
+    if (streamed) {
+      const firstFile = tail.findIndex((d) => d.isFile());
+      progress({ head, prefix, names: tail.map((d) => d.name),
+        directoryCount: firstFile < 0 ? tail.length : firstFile });
     }
-    return compareNames(a.name, b.name);
-  });
+    // Try one bulk lookup for the remaining positions. The portable path
+    // keeps the original concurrency. Both use the same bounded messages.
+    const batchSize = 2048;
+    const attributes = batchEntries(prefix, tail, readAttributes);
+    const tailOffset = built.length;
+    for (let offset = tailOffset; offset < selected.length; offset += batchSize) {
+      const start = offset - tailOffset;
+      const batch = attributes
+        ? attributes.slice(start, start + batchSize)
+        : await statChildren(prefix, selected.slice(offset, offset + batchSize));
+      built.push(...batch);
+      if (!streamed) continue;
+      const sizes: number[] = [];
+      const modified: string[] = [];
+      for (const [i, item] of batch.entries()) {
+        const expected = selected[offset + i];
+        if (!item || item.isFile !== expected.isFile() || item.isDirectory !== expected.isDirectory()) {
+          streamed = false;
+          break;
+        }
+        sizes.push(item.size);
+        modified.push(item.modified);
+      }
+      if (streamed) progress({ offset, sizes, modified });
+    }
+  } else {
+    built = batchEntries(prefix, selected, readAttributes) ?? await statChildren(prefix, selected);
+  }
+  if (progress && selected.length >= 512 && !streamed) invalidateSelection(dirPath);
+  const entries = built.filter((e): e is DirEntry => e !== null);
+  if (built.some((e, i) => e && e.isDirectory !== selected[i].isDirectory())) {
+    entries.sort((a, b) => {
+      if (a.isDirectory !== b.isDirectory) return a.isDirectory ? -1 : 1;
+      return compareNames(a.name, b.name);
+    });
+  }
 
-  return { entries, total };
+  return streamed ? { entries, total, streamed } : { entries, total };
 }
 
 /**
@@ -151,26 +303,23 @@ export async function listDirectoryLimited(
 export async function listDirectoryRecursive(
   dirPath: string,
   remainingDepth: number,
-  // Remaining entry budget for this subtree; the top-level caller uses the
-  // full cap and each recursion spends what it collected so a runaway branch
-  // is bounded by the original limit, not by per-call limits.
-  cap = MAX_RECURSIVE_ENTRIES
+  cap = MAX_RECURSIVE_ENTRIES,
+  showHiddenFiles = true
 ): Promise<DirEntry[]> {
-  const direct = (await listDirectory(dirPath)).filter(
-    (e) => e.name !== '.whale'
-  );
-  if (direct.length >= cap) return direct.slice(0, cap);
-  const all: DirEntry[] = [...direct];
-  if (remainingDepth <= 1) return all;
-
-  const dirs = direct.filter((e) => e.isDirectory);
-  const nested = await mapWithConcurrency(dirs, 16, (d) =>
-    listDirectoryRecursive(d.path, remainingDepth - 1, cap - all.length)
-  );
-  for (const children of nested) {
-    all.push(...children);
-    if (all.length >= cap) return all.slice(0, cap);
+  // One budget, in display order: direct entries first, then each subtree.
+  // Only one 16-wide stat pool is active, including at depth 5.
+  const all: DirEntry[] = [];
+  async function visit(dir: string, depth: number): Promise<void> {
+    if (all.length >= cap) return;
+    const { entries } = await listDirectoryLimited(dir, cap - all.length, showHiddenFiles);
+    all.push(...entries);
+    if (depth <= 1) return;
+    for (const entry of entries) {
+      if (all.length >= cap) break;
+      if (entry.isDirectory) await visit(entry.path, depth - 1);
+    }
   }
+  await visit(dirPath, remainingDepth);
   return all;
 }
 

@@ -3,11 +3,15 @@ import globalJsdom from 'global-jsdom';
 import { after, afterEach, before, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'module';
-import { act, cleanup, render, waitFor } from '@testing-library/react';
 import type { DirEntry, SidecarIssue, SidecarReadResult } from '../../shared/ipc-types';
 import type { DirectoryContentContextValue } from './DirectoryContentContextProvider';
 
 const require_ = createRequire(__filename);
+type TestingLibrary = typeof import('@testing-library/react');
+let act: TestingLibrary['act'];
+let cleanup: TestingLibrary['cleanup'];
+let render: TestingLibrary['render'];
+let waitFor: TestingLibrary['waitFor'];
 const savedCache = new Map<string, NodeJS.Module | undefined>();
 let cleanupDom: (() => void) | undefined;
 let Provider!: typeof import('./DirectoryContentContextProvider').DirectoryContentContextProvider;
@@ -22,7 +26,10 @@ let depthSidecars: SidecarReadResult['sidecars'] = {};
 let bulkSidecars: SidecarReadResult['sidecars'] = {};
 let issues: SidecarIssue[] = [];
 let depthCalls: unknown[][] = [];
+let previews: Array<((data: string) => void) | undefined> = [];
+let changedNames: string[][] = [];
 let bulkCalls: unknown[][] = [];
+let recursiveCalls: unknown[][] = [];
 /** When set, the depth-one sidecar read rejects with this error. */
 let sidecarsFailure: Error | null = null;
 /** Optional per-test override for the depth-one sidecar response. */
@@ -35,7 +42,7 @@ let dirChangedListeners: Array<(ev: { rootPath: string; paths: string[] }) => vo
 let listDirectoryImpl: (
   dirPath: string,
   options?: { limit?: number }
-) => Promise<DirEntry[]> = async () => entries;
+) => Promise<DirEntry[] | { complete: number }> = async () => entries;
 /** Folder-meta writes issued by the provider (view mode / entry size). */
 let metaWrites: { dirPath: string; patch: Record<string, unknown> }[] = [];
 /** When set, writeFolderMeta rejects with this error. */
@@ -79,12 +86,27 @@ function corrupt(dir: string): SidecarIssue {
   };
 }
 
-before(() => {
+before(async () => {
   cleanupDom = globalJsdom();
+  ({ act, cleanup, render, waitFor } = await import('@testing-library/react'));
   injectMock('-/services/ipc-api', {
     ipcApi: {
-      listDirectory: (dirPath: string, options?: { limit?: number }) =>
-        listDirectoryImpl(dirPath, options),
+      directorySnapshot: async (dirPath: string, options?: { limit?: number }, preview?: (data: string) => void) => {
+        previews.push(preview);
+        return JSON.stringify(await listDirectoryImpl(dirPath, options));
+      },
+      directoryChanges: async (_dirPath: string, names: string[]) => {
+        changedNames.push(names);
+        return { entries: entries.filter((e) => names.includes(e.name)), total: entries.length };
+      },
+      directorySidecars: async (dirPath: string, names: string) => {
+        depthCalls.push([dirPath, JSON.parse(names)]);
+        if (sidecarsFailure) throw sidecarsFailure;
+        if (readSidecarsDetailedImpl) {
+          return JSON.stringify(await readSidecarsDetailedImpl(dirPath, JSON.parse(names)));
+        }
+        return JSON.stringify({ sidecars: depthSidecars, issues });
+      },
       readSidecarsDetailed: async (dirPath: string, names: string[]) => {
         depthCalls.push([dirPath, names]);
         if (sidecarsFailure) throw sidecarsFailure;
@@ -93,7 +115,10 @@ before(() => {
         }
         return { sidecars: depthSidecars, issues };
       },
-      listDirectoryRecursive: async () => entries,
+      listDirectoryRecursive: async (...args: unknown[]) => {
+        recursiveCalls.push(args);
+        return entries;
+      },
       readSidecardsForPathsDetailed: async (...args: unknown[]) => {
         bulkCalls.push(args);
         return { sidecars: bulkSidecars, issues };
@@ -147,7 +172,10 @@ afterEach(() => {
   bulkSidecars = {};
   issues = [];
   depthCalls = [];
+  previews = [];
+  changedNames = [];
   bulkCalls = [];
+  recursiveCalls = [];
   sidecarsFailure = null;
   readSidecarsDetailedImpl = null;
   listDirectoryImpl = async () => entries;
@@ -180,11 +208,66 @@ function renderProvider() {
 }
 
 describe('DirectoryContentContextProvider flat listing cap', () => {
-  const { MAX_DIRECTORY_ENTRIES } = require_(
+  const { MAX_DIRECTORY_ENTRIES, MAX_RECURSIVE_ENTRIES } = require_(
     '../../shared/recursive-limits'
   ) as typeof import('../../shared/recursive-limits');
 
-  it('asks the main process for at most MAX_DIRECTORY_ENTRIES entries', async () => {
+  it('merges large JSON tag snapshots with filename tags, coordinates and descriptions', async () => {
+    entries = Array.from({ length: 512 }, (_, i) => entry(currentDir, i + ' [idea].md'));
+    const last = entries[511];
+    depthSidecars = { [last.name]: { tags: ['idea', 'idea', 'geo:30,120'], description: 'note' } };
+    renderProvider();
+    await waitFor(() => assert.equal(observed?.entries.length, 512));
+    assert.deepEqual(observed?.tagsByName.get(last.path), ['idea', 'geo:30,120']);
+    assert.deepEqual(observed?.geoByName.get(last.path), { lat: 30, lng: 120 });
+    assert.equal(observed?.descByName.get(last.path), 'note');
+    assert.equal(depthCalls.length, 1);
+  });
+
+  it('reuses only validated large tag projections and reads fresh attributes on return', async () => {
+    const parent = currentDir;
+    const files = Array.from({ length: 512 }, (_, i) => entry(parent, 'a' + i + '.txt'));
+    entries = files;
+    depthSidecars = { [files[0].name]: { tags: ['old'] } };
+    const view = renderProvider();
+    await waitFor(() => assert.equal(observed?.entries.length, 512));
+    const first = observed!.tagsByName;
+    currentDir = parent + '\\child';
+    entries = [entry(currentDir, 'other.txt')];
+    view.rerender(<Provider><Probe /></Provider>);
+    await waitFor(() => assert.equal(observed?.entries.length, 1));
+    currentDir = parent;
+    entries = files.map((e) => ({ ...e, size: 445 }));
+    view.rerender(<Provider><Probe /></Provider>);
+    await waitFor(() => assert.equal(observed?.entries.length, 512));
+    assert.equal(observed!.entries[0].size, 445);
+    assert.ok(observed!.tagsByName === first);
+    assert.equal(depthCalls.length, 3, 'reads the sidecar even for an apparent hit');
+    depthSidecars = { [files[0].name]: { tags: ['new'] } };
+    await act(() => observed!.refresh());
+    assert.deepEqual(observed!.tagsByName.get(files[0].path), ['new']);
+    entries = [...files.slice(0, 511), entry(parent, 'renamed [extra].txt')];
+    await act(() => observed!.refresh());
+    assert.deepEqual(observed!.tagsByName.get(entries[511].path), ['extra']);
+  });
+
+  it('does not present untagged rows if bulk attributes finish before tags', async () => {
+    const a = entry(currentDir, 'a.jpg');
+    let finish!: (value: SidecarReadResult) => void;
+    readSidecarsDetailedImpl = () => new Promise((resolve) => { finish = resolve; });
+    listDirectoryImpl = async () => {
+      previews[0]!(JSON.stringify({ head: [a], prefix: currentDir, names: [], directoryCount: 0 }));
+      return { complete: 1 };
+    };
+    renderProvider();
+    await waitFor(() => assert.equal(depthCalls.length, 1));
+    assert.equal(observed?.entries.length, 0);
+    await act(async () => finish({ sidecars: { 'a.jpg': { tags: ['fresh'] } }, issues: [] }));
+    assert.equal(observed?.entries.length, 1);
+    assert.deepEqual(observed?.tagsByName.get(a.path), ['fresh']);
+  });
+
+  it('asks for one extra visible entry to detect truncation', async () => {
     const calls: unknown[][] = [];
     listDirectoryImpl = (dirPath: string, options?: { limit?: number }) => {
       calls.push([dirPath, options]);
@@ -192,31 +275,124 @@ describe('DirectoryContentContextProvider flat listing cap', () => {
     };
     renderProvider();
     await waitFor(() => assert.equal(calls.length, 1));
-    assert.deepEqual(calls[0], [currentDir, { limit: MAX_DIRECTORY_ENTRIES }]);
+    assert.deepEqual(calls[0], [currentDir, {
+      limit: MAX_DIRECTORY_ENTRIES + 1, showHiddenFiles: false,
+    }]);
   });
 
-  it('flags a flat listing that came back at the cap', async () => {
+  it('publishes all names with tags before the tail resolves and preserves edits made meanwhile', async () => {
+    let release!: (items: DirEntry[]) => void;
+    listDirectoryImpl = () => new Promise((resolve) => { release = resolve; });
+    const a = entry(currentDir, 'a.jpg');
+    const b = entry(currentDir, 'b.jpg');
+    depthSidecars = { 'a.jpg': { tags: ['old'] } };
+    renderProvider();
+    await waitFor(() => assert.ok(previews[0]));
+    await act(async () => previews[0]!(JSON.stringify({
+      head: [a], prefix: currentDir + '\\', names: [b.name], directoryCount: 0,
+    })));
+    assert.equal(observed?.entries.length, 2);
+    assert.equal(observed?.entries[1].metadataPending, true);
+    assert.equal(observed?.loading, true);
+    assert.deepEqual(observed?.tagsByName.get(a.path), ['old']);
+    act(() => observed!.applySidecarUpdates([{ path: a.path, meta: { tags: ['new'] } }]));
+    await act(async () => release([a, b]));
+    assert.equal(observed?.loading, false);
+    assert.deepEqual(observed?.entries, [a, b]);
+    assert.deepEqual(observed?.tagsByName.get(a.path), ['new']);
+    assert.equal(depthCalls.length, 1);
+  });
+
+  it('merges attribute batches without recomputing tags or replacing the head', async () => {
+    let release!: () => void;
+    listDirectoryImpl = () => new Promise((resolve) => { release = () => resolve({ complete: 3 }); });
+    const a = entry(currentDir, 'a.txt');
+    renderProvider();
+    await waitFor(() => assert.ok(previews[0]));
+    const send = (message: unknown) => previews[0]!(JSON.stringify(message));
+    await act(async () => send({ head: [a], prefix: currentDir + '\\', names: ['b.txt', 'c.txt'], directoryCount: 0 }));
+    const { entries: initial, tagsByName } = observed!;
+    await act(async () => {
+      send({ offset: 1, sizes: [12], modified: [a.modified] });
+      send({ offset: 2, sizes: [25], modified: [a.modified] });
+      release();
+    });
+    assert.equal(initial[1].metadataPending, true);
+    assert.deepEqual(observed!.entries.map((e) => e.size), [1, 12, 25]);
+    assert.ok(!observed!.entries.some((e) => e.metadataPending));
+    assert.strictEqual(observed!.entries[0], initial[0]);
+    assert.strictEqual(observed!.tagsByName, tagsByName);
+    assert.equal(depthCalls.length, 1);
+  });
+
+  it('retries without streaming if a batch is lost', async () => {
+    const a = entry(currentDir, 'a.txt');
+    listDirectoryImpl = async () => previews.length === 1 ? { complete: 1 } : [a];
+    renderProvider();
+    await waitFor(() => assert.equal(observed?.entries[0]?.name, a.name));
+    assert.equal(previews.length, 2);
+    assert.equal(previews[1], undefined);
+    assert.equal(observed?.loading, false);
+  });
+
+  it('ignores late previews and completed snapshots after navigation', async () => {
+    let release!: (items: DirEntry[]) => void;
+    const old = currentDir;
+    listDirectoryImpl = (dir) => dir === old
+      ? new Promise((resolve) => { release = resolve; })
+      : Promise.resolve([entry(dir, 'current.txt')]);
+    const view = renderProvider();
+    await waitFor(() => assert.ok(previews[0]));
+    currentDir = 'C:\\other';
+    view.rerender(<Provider><Probe /></Provider>);
+    await waitFor(() => assert.equal(observed?.entries[0]?.name, 'current.txt'));
+    await act(async () => {
+      previews[0]!(JSON.stringify([entry(old, 'stale.txt')]));
+      release([entry(old, 'stale.txt')]);
+    });
+    assert.equal(observed?.entries[0]?.name, 'current.txt');
+    assert.equal(depthCalls.length, 1);
+  });
+
+  it('does not flag a flat listing with exactly the cap', async () => {
     entries = Array.from({ length: MAX_DIRECTORY_ENTRIES }, (_, i) =>
       entry(currentDir, `f${i}.txt`)
     );
     renderProvider();
     await waitFor(() => assert.equal(observed?.entries.length, MAX_DIRECTORY_ENTRIES));
-    assert.equal(observed?.flatTruncated, true);
+    assert.equal(observed?.flatTruncated, false);
+  });
+
+  it('checks the extra recursive entry without including it in the view or sidecar read', async () => {
+    depth = 2;
+    entries = Array.from({ length: MAX_RECURSIVE_ENTRIES }, (_, i) =>
+      entry(currentDir, `f${i}.txt`)
+    );
+    renderProvider();
+    await waitFor(() => assert.equal(observed?.entries.length, MAX_RECURSIVE_ENTRIES));
+    assert.equal(observed?.recursiveTruncated, false);
+    entries = [...entries, entry(currentDir, 'overflow.txt')];
+    await act(() => observed!.refresh());
+    assert.equal(observed?.recursiveTruncated, true);
+    assert.equal(observed?.entries.length, MAX_RECURSIVE_ENTRIES);
+    assert.equal((bulkCalls[1][0] as string[]).length, MAX_RECURSIVE_ENTRIES);
   });
 
   it('clears the flag below the cap and when the last location is removed', async () => {
-    entries = Array.from({ length: MAX_DIRECTORY_ENTRIES }, (_, i) =>
+    entries = Array.from({ length: MAX_DIRECTORY_ENTRIES + 1 }, (_, i) =>
       entry(currentDir, `f${i}.txt`)
     );
     const view = renderProvider();
     await waitFor(() => assert.equal(observed?.flatTruncated, true));
+    assert.equal(observed?.entries.length, MAX_DIRECTORY_ENTRIES);
+    assert.equal((depthCalls[0][1] as string[]).length, MAX_DIRECTORY_ENTRIES);
     // Navigate to a directory with fewer entries than the cap.
     entries = [entry(currentDir, 'only.txt')];
     await observed?.refresh();
     await waitFor(() => assert.equal(observed?.entries.length, 1));
     assert.equal(observed?.flatTruncated, false);
     // Losing the last location (`currentDirectoryPath` → '') resets it too.
-    entries = Array.from({ length: MAX_DIRECTORY_ENTRIES }, (_, i) =>
+    entries = Array.from({ length: MAX_DIRECTORY_ENTRIES + 1 }, (_, i) =>
       entry(currentDir, `f${i}.txt`)
     );
     await observed?.refresh();
@@ -341,9 +517,8 @@ describe('DirectoryContentContextProvider sidecar issues', () => {
     await waitFor(() => assert.equal(depthCalls.length, 2));
 
     act(() => {
-      observed!.applySidecarUpdates([
-        { path: a.path, meta: { tags: ['new'], description: 'saved' } },
-      ]);
+      observed!.applySidecarUpdates([{ path: a.path, meta: { tags: ['new'] } }]);
+      observed!.applySidecarUpdates([{ path: a.path, meta: { description: 'saved' } }]);
     });
     releaseSidecars({ sidecars: { 'a.txt': { tags: ['old'] } }, issues: [] });
     await act(() => refreshPromise);
@@ -537,6 +712,59 @@ describe('DirectoryContentContextProvider sidecar issues', () => {
     );
   });
 
+  it('hides the old rows while navigating but keeps them during an in-place refresh', async () => {
+    const first = entry(currentDir, 'first.txt');
+    entries = [first];
+    depthSidecars = { 'first.txt': { tags: ['keep'] } };
+    const view = renderProvider();
+    await waitFor(() => assert.equal(observed?.tagsByName.get(first.path)?.[0], 'keep'));
+    let release!: (list: DirEntry[]) => void;
+    listDirectoryImpl = () => new Promise((resolve) => { release = resolve; });
+    let pending!: Promise<void>;
+    act(() => { pending = observed!.refresh(); });
+    await waitFor(() => assert.ok(release));
+    assert.deepEqual(observed?.entries, [first]);
+    release([first]);
+    await act(() => pending);
+    currentDir = 'C:\\second';
+    const second = entry(currentDir, 'second.txt');
+    const previous = release;
+    view.rerender(<Provider><Probe /></Provider>);
+    assert.ok(observed?.loading);
+    assert.deepEqual(observed?.entries, []);
+    assert.equal(observed?.tagsByName.size, 0);
+    await waitFor(() => assert.notEqual(release, previous));
+    release([second]);
+    await waitFor(() => assert.deepEqual(observed?.entries, [second]));
+  });
+
+  it('forces recursive scans on manual refresh, relevant changes and unnamed events', async () => {
+    depth = 2;
+    entries = [entry(currentDir, 'a.txt')];
+    renderProvider();
+    await waitFor(() => assert.equal(recursiveCalls.length, 1));
+    const options = { maxDepth: 2, showHiddenFiles: false };
+    assert.deepEqual(recursiveCalls[0], [currentDir, { ...options, force: false }]);
+    await act(() => observed!.refresh());
+    assert.deepEqual(recursiveCalls[1], [currentDir, { ...options, force: true }]);
+    for (const paths of [['sub/new.txt'], [''], []]) {
+      const count = recursiveCalls.length;
+      act(() => { dirChangedListeners[0]({ rootPath: currentDir, paths }); });
+      await waitFor(() => assert.equal(recursiveCalls.length, count + 1));
+      assert.deepEqual(recursiveCalls[count], [currentDir, { ...options, force: true }]);
+    }
+  });
+
+  it('ignores changes below the visible depth but observes a direct folder mtime change', async () => {
+    renderProvider();
+    await waitFor(() => assert.equal(depthCalls.length, 1));
+    act(() => { dirChangedListeners[0]({ rootPath: currentDir, paths: ['a/b/c.txt'] }); });
+    await new Promise((resolve) => setTimeout(resolve, 420));
+    assert.equal(depthCalls.length, 1);
+    act(() => { dirChangedListeners[0]({ rootPath: currentDir, paths: ['a/b.txt'] }); });
+    await waitFor(() => assert.equal(depthCalls.length, 2));
+  });
+
   it('re-reads the folder on screen NOW when a refresh taken earlier is called', async () => {
     currentDir = 'C:\\first';
     listDirectoryImpl = (dirPath) =>
@@ -578,6 +806,53 @@ describe('DirectoryContentContextProvider sidecar issues', () => {
       observed?.entries.map((item) => item.name),
       ['two.txt']
     );
+  });
+
+  it('patches a watcher burst without refreshing untouched entries or tags', async () => {
+    const a = entry(currentDir, 'a.txt');
+    const b = entry(currentDir, 'b.txt');
+    entries = [a, b];
+    depthSidecars = { 'a.txt': { tags: ['a'] }, 'b.txt': { tags: ['b'] } };
+    renderProvider();
+    await waitFor(() => assert.equal(observed?.loading, false));
+    const untouched = observed!.entries[0];
+    const c = entry(currentDir, 'c.txt');
+    entries = [a, c];
+    depthSidecars = { 'c.txt': { tags: ['c'] } };
+    act(() => dirChangedListeners[0]({ rootPath: currentDir, paths: ['b.txt', 'c.txt', 'c.txt'] }));
+    await waitFor(() => assert.equal(observed?.entries[1]?.name, 'c.txt'));
+    assert.deepEqual(changedNames, [['b.txt', 'c.txt']]);
+    assert.equal(previews.length, 1);
+    assert.equal(observed?.entries[0], untouched);
+    assert.deepEqual(depthCalls[1], [currentDir, ['c.txt']]);
+    assert.deepEqual(observed?.tagsByName.get(a.path), ['a']);
+    assert.deepEqual(observed?.tagsByName.get(c.path), ['c']);
+    assert.equal(observed?.tagsByName.has(b.path), false);
+    act(() => dirChangedListeners[0]({ rootPath: currentDir, paths: [''] }));
+    await waitFor(() => assert.equal(previews.length, 2));
+    assert.equal(previews[1], undefined, 'never replace an existing screen with a preview');
+    assert.equal(changedNames.length, 1);
+  });
+
+  it('finishes a slow listing before rechecking changes that arrived during it', async () => {
+    let release!: (items: DirEntry[]) => void;
+    let calls = 0;
+    listDirectoryImpl = () => ++calls === 1
+      ? new Promise((resolve) => { release = resolve; })
+      : Promise.resolve([entry(currentDir, 'updated.txt')]);
+    renderProvider();
+    await waitFor(() => assert.equal(calls, 1));
+    await act(async () => {
+      for (const listener of dirChangedListeners) {
+        listener({ rootPath: currentDir, paths: [''] });
+      }
+      await new Promise((resolve) => setTimeout(resolve, 350));
+    });
+    assert.equal(calls, 1);
+    await act(async () => release([entry(currentDir, 'initial.txt')]));
+    assert.equal(observed?.entries[0]?.name, 'initial.txt');
+    await waitFor(() => assert.equal(observed?.entries[0]?.name, 'updated.txt'));
+    assert.equal(calls, 2);
   });
 
   it('coalesces a burst of external changes into one re-read of the folder on screen', async () => {

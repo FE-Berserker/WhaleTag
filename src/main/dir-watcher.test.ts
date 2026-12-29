@@ -23,6 +23,7 @@ import {
   _setReconnectBaseDelayForTest,
   _setRetryBaseDelayForTest,
   _setDebounceForTest,
+  watchFlushDelay,
   _setReindexDebounceForTest,
   planReindex,
   indexSyncState,
@@ -32,6 +33,8 @@ import {
   type DirChangedEvent,
 } from './dir-watcher';
 import * as indexWorkerHost from './index-worker-host';
+import { loadRecursiveScan } from './recursive-cache';
+import { listDirectoryRecursive } from './services/fs-read';
 
 /** Either rebuild op: a small burst is targeted (`index:refreshPaths`), the
  *  blanket marker / a large burst / a retry walks (`index:build`). */
@@ -40,7 +43,7 @@ const isRebuild = (op: string): boolean =>
 
 /**
  * These tests exercise real fs.watch + real timers end to end, so the
- * production debounce/backoff windows (500 ms flush, 1.5 s reindex, 1.5 s
+ * production debounce/backoff windows (80–250 ms flush, 1.5 s reindex, 1.5 s
  * retry base) would make the suite wait minutes. Shrink the same timers
  * through the test seams; the ordering, coalescing and backoff semantics are
  * unchanged. Deliberate wall-clock assertions below use these scaled values.
@@ -60,6 +63,16 @@ _setRetryBaseDelayForTest(RETRY_BASE_DELAY_MS);
  * test runner). The index worker's `request` is stubbed via its CommonJS
  * module binding — no real utilityProcess is spawned.
  */
+
+describe('watcher flush timing', () => {
+  it('groups ordinary saves quickly and bounds the wait during bulk writes', () => {
+    assert.equal(watchFlushDelay(1, 0), 80);
+    assert.equal(watchFlushDelay(8, 100), 80);
+    assert.equal(watchFlushDelay(9, 100), 250);
+    assert.equal(watchFlushDelay(500, 960), 40);
+    assert.equal(watchFlushDelay(2, 1500), 0);
+  });
+});
 
 function sleep(ms: number): Promise<void> {
   return new Promise((r) => setTimeout(r, ms));
@@ -612,11 +625,17 @@ describe('dir-watcher per-directory fallback (Linux path)', () => {
       'one watcher per real folder'
     );
 
-    await fsp.writeFile(path.join(root, 'a', 'b', 'one.txt'), 'one');
+    // Warm a scan at the root; a change two folders below it won't touch
+    // the root's mtime. Even a later navigation without force must see it.
+    const read = () => loadRecursiveScan(root, 3, listDirectoryRecursive);
+    const nested = path.join(root, 'a', 'b', 'one.txt');
+    assert.ok(!(await read()).some((e) => e.path === nested));
+    await fsp.writeFile(nested, 'one');
     await waitFor(
       () => events.flatMap((e) => e.paths).includes('a/b/one.txt'),
       'a change two levels down'
     );
+    assert.ok((await read()).some((e) => e.path === nested));
 
     // A folder created after the initial walk must be followed, including its
     // children created in the same call (mkdir -p style).

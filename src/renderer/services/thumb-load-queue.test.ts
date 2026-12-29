@@ -25,6 +25,30 @@ function flush(): Promise<void> {
 }
 
 describe('thumb-load-queue', () => {
+  it('pipelines raster images but reserves speculative work for idle time', async () => {
+    const started: string[] = [];
+    const slots = Array.from({ length: 6 }, () => deferred());
+    for (const [i, task] of slots.entries()) {
+      enqueueThumbLoad('image-' + i, () => {
+        started.push(String(i));
+        return task.promise;
+      }, { image: true });
+    }
+    const schedule = (key: string, prefetch: boolean) =>
+      enqueueThumbLoad(key, async () => { started.push(key); }, { prefetch, image: true });
+    schedule('ahead', true);
+    schedule('promoted', true);
+    schedule('current', false);
+    schedule('promoted', false);
+    assert.equal(started.length, 6);
+    slots[0].resolve();
+    await flush();
+    assert.deepEqual(started.slice(6), ['current', 'promoted']);
+    slots.forEach((slot) => slot.resolve());
+    await flush();
+    assert.deepEqual(started.slice(6), ['current', 'promoted', 'ahead']);
+  });
+
   it('caps concurrent loads at four and keeps FIFO order', async () => {
     const started: string[] = [];
     const pending: Deferred[] = [];

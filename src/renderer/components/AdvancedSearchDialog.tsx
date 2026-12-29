@@ -33,7 +33,7 @@ import { addSavedSearch, removeSavedSearch } from '-/reducers/savedsearches';
 import { useCurrentLocationContext } from '-/hooks/CurrentLocationContextProvider';
 import { ipcApi } from '-/services/ipc-api';
 import { errorMessage } from '-/services/errors';
-import { joinPath } from '-/services/path-util';
+import { joinPath, parentDir } from '-/services/path-util';
 import {
   isQueryEmpty,
   parseExtensions,
@@ -233,11 +233,11 @@ export default function AdvancedSearchDialog({
     setResults(null);
   };
 
-  const handlePick = async (entry: IndexEntry) => {
+  const handlePick = (entry: IndexEntry) => {
     if (!currentLocation) return;
     const abs = joinPath(currentLocation.path, entry.path);
-    const dir = entry.isDir ? abs : await ipcApi.parentDir(abs);
-    navigateTo(dir);
+    if (entry.isDir) navigateTo(abs);
+    else navigateTo(parentDir(abs), abs);
     onClose();
   };
 

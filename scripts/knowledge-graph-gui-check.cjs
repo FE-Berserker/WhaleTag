@@ -1442,7 +1442,7 @@ async function main() {
           total: visible.length,
           hitRecursiveCap: currentDepth > 1 && raw.length >= 10_000,
           renderedFileListRows: listRoot
-            ? listRoot.querySelectorAll('.MuiListItemButton-root[title]').length
+            ? listRoot.querySelectorAll('[role="listitem"][title]').length
             : 0,
           renderedTreeRows: document.querySelectorAll('[data-tree-row="true"]').length,
         };

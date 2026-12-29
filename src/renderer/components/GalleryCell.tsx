@@ -18,6 +18,7 @@ import { useTagDisplayLabels } from '../hooks/useTagDisplayLabels';
 import { usePeriodTagDialog } from './PeriodTagDialog';
 import ThumbIcon from './ThumbIcon';
 import { useIsFocused, type FocusIndexStore } from './focus-store';
+import { useCellSelected, type SelectionSubscription } from './file-list/useFileListSelection';
 import { todayIsoLocal } from '../domain/calendar';
 
 const TILE_TAG_MAX = 2;
@@ -37,6 +38,7 @@ export interface GalleryCellData {
   groups: TagGroup[];
   /** Currently selected entry paths. */
   selected: Set<string>;
+  subscribeSelection?: SelectionSubscription;
   /**
    * Select-gesture on a tile: plain selects one, `toggle` (Ctrl/Cmd) toggles,
    * `shift` extends the range from the anchor (handled by FileList).
@@ -82,6 +84,7 @@ export default function GalleryCell({
   tagColors,
   groups,
   selected,
+  subscribeSelection,
   onSelect,
   onOpen,
   onDropTag,
@@ -158,11 +161,13 @@ export default function GalleryCell({
 
   // Before the early return below, like every hook in this component.
   const isFocused = useIsFocused(focusStore, index);
+  // FileList mutates its Set in place. A click on an already focused tile
+  // changes neither the cell props nor the focus snapshot.
+  const isSelected = useCellSelected(entry, (item) => selected.has(item.path), subscribeSelection);
 
   if (!entry) return <div style={style} />;
 
   const dropActive = isOver && canDrop;
-  const isSelected = selected.has(entry.path);
 
   const tags = tagsByName.get(entry.path) ?? [];
   const hasRating = tags.some((tag) => ratingOfTag(tag) !== null);

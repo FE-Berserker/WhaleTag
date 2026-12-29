@@ -198,6 +198,7 @@ npm run build:extensions       # 重新生成 release/app/dist/extensions/<id>/
 - **测试坑**:`ipc.test.ts` 清理 require.cache 时要同时覆盖 `./ipc`、各域模块，以及加载时读取 Electron stub 的 `./executable-launch` 和 `./services/fs-write`；只清入口会留下旧 stub。**路径坑**:webpack 把主进程统一打到 `dist/main/`，源码 `ipc/` 的层级不会保留；`readHeicWasm`（`heicWasmPathFor(__dirname)`）与 `loadExtensionRegistry` 都从 `__dirname/..` 解析，分别指向 `extensions/heic-viewer/libheif.wasm` 与 `extensions/registry.json`。
 - 缩略图无 drawio / excalidraw kind 分支(`thumbnail.ts` 不处理这两类),`.drawio` / `.excalidraw` 在列表里走 `FileTypeIcon` 的品牌图标,不生成缩略图。
 - index / thumb 两个 worker host 的 reqId 关联 / spawn 生命周期同构,公共层在 [worker-protocol.ts](../src/main/worker-protocol.ts)(newRequest / completeRequest / failRequest / rejectAllPending);spawn / 传输层各写一遍:两者都以 `utilityProcess.fork` 启动各自的入口(`index-worker.ts` / `thumb-worker.ts`,入口路径分别由 [index-worker-spawn.ts](../src/main/index-worker-spawn.ts) / [thumb-worker-spawn.ts](../src/main/thumb-worker-spawn.ts) 解析)。
+- 桌面平铺快照与目录树使用 [directory-worker-host.ts](../src/main/directory-worker-host.ts) 管理的单个 Node 工作线程。注册文件读取处理器时预热，空闲 60 秒释放，下次请求重新启动。每个请求有独立编号和进度回调，完成后移除。线程异常退出时主进程重新检查位置权限，整批重读替换未完成的流。正常读盘错误直接返回给调用方。目录线程不加载索引或缩略图模块。
 
 **状态管理(§6)**
 

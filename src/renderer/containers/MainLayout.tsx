@@ -297,7 +297,7 @@ export default function MainLayout() {
                       display: activeTab === 'tree' ? 'flex' : 'none',
                     }}
                   >
-                    {currentLocation ? <DirectoryTree embedded /> : null}
+                    {currentLocation ? <DirectoryTree embedded visible={activeTab === 'tree'} /> : null}
                   </Box>
                 </Box>
                 {/* Actions bar pinned to the panel bottom, OUTSIDE the tab

@@ -20,7 +20,7 @@ interface DirectoryContentMetaValue {
   descByName: Map<string, string>;       // path → description
   geoByName: Map<string, { lat: number; lng: number } | null>; // path → geo
   recursiveTruncated: boolean;            // 递归扫描被 MAX_RECURSIVE_ENTRIES 截断
-  flatTruncated?: boolean;                // 平铺列表触到 MAX_DIRECTORY_ENTRIES(可能只是大目录的采样)
+  flatTruncated?: boolean;                // 平铺列表实际超过 MAX_DIRECTORY_ENTRIES
   sidecarIssues?: SidecarIssue[];        // 最近一次加载里损坏 / 读不出的 wsd.json
 }
 interface DirectoryUIValue {
@@ -42,7 +42,9 @@ type DirectoryContentContextValue = DirectoryContentMetaValue & DirectoryUIValue
 
 三个 Map 由**单趟遍历未排序 entries**产出。`entries` / `dirs` 的排序只改变显示数组；标签、描述、地理三张 Map 依赖未排序条目与 `sidecarsByPath`，因此翻转排序不会重建这些内容投影。
 
-**保存后的本地 patch**：`TagMetaContextProvider` 的 `save` / `saveMany` 仍先经过原有写盘与全部 settled 合同；单文件保存成功、或批量中的每个成功路径，才调用 `applySidecarUpdates` 局部更新 `sidecarsByPath`。条目的数组与对象引用保持不变，递归视图也不会为标签保存再跑 `listDirectoryRecursive` / sidecar 全量 IPC；失败路径不 patch，完整错误与 `updatedCount` 仍按原合同上抛。补丁记录保存完成时的 load 序号：此前已经在途的读取会用本地补丁覆盖旧快照，保存完成后才启动的读取则以磁盘为准，让其他程序的外部更新正常生效。最新 load 无论成功或失败，settle 后都会清理已终结的补丁；由单调 load 序号判定为过期的请求整份丢弃，不能覆盖新目录或新补丁。外部 watcher 事件之后仍按 §2 的合并规则做最终磁盘对账。
+**保存后的局部更新**由 `TagMetaContextProvider` 调用 `applySidecarUpdates` 完成。[标签编辑](./03-tagging.md) 只把主进程确认保存的标签写回 `sidecarsByPath`，批量操作一次更新全部成功路径。失败项保留原样，上抛的错误携带 `updatedCount` 和完整的 `errors`。条目数组和对象引用保持不变，递归视图无需重新扫描目录或重读全部 sidecar。
+
+仅在读取目录期间保留本次读取的补丁表。读取完成前，同一路径收到的标签和说明补丁按字段合并，显式清空也保留。当前读取完成时把补丁覆盖到读回的快照并释放补丁表。新读取使用独立的表，能看到保存之后的外部修改。序号过期的读取整份丢弃。
 
 **Map 全部以 `entry.path` 作 key**,同名跨目录文件互不污染。`FileList`、`PropertiesTray`、`EntryCard`、`GridCell`、`MapiqueView`、`TagCloudView`、`KnowledgeGraphView`、`kanban.ts` 的 `bucketEntries` 等所有消费方都用 `e.path` 查。
 
@@ -61,16 +63,18 @@ type DirectoryContentContextValue = DirectoryContentMetaValue & DirectoryUIValue
 
 **视图消费**:
 
-- 深度 = 1：走 `listDirectory(dirPath, { limit: MAX_DIRECTORY_ENTRIES })` + 单 `ipcApi.readSidecarsDetailed(dir, names)`，只读取当前目录；返回条数达到上限时 context 的 `flatTruncated` 为 true(见性能护栏)。
-- 深度 > 1:走 `listDirectoryRecursive(currentDirectoryPath, { maxDepth: viewDepth })` + 批量 `ipcApi.readSidecardsForPathsDetailed(allPaths)`
+- 深度为 1 时，主列表通过 `directorySnapshot` 按 `limit: MAX_DIRECTORY_ENTRIES + 1` 和 `showHiddenFiles` 请求当前目录。主进程按 `Dirent` 类型和名称筛出前 10,001 项，短时间返回目录可复用经校验的名称顺序，重新读取属性和侧车。符合条件的大目录先发布[渐进快照](./02-file-io.md)，渲染层按下标替换待补属性的条目，复用已完成的条目和标签、描述、地理位置映射。预览与各批次共用一次侧车读取，达到 512 项时走 [JSON 快照](./03-tagging.md)，小目录使用 `readSidecarsDetailed`，回退完整读取时若名称不一致再重读。中途更新至少间隔 150 ms，到达末批后直接提交。按名称升序时沿用主进程顺序，增量刷新和其他排序仍按当前列排序。链接需要查明实际类型，整批读取后按需重排。
+- 文件属性先完成时，主列表仍等待对应的侧车读取再显示新目录。渲染层只保留最近一次健康的大目录映射，条件为 JSON 不超过 2,097,152 个 UTF-16 码元，没有待合并的本地修改。返回时重新请求侧车，逐字比较响应并核对目录、路径和顺序。完全相同才复用标签、描述和坐标，文件大小和修改时间均来自新一轮扫描。
+- 深度为 2 至 5 时，`listDirectoryRecursive` 接收 `maxDepth`、`showHiddenFiles` 和 `force`。主进程先列出本层条目，再依次扫描排好序的子树。每次扫描共用一份剩余条数，最多同时查 16 项文件属性，额度用完就停止进入新分支。界面按完整路径批量调用 `readSidecardsForPathsDetailed`。
 
 **性能护栏**:
 
-- `MAX_RECURSIVE_ENTRIES = 10000` —— 主进程 `listDirectoryRecursive` 切片截断(剩余配额递归)
-- `MAX_DIRECTORY_ENTRIES = 10000`(与递归上限同在 [recursive-limits.ts](../src/shared/recursive-limits.ts))—— 单层 `listDirectory` 的 `options.limit`:主进程只对按名排好序的前 `limit` 个名字做 `stat`,IPC 不再返回整个巨型目录;渲染层以 `entries.length >= MAX_DIRECTORY_ENTRIES` 判定 `flatTruncated`,与 `recursiveTruncated` 并列暴露,`FileList` 用 `flatEntriesTruncated` 文案提示(按名称显示前 N 个,其余用搜索或打开子文件夹)
+- 平铺和递归的显示上限均为 10,000 项，定义见 [recursive-limits.ts](../src/shared/recursive-limits.ts)。主进程先排除 `.whale` 和设置要求隐藏的条目，最多多返回 1 项。只有收到第 10,001 项时才提示截断，这项不参与渲染、标签统计或元数据读取。
+- 切换目录时，`DirectoryContentContextProvider` 在当前路径与已加载路径不同时提供空列表和加载状态，避免操作上个目录的文件。刷新同一目录时保留当前行，列表返回后即可使用，说明与标签随后补齐。
 - `filterRecursiveEntries` 按相对 root 的完整路径剪枝:`showHiddenFiles=false` 时,隐藏目录及其所有后代不进入 entries 或 sidecar 批量读取,避免出现无父行的文件/幽灵图节点;`.whale` 在任何设置下都剔除(主进程扫描本就跳过它,这里用同一个 `isListedEntryName` 钉住不变量)。平铺列表(`showHiddenFiles=true`)走同一判定
 - `DirectoryContentContextProvider` 内 `useEffect` 200ms 防抖(`setTimeout` + `debouncedDepth` 守卫),拖动 1→5 只触发 1 次递归 IPC
-- `recursiveTruncated: boolean` 在 context 中暴露,由各消费者决定是否展示
+- 工具栏和文件操作触发的 `refresh()` 保留原有行并完整重读当前目录，递归时强制重扫。监听事件在平铺模式等待 24 ms，递归模式等待 300 ms，最多合并 1 秒。若仍在读取，先完成当前加载，再合并检查期间的变化。
+- [directory-changes.ts](../src/renderer/domain/directory-changes.ts) 将同一批通知按直接子项去重。健康且未截断的平铺列表复用未变条目和标签，只为改动项读取属性和标签。文件夹的直接子项变更也会触发文件夹时间更新。更深的事件不影响当前视图。丢失文件名、目录本身变更、超过 128 项、数量不符、截断或读取异常时回退到完整扫描。
 - 每次 `load` 带单调序号:慢的前一次目录 / 深度请求返回后直接丢弃,不覆盖新目录的 entries、也不清新加载的 loading 态;`SearchBar.runSearch` 同规则(旧查询晚到不得覆盖新查询的结果或错误)
 
 ## 3. 批量 sidecar 读取 IPC
@@ -134,5 +138,6 @@ context 暴露:
 
 ## 11. 已知取舍
 
-- **递归扫描缓存**：`listDirectoryRecursive` 把 `DirEntry[]` 缓存到 `<dir>/.whale/index-recursive/d<depth>.json`（[recursive-cache.ts](../src/main/recursive-cache.ts)），只缓存 scan，不缓存 sidecar。读取时以 `dirPath` + `folderMtime` 双守卫校验；delete / rename / move / copy / importExternal / mkdir 六类 fs-op 钩子清理祖先缓存。对 renderer 透明，IPC 仍返回 `DirEntry[]`。同一 `(dirPath, depth)` 的并发扫描经 `inflight` 去重;缓存的读取、写入与失效清理都先过 `metaPathIsReal`，`.whale/index-recursive` 经链接到达时按缓存未命中处理——不读、不写、不删。
+- **递归扫描缓存**由 [recursive-cache.ts](../src/main/recursive-cache.ts) 管理。`.whale/index-recursive/d<深度>.json` 保存含隐藏项的扫描，`d<深度>-visible.json` 保存过滤后的扫描，均不缓存 sidecar。读取校验目录路径、修改时间和扫描时间。通过链接到达的缓存不读写，位置只读时不写缓存。
+- **缓存失效**由文件操作和 [目录监听](./04-search-index.md) 触发。监听广播前按变更所在目录更新相关祖先与深度的失效时间，丢失文件名时标记整个位置。主进程最多记录 4,096 个目录，超出后让更早的缓存全部失效。普通请求可以共享同一份在途扫描，强制刷新会跳过磁盘缓存和早先的请求。旧扫描不能覆盖新缓存，刷新失败后下次会重新扫描。
 - 不支持按文件夹覆盖深度；如确有需求，再考虑与视角、尺寸一样写入 `wsm.json`。

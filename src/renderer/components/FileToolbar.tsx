@@ -298,10 +298,10 @@ export default function FileToolbar() {
           size="small"
           aria-label={t('refresh')}
           onClick={() => {
-            // One gesture, one snapshot: re-read the tree's loaded folders
-            // first so it cannot lag behind the list it sits next to.
-            refreshTree();
-            void refresh();
+            // Let the file list use the disk first, then update visible branches.
+            void refresh().then(() => refreshTree()).catch((e: unknown) => {
+              setNotice(e instanceof Error ? e.message : String(e));
+            });
           }}
         >
           <RefreshIcon fontSize="small" />

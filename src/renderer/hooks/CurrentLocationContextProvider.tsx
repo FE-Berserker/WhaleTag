@@ -34,9 +34,11 @@ export interface CurrentLocationContextValue {
   currentLocation: WhaleLocation | null;
   currentDirectoryPath: string;
   openLocation: (location: WhaleLocation) => void;
-  navigateTo: (dirPath: string) => void;
+  /** One-shot file target for this navigation, never replayed from history. */
+  reveal?: { path: string };
+  navigateTo: (dirPath: string, filePath?: string) => void;
   /** Jump to a directory, switching the active location first if needed. */
-  navigateToInLocation: (locationId: string, dirPath: string) => void;
+  navigateToInLocation: (locationId: string, dirPath: string, filePath?: string) => void;
   goUp: () => Promise<void>;
   canGoBack: boolean;
   canGoForward: boolean;
@@ -68,6 +70,7 @@ export function useCurrentLocationContext(): CurrentLocationContextValue {
  */
 interface NavigationState {
   path: string;
+  reveal?: { path: string };
   history: string[];
   index: number;
 }
@@ -100,18 +103,24 @@ export function CurrentLocationContextProvider({
   currentPathRef.current = currentDirectoryPath;
   // Set just before switching location so the reset effect lands on this
   // sub-directory instead of the location root (used by navigateToInLocation).
-  const pendingPathRef = useRef<string | null>(null);
+  const pendingPathRef = useRef<{
+    locationId: string;
+    dirPath: string;
+    filePath?: string;
+  } | null>(null);
 
   // When the active location changes, reset to its root (or a pending path)
   // and clear history.
   useEffect(() => {
-    const pending = pendingPathRef.current;
+    const pending = pendingPathRef.current?.locationId === currentLocation?.id
+      ? pendingPathRef.current : null;
     pendingPathRef.current = null;
     const root = currentLocation ? currentLocation.path : '';
-    const target = pending && currentLocation ? pending : root;
+    const target = pending?.dirPath ?? root;
+    const reveal = pending?.filePath ? { path: pending.filePath } : undefined;
     setNav(
       target
-        ? { path: target, history: [target], index: 0 }
+        ? { path: target, history: [target], index: 0, reveal }
         : EMPTY_NAVIGATION
     );
     // We intentionally depend only on the location id.
@@ -149,24 +158,29 @@ export function CurrentLocationContextProvider({
     [dispatch]
   );
 
-  const navigateTo = useCallback((dirPath: string) => {
+  const navigateTo = useCallback((dirPath: string, filePath?: string) => {
     // Functional update: use the index of the state being replaced, never a
     // value captured at render time (two same-tick navigations used to
     // truncate the forward history at the stale index).
-    setNav((prev) => ({
-      path: dirPath,
-      history: [...prev.history.slice(0, prev.index + 1), dirPath],
-      index: prev.index + 1,
-    }));
+    setNav((prev) => {
+      const reveal = filePath ? { path: filePath } : undefined;
+      if (dirPath === prev.path) return { ...prev, reveal };
+      return {
+        path: dirPath,
+        history: [...prev.history.slice(0, prev.index + 1), dirPath],
+        index: prev.index + 1,
+        reveal,
+      };
+    });
   }, []);
 
   const navigateToInLocation = useCallback(
-    (locationId: string, dirPath: string) => {
+    (locationId: string, dirPath: string, filePath?: string) => {
       if (currentLocation && locationId === currentLocation.id) {
-        navigateTo(dirPath);
+        navigateTo(dirPath, filePath);
       } else {
         // Defer the target path; the location-reset effect will apply it.
-        pendingPathRef.current = dirPath;
+        pendingPathRef.current = { locationId, dirPath, filePath };
         dispatch(setActiveLocation(locationId));
       }
     },
@@ -223,6 +237,7 @@ export function CurrentLocationContextProvider({
     () => ({
       currentLocation,
       currentDirectoryPath,
+      reveal: nav.reveal,
       openLocation,
       navigateTo,
       navigateToInLocation,
@@ -235,6 +250,7 @@ export function CurrentLocationContextProvider({
     [
       currentLocation,
       currentDirectoryPath,
+      nav.reveal,
       openLocation,
       navigateTo,
       navigateToInLocation,

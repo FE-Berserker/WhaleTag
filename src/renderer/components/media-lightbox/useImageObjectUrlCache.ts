@@ -1,7 +1,6 @@
 /**
  * Object-URL cache for the lightbox's images: one read per path, a window
- * of live URLs, and a session tag that outlives neither the window nor an
- * open session.
+ * of live URLs, and a cancellable read for each missing path.
  *
  *   * P1-3 (preload adjacent): the caller declares the window (current ± 1)
  *     with `keep` and asks `load` for each slot it wants.
@@ -13,10 +12,8 @@
  *     (loader + preloader) and a neighbour preload still in flight when the
  *     user navigated into its slot was thrown away and read again.
  *
- * A read checks the window WHEN IT LANDS, not when it starts: navigation
- * may have moved the window onto or away from its path while the bytes were
- * in flight. `reset` ends a session (close): a read started in that session
- * must never store into the next one.
+ * Moving the window cancels reads for paths outside it. Check again at
+ * completion in case the response won the race with cancellation.
  */
 import { useCallback, useEffect, useMemo, useRef } from 'react';
 
@@ -52,13 +49,13 @@ export function useImageObjectUrlCache(): ImageObjectUrlCache {
   const urlsByPathRef = useRef<Map<string, string>>(new Map());
   // P3-19: path → the read in flight for it, resolving to the object URL it
   // stored (null when the result was no longer wanted — see `load`).
-  const inflightRef = useRef<Map<string, Promise<string | null>>>(new Map());
+  const inflightRef = useRef(new Map<string, {
+    controller: AbortController;
+    read: Promise<string | null>;
+  }>());
   // The paths the current window (index ± 1) wants to keep. A read checks
   // this WHEN IT LANDS, not when it starts.
   const preloadKeepRef = useRef<Set<string>>(new Set());
-  // Bumped whenever the cache is emptied (close, unmount). A read started in
-  // an earlier session must never store into the emptied map.
-  const sessionRef = useRef(0);
 
   const pruneOutside = useCallback((keepPaths: Set<string>) => {
     const urls = urlsByPathRef.current;
@@ -72,23 +69,26 @@ export function useImageObjectUrlCache(): ImageObjectUrlCache {
 
   const keep = useCallback((paths: Set<string>) => {
     preloadKeepRef.current = paths;
+    for (const [path, request] of inflightRef.current) {
+      if (paths.has(path)) continue;
+      // Detach first. Immediately returning to this path needs a fresh read.
+      inflightRef.current.delete(path);
+      request.controller.abort();
+    }
   }, []);
 
   const load = useCallback((path: string): Promise<string | null> => {
     const cached = urlsByPathRef.current.get(path);
     if (cached) return Promise.resolve(cached);
     const running = inflightRef.current.get(path);
-    if (running) return running;
-    const session = sessionRef.current;
-    // A holder, so the read can compare itself against the map from inside
-    // its own `finally` (`const read = (… read …)()` is TS2454).
-    const started: { read?: Promise<string | null> } = {};
-    started.read = (async (): Promise<string | null> => {
+    if (running) return running.read;
+    const controller = new AbortController();
+    const read = (async (): Promise<string | null> => {
       try {
-        const blob = await loadBlobFor(path);
+        const blob = await loadBlobFor(path, controller.signal);
         const url = URL.createObjectURL(blob);
         const wanted =
-          session === sessionRef.current &&
+          !controller.signal.aborted &&
           preloadKeepRef.current.has(path) &&
           !urlsByPathRef.current.has(path);
         if (wanted) {
@@ -97,42 +97,27 @@ export function useImageObjectUrlCache(): ImageObjectUrlCache {
         }
         URL.revokeObjectURL(url);
         return null;
+      } catch (error) {
+        if (controller.signal.aborted) return null;
+        throw error;
       } finally {
         // Identity, not just the key: the map was cleared on close, and a
         // reopen may already have started a fresh read for this path.
-        if (inflightRef.current.get(path) === started.read) inflightRef.current.delete(path);
+        if (inflightRef.current.get(path)?.controller === controller) inflightRef.current.delete(path);
       }
     })();
-    const read = started.read;
-    inflightRef.current.set(path, read);
+    inflightRef.current.set(path, { controller, read });
     return read;
   }, []);
 
   const reset = useCallback(() => {
-    // A read still in flight belongs to the session that just ended: the
-    // bump stops it from storing when it lands, and clearing the in-flight
-    // map makes a reopen start a fresh read instead of joining it.
-    sessionRef.current += 1;
-    inflightRef.current.clear();
-    for (const url of urlsByPathRef.current.values()) {
-      URL.revokeObjectURL(url);
-    }
-    urlsByPathRef.current.clear();
-  }, []);
+    const empty = new Set<string>();
+    keep(empty);
+    pruneOutside(empty);
+  }, [keep, pruneOutside]);
 
   // Final cleanup on unmount (component truly going away, not just close).
-  useEffect(() => {
-    // Capture the map instance for the cleanup: reading `urlsByPathRef.current`
-    // inside the teardown would observe whatever the ref points at later.
-    const urls = urlsByPathRef.current;
-    return () => {
-      sessionRef.current += 1;
-      for (const url of urls.values()) {
-        URL.revokeObjectURL(url);
-      }
-      urls.clear();
-    };
-  }, []);
+  useEffect(() => reset, [reset]);
 
   const get = useCallback(
     (path: string) => urlsByPathRef.current.get(path),

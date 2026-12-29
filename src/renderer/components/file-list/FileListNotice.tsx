@@ -17,6 +17,8 @@ export interface FileListNotice {
   openTrash?: boolean;
   /** Show a revealed corrupt-sidecar backup. */
   backupPath?: string;
+  /** Search result not currently visible in the file area. */
+  revealPath?: string;
 }
 
 export interface FileListNoticeSnackbarProps {
@@ -40,6 +42,7 @@ export default function FileListNoticeSnackbar({
   showNotice,
   t,
 }: FileListNoticeSnackbarProps) {
+  const revealPath = notice?.backupPath ?? notice?.revealPath;
   return (
     <Snackbar
       open={notice !== null}
@@ -52,13 +55,13 @@ export default function FileListNoticeSnackbar({
         variant="filled"
         onClose={onClose}
         action={
-          notice?.backupPath ? (
+          revealPath ? (
             <Button
               color="inherit"
               size="small"
               onClick={() => {
                 void ipcApi
-                  .revealAndSelect(notice.backupPath!)
+                  .revealAndSelect(revealPath)
                   .catch((e) =>
                     showNotice(
                       t('operationFailed', { message: errorMessage(e) })
@@ -66,7 +69,7 @@ export default function FileListNoticeSnackbar({
                   );
               }}
             >
-              {t('sidecarRevealBackup')}
+              {notice?.backupPath ? t('sidecarRevealBackup') : t('revealInExplorer')}
             </Button>
           ) : notice?.openTrash ? (
             <Button

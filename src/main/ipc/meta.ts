@@ -1,12 +1,15 @@
 import path from 'path';
 import { typedHandle } from './typed';
 import {
+  editDirectoryTags,
+  directorySidecars,
   readSidecarsDetailed,
   readSidecardsForPathsDetailed,
   recoverCorruptSidecar,
   writeSidecar,
   writeSidecars,
 } from '../sidecar';
+import { mapWithConcurrency } from '../concurrency';
 import { readFolderMeta, writeFolderMeta } from '../folder-meta';
 import {
   readTagLibrary,
@@ -30,7 +33,7 @@ import {
 } from '../allowed-roots';
 import { syncIndexAfterWrite } from '../index-write-sync';
 import type { SidecarMeta, FolderMeta } from '../../shared/whale-meta';
-import type { RecoverCorruptSidecarRequest } from '../../shared/ipc-types';
+import type { RecoverCorruptSidecarRequest, TagEdit, TagEditResult } from '../../shared/ipc-types';
 
 /**
  * `.whale/` metadata handlers: sidecars, folder meta, per-location tag
@@ -99,7 +102,68 @@ async function refreshSidecarIndex(filePaths: string[]): Promise<void> {
   await syncIndexAfterWrite(filePaths, getRawAllowedRoots());
 }
 
+function isStringList(value: unknown): value is string[] {
+  if (!Array.isArray(value)) return false;
+  for (const item of value) {
+    if (typeof item !== 'string') return false;
+  }
+  return true;
+}
+
+/** Validate the wire shape before committing anything. Path refusals are
+ * per item, and disk failures per directory, as in the UI's partial-save contract. */
+async function editTags(edits: TagEdit[], workflowValues: string[]): Promise<TagEditResult[]> {
+  if (!Array.isArray(edits) || !isStringList(workflowValues)) {
+    throw new Error('Refused: invalid tag edit batch');
+  }
+  const groups = new Map<string, number[]>();
+  const results = new Array<TagEditResult>(edits.length);
+  for (let i = 0; i < edits.length; i++) {
+    const edit = edits[i];
+    if (typeof edit?.filePath !== 'string' || !isStringList(edit.add) || !isStringList(edit.remove)) {
+      throw new Error('Refused: invalid tag edit');
+    }
+    const dir = path.dirname(edit.filePath);
+    const group = groups.get(dir) ?? [];
+    group.push(i);
+    groups.set(dir, group);
+  }
+
+  const workflow = new Set(workflowValues);
+  await mapWithConcurrency([...groups.values()], 4, async (indices) => {
+    const allowed: number[] = [];
+    for (const [offset, i] of indices.entries()) {
+      // The realpath fences are synchronous. Give Electron a turn during a
+      // large selection without splitting the atomic directory commit.
+      if (offset && offset % 64 === 0) {
+        await new Promise<void>((resolve) => setImmediate(resolve));
+      }
+      try {
+        assertSidecarWriteAllowed(edits[i].filePath);
+        allowed.push(i);
+      } catch (error) {
+        results[i] = { error: error instanceof Error ? error.message : String(error) };
+      }
+    }
+    if (!allowed.length) return;
+    try {
+      const tags = await editDirectoryTags(allowed.map((i) => edits[i]), workflow);
+      allowed.forEach((i, index) => { results[i] = { tags: tags[index] }; });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      for (const i of allowed) results[i] = { error: message };
+    }
+  });
+  const committed = new Set<string>();
+  results.forEach((result, i) => {
+    if ('tags' in result) committed.add(edits[i].filePath);
+  });
+  if (committed.size) await refreshSidecarIndex([...committed]);
+  return results;
+}
+
 export function registerMetaHandlers(): void {
+  typedHandle('sidecar:editTags', (_event, edits, workflowValues) => editTags(edits, workflowValues));
   // ---- Sidecar metadata (`.whale/<file>.json`) ----
   // H.24 R7: batch-read sidecars for a recursive scan (files spread across
   // many subdirs) in one IPC round trip. Falls back to per-file legacy reads
@@ -112,6 +176,10 @@ export function registerMetaHandlers(): void {
       return readSidecarsDetailed(dirPath, names);
     }
   );
+  typedHandle('sidecar:directorySnapshot', (_event, dirPath, namesJson) => {
+    assertWithinAllowedRoot(dirPath);
+    return directorySidecars(dirPath, namesJson);
+  });
   typedHandle('sidecar:readForPathsDetailed', (_event, filePaths: string[]) => {
     assertEachWithinAllowedRoot(filePaths);
     return readSidecardsForPathsDetailed(filePaths);

@@ -171,21 +171,47 @@ describe('image thumbnails (.whale/thumbs/<file>.jpg)', () => {
   });
 
   describe('getThumbnail (the one-call load-or-generate)', () => {
-    it('generates a missing thumbnail and returns it as a data URL', async () => {
+    it('returns the committed JPEG without reading it back on a miss', async (t) => {
       const dir = await tmpDir();
       try {
         const src = path.join(dir, 'a.png');
         await makePng(src);
         assert.equal(existsSync(thumbPathFor(src)), false, 'nothing cached yet');
+        const originalRead = fsp.readFile;
+        let reads = 0;
+        const read: ReadFileAsBuffer = async (file, options) => {
+          if (String(file) === thumbPathFor(src)) reads += 1;
+          return readAsBuffer(originalRead, file, options);
+        };
+        t.mock.method(fsp, 'readFile', read);
         const url = await getThumbnail(src);
         assert.ok(url?.startsWith('data:image/jpeg;base64,'), 'one call yields the thumbnail');
-        assert.ok(existsSync(thumbPathFor(src)), 'the thumbnail was written');
+        assert.equal(reads, 0);
+        const bytes = await originalRead(thumbPathFor(src));
+        assert.equal(url, 'data:image/jpeg;base64,' + bytes.toString('base64'));
       } finally {
         await fsp.rm(dir, { recursive: true, force: true });
       }
     });
 
-    it('answers from the cache without touching the source again', async () => {
+    it('does not reuse the thumbnail of a replaced file with an older timestamp', async () => {
+      const dir = await tmpDir();
+      try {
+        const src = path.join(dir, 'replace.png');
+        await makePng(src);
+        const before = await getThumbnail(src);
+        await sharp({ create: { width: 12, height: 12, channels: 3, background: 'orange' } })
+          .png().toFile(src);
+        await fsp.utimes(src, 1000000000, 1000000000);
+        const after = await getThumbnail(src);
+        assert.ok(before && after && before !== after);
+        assert.equal(await getThumbnail(src), after);
+      } finally {
+        await fsp.rm(dir, { recursive: true, force: true });
+      }
+    });
+
+    it('can still answer from the cache when the source has gone', async () => {
       const dir = await tmpDir();
       try {
         const src = path.join(dir, 'a.png');

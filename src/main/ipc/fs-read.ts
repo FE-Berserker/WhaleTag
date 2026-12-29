@@ -1,8 +1,12 @@
 import { promises as fsp } from 'fs';
 import { loadRecursiveScan } from '../recursive-cache';
 import { assertWithinAllowedRoot } from '../allowed-roots';
+import { desktopSnapshot, startDirectoryWorker } from '../directory-worker-host';
+import { MAX_DIRECTORY_ENTRIES, MAX_RECURSIVE_ENTRIES } from '../../shared/recursive-limits';
 import {
   listDirectory,
+  listDirectoryChanges,
+  listDirectoryForTree,
   listDirectoryLimited,
   listDirectoryRecursive,
   readTextFile,
@@ -19,6 +23,25 @@ import { typedHandle } from './typed';
  */
 
 export function registerFsReadHandlers(): void {
+  startDirectoryWorker();
+  typedHandle('fs:directoryChanges', (_event, dirPath, names, showHiddenFiles) => {
+    assertWithinAllowedRoot(dirPath);
+    return listDirectoryChanges(dirPath, names, showHiddenFiles === true);
+  });
+  typedHandle('fs:directorySnapshot', async (event, dirPath, options, previewId) => {
+    assertWithinAllowedRoot(dirPath);
+    if ('tree' in options && options.tree === true) return desktopSnapshot(dirPath, { tree: true });
+    if (!('limit' in options) || !Number.isFinite(options.limit)) {
+      throw new Error('Invalid snapshot limit');
+    }
+    return desktopSnapshot(dirPath, {
+      limit: Math.min(MAX_DIRECTORY_ENTRIES + 1, options.limit),
+      showHiddenFiles: options.showHiddenFiles === true,
+    }, Number.isSafeInteger(previewId)
+      ? (payload) => event.senderFrame?.send('fs:directoryPreview', previewId, payload)
+      : undefined);
+  });
+
   // Listing is a read too, and `listDirectoryRecursive` even writes its scan
   // cache into `<dir>/.whale/index-recursive/` — so both are confined exactly
   // like file reads (docs/13 §10). Before 2026-11 they were bare `readdir`
@@ -27,15 +50,17 @@ export function registerFsReadHandlers(): void {
   // With `options.limit` the listing stats at most `limit` names instead of
   // every entry (a 100k-file directory is one `readdir` + `limit` stats, and
   // the IPC payload is bounded by the same number). The renderer passes
-  // `MAX_DIRECTORY_ENTRIES` and reads `length >= limit` as "may be a sample".
+  // its display limit plus one entry to detect real truncation.
   typedHandle(
     'fs:listDirectory',
     (_event, dirPath, options) => {
       assertWithinAllowedRoot(dirPath);
       const limit = options?.limit;
       if (limit !== undefined) {
-        return listDirectoryLimited(dirPath, limit).then((r) => r.entries);
+        return listDirectoryLimited(dirPath, limit, options?.showHiddenFiles !== false)
+          .then((r) => r.entries);
       }
+      if (options?.tree === true) return listDirectoryForTree(dirPath);
       return listDirectory(dirPath);
     }
   );
@@ -44,7 +69,13 @@ export function registerFsReadHandlers(): void {
     'fs:listDirectoryRecursive',
     (_event, dirPath, options) => {
       assertWithinAllowedRoot(dirPath);
-      return loadRecursiveScan(dirPath, options?.maxDepth ?? 3, listDirectoryRecursive);
+      const showHiddenFiles = options?.showHiddenFiles !== false;
+      return loadRecursiveScan(
+        dirPath,
+        options?.maxDepth ?? 3,
+        (dir, depth) => listDirectoryRecursive(dir, depth, MAX_RECURSIVE_ENTRIES + 1, showHiddenFiles),
+        { showHiddenFiles, force: options?.force === true }
+      );
     }
   );
 

@@ -17,6 +17,15 @@ import {
   mergeSidecarPatch,
 } from '../shared/whale-meta';
 import { atomicWriteJson } from './atomic-write';
+import { MAX_DIRECTORY_ENTRIES } from '../shared/recursive-limits';
+import {
+  isAnyDateShapeTag,
+  isPeriodTag,
+  isQuadrantTag,
+  isRatingTag,
+  withSingleFrom,
+} from '../shared/smart-tags';
+import { isGeoTag } from '../shared/tags';
 import { withLock } from './dir-lock';
 import {
   assertWritable,
@@ -30,6 +39,7 @@ import type {
   RecoverCorruptSidecarResult,
   SidecarIssue,
   SidecarReadResult,
+  TagEdit,
 } from '../shared/ipc-types';
 
 /**
@@ -46,7 +56,7 @@ import type {
  * so the IPC contract is unchanged — only the on-disk layout moves. See plan §6.6.
  *
  * Concurrency: each directory's wsd.json is mutated under a per-directory lock
- * (`dir-lock.ts`), so batch tagging (many writeSidecar calls into one dir) can't
+ * (`dir-lock.ts`), so batch tagging and other sidecar writes can't
  * interleave its read-modify-write and clobber another. Steady-state reads are
  * lock-free; the lock is taken only when a one-time legacy migration may run.
  *
@@ -129,13 +139,15 @@ function corruptIssue(
 function parseWsdBytes(dirPath: string, bytes: Buffer | null): AggregatedSidecar | null {
   // A crash/truncation can leave a zero-byte file. It contains no metadata to
   // preserve, so allow the normal migration/write path to rebuild it.
-  if (!bytes || bytes.toString('utf8').trim() === '') return null;
+  if (!bytes) return null;
+  const text = bytes.toString('utf8');
+  if (text.trim() === '') return null;
   let parsed: {
     version?: unknown;
     files?: unknown;
   };
   try {
-    parsed = JSON.parse(bytes.toString('utf8')) as {
+    parsed = JSON.parse(text) as {
       version?: unknown;
       files?: unknown;
     };
@@ -197,39 +209,19 @@ interface LegacySidecarMeta extends SidecarMeta {
 /**
  * Migrate any legacy `lat`/`lng` field on a sidecar entry into a `geo:lat,lng`
  * tag in `tags`. The tag is the single source of truth for a file's location
- * (see `whale-meta.ts` SidecarMeta). Returns the migrated entry plus a flag
- * indicating whether the on-disk entry needs rewriting.
+ * (see `whale-meta.ts` SidecarMeta). Strip the old fields in the same
+ * migration, so a subsequent read need not rewrite the file a second time.
  */
-function migrateLatLngToTag(meta: LegacySidecarMeta): {
-  next: SidecarMeta;
-  changed: boolean;
-} {
-  if (
-    typeof meta.lat !== 'number' ||
-    typeof meta.lng !== 'number' ||
-    Number.isNaN(meta.lat) ||
-    Number.isNaN(meta.lng)
-  ) {
-    // Strip any stray lat/lng (defensive — shouldn't exist post-migration).
-    if ('lat' in meta || 'lng' in meta) {
-      const { lat: _lat, lng: _lng, ...rest } = meta;
-      return { next: rest, changed: true };
-    }
-    return { next: meta, changed: false };
-  }
-
-  const geoTag = `geo:${meta.lat.toFixed(6)},${meta.lng.toFixed(6)}`;
+function migrateLatLngToTag(meta: LegacySidecarMeta): SidecarMeta {
+  if (!('lat' in meta || 'lng' in meta)) return meta;
+  const { lat, lng, ...rest } = meta;
+  if (typeof lat !== 'number' || typeof lng !== 'number' ||
+      Number.isNaN(lat) || Number.isNaN(lng)) return rest;
+  // Keep a manually assigned location, even when its coordinates differ.
   const existing = meta.tags ?? [];
-  // Don't append a duplicate if a geo: tag is already present (the user might
-  // have manually added one that doesn't match the lat/lng — keep theirs).
-  if (existing.some((t) => t.startsWith('geo:'))) {
-    const { lat: _lat, lng: _lng, ...rest } = meta;
-    return { next: rest, changed: true };
-  }
-  return {
-    next: { ...meta, tags: [...existing, geoTag] },
-    changed: true,
-  };
+  if (existing.some((t) => t.startsWith('geo:'))) return rest;
+  const geoTag = `geo:${lat.toFixed(6)},${lng.toFixed(6)}`;
+  return { ...rest, tags: [...existing, geoTag] };
 }
 
 /**
@@ -241,14 +233,14 @@ async function migrateLatLngInPlace(
   dirPath: string,
   files: Record<string, SidecarMeta>
 ): Promise<Record<string, SidecarMeta>> {
-  let changed = false;
-  const next: Record<string, SidecarMeta> = {};
-  for (const [name, meta] of Object.entries(files)) {
-    const { next: migrated, changed: c } = migrateLatLngToTag(meta as LegacySidecarMeta);
-    setEntry(next, name, migrated);
-    if (c) changed = true;
+  let next: Record<string, SidecarMeta> | undefined;
+  for (const name of Object.keys(files)) {
+    const meta = files[name];
+    if (!('lat' in meta || 'lng' in meta)) continue;
+    next ??= { ...files };
+    setEntry(next, name, migrateLatLngToTag(meta as LegacySidecarMeta));
   }
-  if (!changed) return files;
+  if (!next) return files;
   // A read-only location must not be modified by a READ (same rule as
   // migrateLegacySidecars below): hand back the migrated map in memory only.
   // Persisting here used to throw on truly read-only media, and because that
@@ -276,8 +268,7 @@ async function migrateLatLngInPlace(
     }
     const merged: Record<string, SidecarMeta> = { ...fresh.files };
     for (const name of Object.keys(merged)) {
-      const { next: migrated } = migrateLatLngToTag(merged[name] as LegacySidecarMeta);
-      setEntry(merged, name, migrated);
+      setEntry(merged, name, migrateLatLngToTag(merged[name] as LegacySidecarMeta));
     }
     await persistWsd(dirPath, merged);
     return merged;
@@ -523,17 +514,25 @@ export async function readSidecar(
 
 interface SidecarsCoreResult {
   result: SidecarReadResult;
+  /** True only for unchanged, fully parsed aggregated data. */
+  reusable?: boolean;
   /** Original error retained solely for the legacy throwing wrapper. */
   error?: unknown;
 }
 
+function failedSidecarRead(error: unknown): SidecarsCoreResult {
+  const issue = sidecarIssueFromError(error);
+  if (!issue) throw error;
+  return { result: { sidecars: {}, issues: [issue] }, error };
+}
+
 async function readSidecarsCore(
   dirPath: string,
-  names: string[]
+  names: string[],
+  bytes?: Buffer | null
 ): Promise<SidecarsCoreResult> {
   try {
-    // Fast path: a single read, filter in memory.
-    const wsd = await loadWsd(dirPath);
+    const wsd = bytes === undefined ? await loadWsd(dirPath) : parseWsdBytes(dirPath, bytes);
     let files = wsd?.files ?? null;
     if (!files) {
       // Slow path: migrate under lock (double-checks wsd.json inside).
@@ -545,12 +544,38 @@ async function readSidecarsCore(
       const meta = ownEntry(files, name);
       if (meta) setEntry(sidecars, name, meta);
     }
-    return { result: { sidecars, issues: [] } };
+    return { result: { sidecars, issues: [] }, reusable: files === wsd?.files };
   } catch (error) {
-    const issue = sidecarIssueFromError(error);
-    if (!issue) throw error;
-    return { result: { sidecars: {}, issues: [issue] }, error };
+    return failedSidecarRead(error);
   }
+}
+
+// One bounded, immutable IPC response. Reads always open wsd.json again:
+// external editors can preserve its length and mtime, and .whale events
+// are deliberately ignored by the directory watcher. Writes never use this.
+let lastProjection: { dir: string; names: string; bytes: Buffer; json: string } | undefined;
+const MAX_PROJECTION_BYTES = 8 * 1024 * 1024;
+
+export async function directorySidecars(dir: string, namesJson: string): Promise<string> {
+  const names: unknown = JSON.parse(namesJson);
+  if (!Array.isArray(names) || names.length > MAX_DIRECTORY_ENTRIES ||
+      !names.every((name) => typeof name === 'string')) {
+    throw new Error('Invalid directory sidecar names');
+  }
+  let bytes: Buffer | null;
+  try {
+    bytes = await readWsdBytes(dir);
+  } catch (error) {
+    return JSON.stringify(failedSidecarRead(error).result);
+  }
+  const hit = lastProjection;
+  if (bytes && hit?.dir === dir && hit.names === namesJson && hit.bytes.equals(bytes)) return hit.json;
+  const { result, reusable } = await readSidecarsCore(dir, names, bytes);
+  const json = JSON.stringify(result);
+  if (bytes && reusable && bytes.byteLength + 2 * (json.length + namesJson.length) <= MAX_PROJECTION_BYTES) {
+    lastProjection = { dir, names: namesJson, bytes, json };
+  }
+  return json;
 }
 
 /** Detailed read: report corrupt/unreadable wsd.json without discarding healthy peers. */
@@ -806,18 +831,64 @@ export async function writeSidecars(
   // Independent directories are committed independently, matching the
   // existing single-write API. All imported entries normally share one group.
   for (const [dir, group] of byDirectory) {
-    await withLock(dir, async () => {
-      const files = await loadFilesOrMigrate(dir);
-      const next = { ...files };
-      for (const { name, meta } of group) {
-        // Merged over `next`, so two updates for one entry in a batch stack.
-        const merged = mergeSidecarPatch(ownEntry(next, name), meta);
-        if (isSidecarEmpty(merged)) delete next[name];
-        else setEntry(next, name, merged);
-      }
-      await persistWsd(dir, next);
-    });
+    await commitDirectory(dir, group, (item) => item.meta);
   }
+}
+
+/** Compute each patch against the latest entry, including earlier edits in this batch. */
+async function commitDirectory<T extends { name: string }>(
+  dir: string,
+  group: readonly T[],
+  patch: (item: T, stored: SidecarMeta | undefined) => SidecarMeta
+): Promise<void> {
+  await withLock(dir, async () => {
+    const next = { ...(await loadFilesOrMigrate(dir)) };
+    for (const item of group) {
+      const stored = ownEntry(next, item.name);
+      const merged = mergeSidecarPatch(stored, patch(item, stored));
+      if (isSidecarEmpty(merged)) delete next[item.name];
+      else setEntry(next, item.name, merged);
+    }
+    await persistWsd(dir, next);
+  });
+}
+
+/** One atomic write for a directory. An unseen tag survives unless the user
+ * added a new member of its exclusive family (e.g. changed the rating). */
+export async function editDirectoryTags(
+  edits: readonly TagEdit[],
+  workflow: ReadonlySet<string>
+): Promise<string[][]> {
+  if (!edits.length) return [];
+  const dir = path.dirname(edits[0].filePath);
+  const group = edits.map((edit) => {
+    assertWritable(edit.filePath);
+    if (path.dirname(edit.filePath) !== dir) throw new Error('Expected one tag edit directory');
+    return { ...edit, name: path.basename(edit.filePath) };
+  });
+  const families = [
+    isRatingTag,
+    (tag: string) => workflow.has(tag),
+    isQuadrantTag,
+    isAnyDateShapeTag,
+    isPeriodTag,
+    isGeoTag,
+  ];
+  const results: string[][] = [];
+  await commitDirectory(dir, group, ({ add, remove }, stored) => {
+    const current = stored?.tags === undefined ? [] : stored.tags;
+    if (!Array.isArray(current) || current.some((tag) => typeof tag !== 'string')) {
+      throw new Error('Invalid stored sidecar tags');
+    }
+    const excluded = new Set([...remove, ...add]);
+    let tags = [...new Set([...current.filter((tag) => !excluded.has(tag)), ...add])];
+    for (const member of families) {
+      if (add.some(member)) tags = withSingleFrom(tags, member);
+    }
+    results.push(tags);
+    return { tags };
+  });
+  return results;
 }
 
 /**

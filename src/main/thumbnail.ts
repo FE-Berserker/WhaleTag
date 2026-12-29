@@ -12,7 +12,7 @@ import {
   type ThumbKind,
 } from '../shared/whale-meta';
 import { atomicWriteBytes } from './atomic-write';
-import { thumbnailSemaphore } from './concurrency';
+import { Semaphore, thumbnailSemaphore } from './concurrency';
 import { getSharp } from './lazy-native';
 import { assertRealMetaPath, metaPathIsReal } from './meta-dir';
 import { encodeImageThumb, THUMB_SIZE, THUMB_QUALITY } from './thumb-encode';
@@ -180,9 +180,13 @@ async function encodeThumbnailBuffer(
  * twice for the same file, which would otherwise run the backend twice and
  * race on the same output. Deduping collapses those into a single generation.
  */
-const inflight = new Map<string, Promise<void>>();
+const inflight = new Map<string, Promise<Buffer | undefined>>();
 
-export function generateThumbnail(filePath: string): Promise<void> {
+export async function generateThumbnail(filePath: string): Promise<void> {
+  await generateOnce(filePath);
+}
+
+function generateOnce(filePath: string): Promise<Buffer | undefined> {
   const existing = inflight.get(filePath);
   if (existing) return existing;
   const run = doGenerateThumbnail(filePath).finally(() => {
@@ -204,8 +208,19 @@ export function generateThumbnail(filePath: string): Promise<void> {
  */
 const generatedFrom = new Map<string, { mtimeMs: number; size: number }>();
 const GENERATED_FROM_MAX = 5000;
+// A second batch can encode while the preceding JPEGs are being committed.
+// Keep both the number of encoded buffers and outstanding writes bounded.
+const filePipeline = new Semaphore(8);
 
-async function doGenerateThumbnail(filePath: string): Promise<void> {
+function rememberSource(filePath: string, mtimeMs: number, size: number): void {
+  generatedFrom.set(filePath, { mtimeMs, size });
+  if (generatedFrom.size > GENERATED_FROM_MAX) {
+    const oldest = generatedFrom.keys().next().value;
+    if (oldest !== undefined) generatedFrom.delete(oldest);
+  }
+}
+
+async function doGenerateThumbnail(filePath: string): Promise<Buffer | undefined> {
   const kind = thumbKindOf(path.basename(filePath));
   if (!kind) return; // nothing Whale can thumbnail
 
@@ -230,26 +245,26 @@ async function doGenerateThumbnail(filePath: string): Promise<void> {
     if (unchanged) return;
     if (remembered === undefined) {
       try {
-        if ((await fsp.stat(target)).mtimeMs >= srcMtime) return;
+        if ((await fsp.stat(target)).mtimeMs >= srcMtime) {
+          // Remember the first disk hit too, so a later replacement with
+          // an older timestamp is detectable during this session.
+          rememberSource(filePath, srcMtime, srcSize);
+          return;
+        }
       } catch {
         // fall through and regenerate
       }
     }
   }
 
-  // P1-6 (perf audit): bound concurrent thumbnail encodes (sharp / ffmpeg /
-  // pdfjs) across ALL callers — file-thumb IPC AND folder thumbs.
-  // The cheap kind/stat/reuse short-circuits above run OUTSIDE the permit so a
-  // cache hit never consumes a slot; only the real encoding + write holds one.
-  //
   // Thumbnails are a cache under `.whale/thumbs`. When `.whale` (or `thumbs`)
   // is a link there is nothing of ours to reuse and nowhere of ours to write:
   // stay out, like a file that yields no thumbnail (meta-dir.ts).
   if (!metaPathIsReal(path.dirname(filePath), target)) return;
-  await thumbnailSemaphore.run(async () => {
+  return filePipeline.run(async () => {
     let buf: Buffer;
     try {
-      buf = await encodeThumbnailBuffer(filePath, kind);
+      buf = await thumbnailSemaphore.run(() => encodeThumbnailBuffer(filePath, kind));
     } catch (e) {
       // An SVG may have no viewBox / invalid XML / unsupported features
       // librsvg can't parse. Fonts may be corrupt or use an unsupported
@@ -264,11 +279,9 @@ async function doGenerateThumbnail(filePath: string): Promise<void> {
 
     await fsp.mkdir(path.dirname(target), { recursive: true });
     await atomicWriteBytes(target, buf, { sweepScope: 'directory' });
-    generatedFrom.set(filePath, { mtimeMs: srcMtime, size: srcSize });
-    if (generatedFrom.size > GENERATED_FROM_MAX) {
-      const oldest = generatedFrom.keys().next().value;
-      if (oldest !== undefined) generatedFrom.delete(oldest);
-    }
+    rememberSource(filePath, srcMtime, srcSize);
+    thumbCache.delete(filePath);
+    return buf;
   });
 }
 
@@ -290,6 +303,10 @@ interface ThumbCacheEntry {
 }
 const thumbCache = new Map<string, ThumbCacheEntry>();
 const THUMB_CACHE_MAX = 500;
+
+function thumbnailUrl(buf: Buffer): string {
+  return `data:image/jpeg;base64,${buf.toString('base64')}`;
+}
 
 export async function loadThumbnail(
   filePath: string
@@ -314,7 +331,7 @@ export async function loadThumbnail(
     return cached.dataUrl;
   }
   const buf = await fsp.readFile(target);
-  const dataUrl = `data:image/jpeg;base64,${buf.toString('base64')}`;
+  const dataUrl = thumbnailUrl(buf);
   thumbCache.set(filePath, { mtimeMs, dataUrl });
   // Evict the oldest entry (Map preserves insertion order) over the cap.
   if (thumbCache.size > THUMB_CACHE_MAX) {
@@ -336,10 +353,15 @@ export async function loadThumbnail(
  * place, and generation still runs under the shared thumbnail semaphore.
  */
 export async function getThumbnail(filePath: string): Promise<string | null> {
-  const cached = await loadThumbnail(filePath);
-  if (cached) return cached;
-  await generateThumbnail(filePath); // no-op for a file that yields no thumbnail
-  return loadThumbnail(filePath);
+  // Check the source identity before serving a cache hit. A watcher can
+  // report a replacement at the same path, even with an older timestamp.
+  // On a miss this also skips an extra failed thumbnail stat.
+  // Use the exact bytes that passed the atomic write. Only populate the
+  // mtime-keyed LRU on an actual disk read: a later stat could already
+  // describe a different writer's replacement. Another caller may also
+  // have populated the file between our initial miss and generateOnce.
+  const bytes = await generateOnce(filePath);
+  return bytes ? thumbnailUrl(bytes) : loadThumbnail(filePath);
 }
 
 /** Removes a file's thumbnail (used when the file is deleted). No-op if absent. */

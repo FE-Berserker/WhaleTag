@@ -35,7 +35,7 @@
 [persist-storage.ts](../src/main/persist-storage.ts) 删 3 条 debug `console.log` + 多余 eslint-disable,保留 catch 分支的 `console.error`(真 IO 失败诊断)。见 [docs/02 §8](./02-file-io.md)。
 
 ### P1-3. viewDepth>1 递归聚合缓存 ✅
-[recursive-cache.ts](../src/main/recursive-cache.ts):按 `<dir>/.whale/index-recursive/d<depth>.json` 缓存 scan 结果;**双守卫失效**(`dirPath` 挡文件夹移动 + `folderMtime` 挡子项增删),`invalidateRecursiveScan` 清祖先 ≤5 层,挂 6 个 fs-op 钩(含原先无钩的 mkdir)。sidecar 读更便宜,故未纳入。
+[recursive-cache.ts](../src/main/recursive-cache.ts) 按目录、深度与隐藏项设置缓存扫描。监听变化使相关祖先失效，手动刷新跳过缓存和旧请求，详见 [目录数据](./08-data-depth.md)。
 
 ### P1-4. GanttRow memo 解锁 ✅
 GanttView→GanttTimeline 的 6 个内联闭包稳定为纯转发 / `useCallback`。原先的 spoiler(per-row `onCommit` adapter 每行新函数)已消除:[GanttTimeline.tsx](../src/renderer/components/gantt/GanttTimeline.tsx) 把 `onClick` / `onCommit` 直传给 GanttRow,entry 绑定在 GanttRow 内。
@@ -125,6 +125,12 @@ TagMetaProvider 仅在存在日期族标签时订阅共享 now store;普通/评�
 
 ## 🔧 可复用范式
 
+- ✅ **Windows 实窗基准**　先 `npm run build`，再执行 `node scripts/bench-electron.cjs grid 3 2 fast`。可将 `grid` 换成 `list`，将 `fast` 换成 `normal`，末尾可追加同一项目保存的旧版 dist 目录，交替测两版。每次启动独立配置，使用临时 1 万文件目录与空缩略图缓存，保留系统文件缓存。
+- ✅ [bench-electron.cjs](../scripts/bench-electron.cjs) 记录启动至 FCP、首屏条目和缩略图可见时间。每趟 3 秒滚动 1 万或 6 万像素，记录帧间隔、超过 50 ms 的次数、渲染主线程任务和样式重算耗时，以及首屏和回顶后 500 ms 的内存快照。列表还核对落点首行的文件名和索引。
+- ✅ **目录属性与刷新**　常速和极速模式在滚动后经隔离桥重读 1 万项三次，分别计时目录属性和标签。再单独记录渐进消息的 UTF-8 字节数、批次长度和抵达时间，并逐项核对路径、大小和修改时间。改写临时图片，点击工具栏刷新，计时至新大小和日期均已显示的下一帧。
+- ✅ **渐进加载与增量刷新**　`node scripts/bench-electron.cjs list 4 1 journey` 独立计时文件行出现、目录读取完成、正反向停滚后整屏解码，以及外部增改、重命名和删除。另对 10 个文件连续改名再恢复，核对首屏所有目标行。替换同名图片后核对缩略图尺寸。末尾同样可以追加旧版 dist。
+- ✅ **方向预取**　`node scripts/bench-electron.cjs list 2 1 browse` 在两段未浏览的图片范围各逐行移动 20 次，分别统计下滚、上滚后下一帧就能显示的图片数和每行等待时间。
+
 - **缓存形状**:mtime 失效 + 原子 `.tmp`+rename + `inflight: Map<key,Promise>` 去重 + fs-op 钩([recursive-cache.ts](../src/main/recursive-cache.ts) 是现存范本)。
 - **惰性原生 require**:`createRequire(__filename)`(`getSharp`/`getPdfjs`/...);注意 [docs/09 §19](./09-known-issues.md) CommonJS 硬约束。
 - **批量让步**:`INGEST_BATCH=1000` + `setImmediate`、`mapWithConcurrency(8)`。
@@ -150,11 +156,11 @@ Tier 0–3 全部闭环(P3-1 的 `extractPdfText` 整读内存也已由 `MAX_PDF
 - ✅ **旧版 sidecar 回退不再跑第二遍**:`readSidecardsForPathsDetailed` 删除逐文件 Pass 2——Pass 1 的 `readSidecarsCore` 在无 `wsd.json` 时本就走迁移路径把旧版 sidecar 折进结果,第二遍只是对「确实没有标签」的文件再做 3 次失败 IO + 一次目录锁。
 - ✅ **SQLite `synchronous = NORMAL`**:`index.db` 是可重建缓存,WAL 下断电只丢最后几次提交、下次扫描重灌;`FULL` 让每批 ingest 与每条 EXIF 写都 fsync。
 - ✅ **watcher 小批量变更走定向重建**:≤ 1000 条且上次未失败时发 `index:refreshPaths` 只重扫被触碰的路径,溢出 / 超限 / 上次失败退回 `index:build` 全量([docs/04 §10](./04-search-index.md))。
-- ✅ **键盘光标不再重渲全部行/格**:`focusIndex` 改为稳定身份的 store([focus-store.ts](../src/renderer/components/focus-store.ts)),行 / 格各自用 `useSyncExternalStore` 订阅,移动光标只渲染失焦与得焦的两个 cell;列表行与网格卡片的 ref 回调、静态 `sx` 片段提为模块常量。
-- ✅ **缩略图三次 IPC 合一 + 共享 IntersectionObserver**:见 [docs/06 §4](./06-thumbnails.md)。
+- ✅ **虚拟列表和网格的选择更新**按单项订阅，复制等操作读取最近一次提交的选择，详见 [文件区交互](./10-ui.md)。
+- ✅ **缩略图调度**　列表与网格优先加载可见项，沿滚动方向预取，其他视图共享 IntersectionObserver。见 [docs/06 §4](./06-thumbnails.md)。
 - ✅ **`FileList` 的时钟订阅按需开关**:只在 `date:` / `smart:*` 过滤激活时才订阅分钟 ticker(`useNowWhen`),其余过滤根本不订阅;`handleAddTag` 改读 `getNowSnapshot()`,不再把 `now` 经 cellData 传给每一行。
 - ✅ **ExtensionContext 拆成 actions / tabs 两个 context**:`DirectoryTree`、`FileList`、`FileListEntryContextMenu` 等只要动作的消费者不再随 tab 切换 / loading / error 重渲;`FileList` 自身包 `memo`(无 props),挡住 `MainLayout` 在 tab 切换时的重渲。
-- ✅ **灯箱图片经 `whale-file://` 取字节**:保留 Blob + object URL 的 LRU,字节由协议 `fetch` 流式返回([whale-file.ts](../src/renderer/services/whale-file.ts)),不经 IPC 结构化克隆;`Content-Type` 不可用时按扩展名推断 MIME;仍按原分辨率解码(8× 缩放范围有意不降采样);相邻预加载按文件去重,关灯箱 / 切目录时作废未落地的加载并释放已到的 Blob URL;`<img decoding="async">`;HTTP 错误直接显示在灯箱。**坑**:该 scheme 必须注册 `corsEnabled`,否则 `fetch` 被跨源 scheme 检查拒绝、灯箱一直 `Failed to fetch`([docs/19 P3-39](./19-code-audit.md);[docs/13 §3](./13-security.md))。
+- ✅ **灯箱图片经 `whale-file://` 取字节**:保留 Blob + object URL 的 LRU,字节由协议 `fetch` 流式返回([whale-file.ts](../src/renderer/services/whale-file.ts)),不经 IPC 结构化克隆;`Content-Type` 不可用时按扩展名推断 MIME;仍按原分辨率解码(8× 缩放范围有意不降采样);相邻预加载按文件去重,移出窗口或关闭时通过 `AbortController` 取消读取并释放已到的 Blob URL;`<img decoding="async">`;HTTP 错误直接显示在灯箱。**坑**:该 scheme 必须注册 `corsEnabled`,否则 `fetch` 被跨源 scheme 检查拒绝、灯箱一直 `Failed to fetch`([docs/19 P3-39](./19-code-audit.md);[docs/13 §3](./13-security.md))。
 - ✅ **启动语言在挂载前同步**:`redux-persist` 门控放行前就把 i18n 切到持久化的语言([configureStore.ts](../src/renderer/store/configureStore.ts)),首帧不再先渲染英文再切换。
 - ✅ **删除死代码 `FileSelectionContextProvider`**:唯一使用者是 `FileList` 写回去的 effect;选择集仍以 `useFileListSelection` 为准。`FolderViz.buildTree` 的子节点查找由线性 `find` 改为每节点 `Map`;`GalleryView` 的 `selected ?? new Set()` 改为模块级空集。
 - **评估保留**:列表 / 画廊各自自带的 `ResizeObserver`(与 react-window 的 `onResize` 并存,两个写入者宽度一致;注释写明是为属性托盘开合时列数即时更新而加,无 GUI 无法验证删除后 `onResize` 覆盖同一时机);网格卡片上的 MUI `Tooltip`(可访问性需要,替换成原生 `title` 是样式变更)。
@@ -164,9 +170,11 @@ Tier 0–3 全部闭环(P3-1 的 `extractPdfText` 整读内存也已由 `MAX_PDF
 - ✅ **递归全文提取与目录加载在飞行边界**:`buildFulltextIndex` 的非 PDF 提取共享 worker 级 `Semaphore(8)`(目录各自 8 路遍历不再叠乘),PDF 不占非 PDF 许可、只走原有 2 路专用闸门(避免 PDF 队列饿死文本),直接 MCP 路径不变;目录 thumbnail/background 以 target path 只合并尚未 settle 的同目录加载(不同目录隔离,失败后立即可重试),成功/失败都清 Map、不持久缓存结果或 `null`(避免陈旧空目录遮蔽新增文件)。见 [docs/04](./04-search-index.md) 与 [docs/06](./06-thumbnails.md)。
 - ✅ **可复现基准**:[bench-performance.js](../scripts/bench-performance.js) 用隔离临时 fixture、≥3 轮取中位数,测量前断言缩略图全部不存在(报告 `coldVerified` / `tempRootRemoved`)。median:全文 cold 1235.507 ms / no-op 11.882 ms / 1% 增量 21.727 ms / search 0.567 ms;目录缩略图 cold 152.7 ms / warm 4.3 ms / 同目录 burst 11.8 ms(内存字段 = phase 后 resident 与 worker 累计 peak,不作泄漏结论)。
 - ✅ **phase / batch / stats 基准**:[bench-fulltext-phases.js](../scripts/bench-fulltext-phases.js) 的 no-read 对照只是归因估计(real 320.5 ms / synthetic 285.1 ms / 配对差 41.0 ms);[bench-fulltext-batches.js](../scripts/bench-fulltext-batches.js) 比较 `insertFulltext` 的 50–1000 条事务批次,median 波动大且无稳定排序——**不支持扩大大文本驻留,保留生产参数**;[bench-stats.js](../scripts/bench-stats.js) 共享统计并拒绝非法样本(加载主进程模块的脚本显式设 `NODE_ENV=test`)。合成小样本、未清 OS page cache 的测量不是普遍性能承诺。
-- ✅ **目录列举比较器 `compareNames` 与「排两遍」**(原 LAN 列表项;LAN 只读服务随后整体移除,比较器仍在):`compareNames` 是目录列举(`listDirectory` / `listDirectoryLimited`)与渲染层排序共用的比较器;**第二次排序必须保留**——第一遍只按 `readdir` 的 Dirent 类型决定谁进前 `limit`,第二遍再按 `stat` 的权威结果重排(symlink 指向目录时 `readdir` 报 `isDirectory() === false`,两遍分类依据不同,删掉会改顺序语义),截断语义不变。
-- ✅ **MCP `whale_list_directory` 的 `limit` 下推到列举层**:[fs-read.ts](../src/main/services/fs-read.ts) `listDirectoryLimited(dirPath, limit)`——`readdir` 后按 Dirent 类型 + `compareNames` 排一遍、**只对前 `limit` 个名字**做 `buildEntry`(`stat`)、再按权威 `isDirectory` 重排,返回 `{ entries, total }`(`total` 是隐藏噪声之外的真实条目数);[mcp-tools.ts](../src/main/mcp/mcp-tools.ts) 的 `count` = `total`、`truncated = total > limit`。10 万文件目录从 10 万次 `stat` 降到 `limit` 次。
-- ✅ **单层 `listDirectory` 接上条目上限**(原 2026-12-07 待办第 1 条):IPC `fs:listDirectory` 新增可选 `options.limit`([ipc-types.ts](../src/shared/ipc-types.ts)),渲染层 depth ≤ 1 路径固定传 `MAX_DIRECTORY_ENTRIES`(= 10000,与 `MAX_RECURSIVE_ENTRIES` 同在 [recursive-limits.ts](../src/shared/recursive-limits.ts)、同值),超限时 `flatTruncated` 为 true,[FileListBanners.tsx](../src/renderer/components/file-list/FileListBanners.tsx) 在递归截断提示下方再出一条 `flatEntriesTruncated` 警告(五语言)。**坑**:非有限 `limit`(NaN / ±Infinity)抛错,负数 / 小数 / 0 钳到 1;preload 无 options 时省略第二个参数,wire 形态不变。
+- ✅ **目录列举排序**与渲染层共用 `compareNames`。`listDirectoryLimited` 先按 `Dirent` 类型和名称选出限额内的条目。只有 `stat` 改变目录分类时才重排，例如链接指向目录时。
+- ✅ **大目录重入和重标签**使用有界候选排序、短期名称缓存、紧凑目录树与按字节核验的标签快照。[实窗对照脚本](../scripts/bench-directory.cjs)覆盖首次打开、返回、同数量替换文件和单独修改标签。
+- ✅ **平铺目录后台读取**由独立线程生成快照，Windows 固定盘可成批读取属性，渲染层按需建立路径索引并核对后复用侧车映射。[对照脚本](../scripts/bench-directory.cjs)同时测量进度首包、完整属性、主循环最长间隔并核对尾项。
+- ✅ **MCP `whale_list_directory` 按 `limit` 读取**。[fs-read.ts](../src/main/services/fs-read.ts) 只对选中的名字调用 `buildEntry`，同时返回排除系统噪声后的总数 `total`。[mcp-tools.ts](../src/main/mcp/mcp-tools.ts) 用它计算 `count` 与 `truncated`。
+- ✅ **大目录加载**先读取主列表，树仅对链接补查属性。平铺和递归最多多取一项来判断截断，递归各分支共用条目上限和 16 路属性查询。见 [目录数据](./08-data-depth.md) 和 [目录树](./10-ui.md)。
 - ✅ **右键菜单关闭时不再挂载**:[EntryContextMenu.tsx](../src/renderer/components/EntryContextMenu.tsx) 与 [entry-menu/TagChipContextMenu.tsx](../src/renderer/components/entry-menu/TagChipContextMenu.tsx) 都在**所有 hook 之后** `if (ctx === null) return null`,关闭态不再跑 `useSelector` / `applicableCommands` / flyout effect。**必须放在所有 hook 之后**(docs/09 §26);Menu 走 `noTransitionMenuSlotProps`,早退不丢退出动画。
 - ✅ **`assertWithinAllowedRoot` 的目录级 realpath 缓存**(原 2026-12-07 待办第 4 条):[allowed-roots.ts](../src/main/allowed-roots.ts) `realpathOfDir` 把 `realpathSync(dir)` 按目录记进 LRU(上限 1024,键 `path.resolve(dir)`,无 TTL),**命中条件是每次重新 `statSync(dir)` 得到的 `(dev, ino)` 与记录一致**——目录本身或任一祖先被换成链接后 stat 报新目标身份,必然 miss 重新 realpath;指向同一物理目录的链接命中无害。`resolveGuardPath` 先 `lstat`:链接仍走完整 `realpathSync`,普通目录走缓存,普通文件 = 父目录缓存 + 自身文件名;位置 / 只读位置 / 受保护目录任一变化都清空。**取舍**:`ino` 为 0 的文件系统(FAT、部分网络盘)永不缓存;文件级的 8.3 短名不再由守卫展开(文件不会是 root,前缀比较不受影响)。同目录成千上万个文件从每格一次完整 realpath 降到每目录一次 + 每格一次 `lstat` + 一次 `stat`。
 - ✅ **i18n 语言包按需加载**(原 2026-12-07 待办第 2 条):[i18n.ts](../src/renderer/i18n.ts) 只静态内联 `en`,`zh` / `zh-TW` / `ja` / `ko` 为带 `webpackChunkName` 的动态 `import()`(**不加 magic comment 四个包会被 webpack 合成一个 63 KB 的 chunk**);[configureStore.ts](../src/renderer/store/configureStore.ts) 的 `whenLanguageSettled()` 作 `PersistGate` 的 `onBeforeLift`,非 `en` 用户的组件树**等语言包就位后才挂载**;[Root.tsx](../src/renderer/containers/Root.tsx) 的语言 effect 同样先 `ensureLanguageBundle`。chunk 加载失败时 `console.error` 并留在 `en`(本会话不重试)。实测 `main.*.js` 556.0 KB → 385.2 KB(−171 KB);四个语言 chunk 各 38–51 KB,只下载当前用户的那一个。

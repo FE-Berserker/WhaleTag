@@ -226,11 +226,17 @@ export function createKeyDownHandler(deps: FileListKeyDownDeps) {
         onStartInlineRename(target);
         break;
       }
-      case 'toggleSelect':
+      case 'toggleSelect': {
         e.preventDefault();
-        if (cur < 0) return;
-        selectRow(cur, { shift: false, toggle: true });
+        // Tab can reach a checkbox before the first click or arrow key
+        // establishes a list cursor. Preserve the cursor after navigation.
+        const index = cur < 0 && e.target instanceof HTMLInputElement
+          ? Number(e.target.dataset.fileIndex)
+          : cur;
+        if (!Number.isInteger(index) || index < 0 || index > last) return;
+        selectRow(index, { shift: false, toggle: true });
         break;
+      }
       case 'clearSelection':
         e.preventDefault();
         clearSelection();

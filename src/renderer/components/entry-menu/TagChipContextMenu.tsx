@@ -49,7 +49,7 @@ export function TagChipContextMenu(props: TagChipContextMenuProps) {
   // both go through the shared tag / directory contexts, not through
   // the parent callbacks.
   const { save } = useTagMetaContext();
-  const { tagsByName, descByName, geoByName } = useDirectoryContent();
+  const { tagsByName } = useDirectoryContent();
   const {
     ctx,
     readOnly,
@@ -113,20 +113,8 @@ export function TagChipContextMenu(props: TagChipContextMenuProps) {
                       ...oldTags.filter((t) => t !== ctx.tag),
                       newPeriod,
                     ];
-                    const existing = descByName.get(ctx.entry.path);
-                    const existingGeo = geoByName.get(ctx.entry.path);
-                    // save() requires the full SidecarMeta (desc / geo
-                    // / tags). Re-use whatever the directory context
-                    // already has so we don't clobber unrelated fields.
-                    // `Parameters<typeof save>[1]` infers the type without
-                    // pulling SidecarMeta into this module's imports.
-                    const meta = {
-                      tags: nextTags,
-                      ...(existing !== undefined ? { description: existing } : {}),
-                      ...(existingGeo ? { geo: existingGeo } : {}),
-                    } as Parameters<typeof save>[1];
                     try {
-                      await save(ctx.entry, meta);
+                      await save(ctx.entry, { tags: nextTags });
                     } catch (err) {
                       // The dialog has already closed by now; without this the
                       // user would see the old period chip and no explanation.

@@ -39,6 +39,8 @@ export default merge(createBase({ cacheName: 'main-prod' }), {
     // Externalized (better-sqlite3 / pdfjs-dist / sharp) just like main.js
     // so the worker can load native bindings from asar-unpacked.
     'index-worker': path.resolve(SRC_PATH, 'main', 'index-worker.ts'),
+    // Dedicated Node worker thread for desktop snapshots and large trees.
+    'directory-worker': path.resolve(SRC_PATH, 'main', 'directory-worker.ts'),
     // utilityProcess entry for the pure-JS CPU-heavy thumbnail renders
     // (pdf / ebook / font), off the main event loop (docs/06 §8). pdfjs-dist
     // / @napi-rs/canvas / sharp stay externalized just like index-worker.

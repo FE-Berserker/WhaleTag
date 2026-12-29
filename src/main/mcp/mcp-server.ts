@@ -7,7 +7,7 @@ import {
   setMcpReadOnly as persistReadOnly,
   regenerateMcpToken as persistRegenerate,
 } from './mcp-config';
-import { createMcpHttpCore, type McpHttpCore } from './mcp-http';
+import type { McpHttpCore } from './mcp-http';
 import {
   bindApprovalTransport,
   denyAllPending,
@@ -20,7 +20,6 @@ import {
   isMcpApprovalNotificationSupported,
   presentMcpApprovalNotification,
 } from './mcp-approval-notification';
-import { registerMcpTools, watchRawRoots } from './mcp-tools';
 import {
   bindLocationRequestTransport,
   completeLocationRequest,
@@ -60,6 +59,11 @@ export function isMcpApprovalSender(sender: WebContents): boolean {
 
 async function doStartListening(): Promise<void> {
   if (httpServer) return;
+  // Keep the SDK, schema validators and tool registry off the normal window
+  // startup path. Load synchronously inside the serialized start so a settings
+  // change cannot slip between reading config and constructing the listener.
+  const { createMcpHttpCore } = require('./mcp-http') as typeof import('./mcp-http');
+  const { registerMcpTools, watchRawRoots } = require('./mcp-tools') as typeof import('./mcp-tools');
   const config = loadMcpConfig();
   // Build the protocol core locally and only publish it once the listener is
   // actually bound: a failed bind (EACCES, exhausted ports) must not leave a
@@ -110,6 +114,9 @@ async function doStartListening(): Promise<void> {
       };
       tryBind(config.port);
     });
+    // Seeds from the current allowed roots, including any pushes made while
+    // disabled. Install before the event loop can dispatch the first request.
+    unwatchRoots = watchRawRoots();
     httpServer = server;
     core = newCore;
     boundPort = (server.address() as { port: number }).port;
@@ -146,6 +153,8 @@ export async function stopMcpServer(): Promise<void> {
   denyAllPending();
   rejectAllLocationRequests('MCP server stopped before WhaleTag confirmed the location');
   await core?.close().catch(() => undefined);
+  unwatchRoots?.();
+  unwatchRoots = null;
   core = null;
   const server = httpServer;
   // Flip the observable state before awaiting the close callback so
@@ -256,19 +265,18 @@ export async function initMcpServer(): Promise<void> {
     },
     hasWindows: () => liveAppWindows().length > 0,
   });
-  unwatchRoots = watchRawRoots();
   if (loadMcpConfig().enabled) {
-    await startListening().catch((e) => {
+    lifecycle = lifecycle.then(startListening).catch((e) => {
       // Never block app startup on the MCP listener — surface and continue.
       console.error('[mcp] failed to start:', e);
     });
+    await lifecycle;
   }
 }
 
 /** Quit hook — deny pending approvals and release the port. */
 export async function shutdownMcpServer(): Promise<void> {
-  unwatchRoots?.();
-  unwatchRoots = null;
+  await lifecycle;
   await stopMcpServer();
 }
 

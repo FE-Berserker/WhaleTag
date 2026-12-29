@@ -1,5 +1,6 @@
 /**
- * Hard cap on the number of entries ONE recursive scan returns.
+ * Maximum number of recursive entries displayed. Desktop IPC may return
+ * one additional entry to distinguish truncation from an exact fit.
  *
  * Defensive cap: a 100k+ file engineering root (e.g. `node_modules`) would
  * otherwise produce IPC payloads and renderer allocations that freeze the UI.
@@ -24,19 +25,19 @@
 export const MAX_RECURSIVE_ENTRIES = 10000;
 
 /**
- * Hard cap on the number of entries ONE flat directory listing returns
- * through `fs:listDirectory`.
+ * Maximum number of entries displayed in the flat directory list.
  *
  * The recursive cap above bounds a whole tree, but a single directory holding
  * 100k files used to go through unbounded: one `stat` per entry on the main
  * process plus a 100k-entry structured-clone payload for the renderer. The
- * IPC handler now lists with `limit: MAX_DIRECTORY_ENTRIES` — the main
- * process stats at most that many names and the renderer decides whether the
- * result is the whole directory (`length < limit`) or a sample
- * (`length >= limit`, see the `flatEntriesTruncated` banner in FileList).
+ * renderer asks for `MAX_DIRECTORY_ENTRIES + 1` visible entries. The last
+ * one signals truncation and is discarded before metadata reads and display.
  *
  * Same number for both layers for the same reason as the recursive cap: the
  * main process truncates by it and the renderer prints it in the banner, and
  * two definitions could drift apart silently.
  */
 export const MAX_DIRECTORY_ENTRIES = 10000;
+
+/** Above this many distinct direct children, a fresh listing is safer. */
+export const MAX_DIRECTORY_CHANGES = 128;

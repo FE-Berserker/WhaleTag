@@ -36,6 +36,7 @@ import { useVisibleEntries } from './file-list/useVisibleEntries';
 import { useFileListOpenEntry } from './file-list/useFileListOpenEntry';
 import { useFileListCellActions } from './file-list/useFileListCellActions';
 import { useFileListLayout } from './file-list/useFileListLayout';
+import { useSearchResultReveal } from './file-list/useSearchResultReveal';
 import FileListView from './file-list/FileListView';
 import FolderBackground from './file-list/FolderBackground';
 import { shouldFocusFileListContainer } from './file-list/focus';
@@ -93,7 +94,7 @@ const ENTRY_SIZE_STEP = 32;
 function FileList() {
   const { t, i18n } = useTranslation();
   const dispatch = useDispatch();
-  const { navigateTo, goBack, canGoBack, currentLocation, currentDirectoryPath } =
+  const { navigateTo, goBack, canGoBack, currentLocation, currentDirectoryPath, reveal } =
     useCurrentLocationContext();
   const { backgroundUrl, reloadFolderBackground } = useFolderBackground(
     currentDirectoryPath
@@ -327,18 +328,17 @@ function FileList() {
   // The graph explores the current location/depth before the global tag
   // filter. Its lookup likewise includes files hidden from the list, so a
   // graph detail can still open them after an explicit list filter.
-  const graphEntriesByPath = useMemo(
-    () => new Map(entries.map((entry) => [entry.path, entry])),
-    [entries]
-  );
-  const resolveGraphEntry = useCallback(
-    (path: string) => graphEntriesByPath.get(path),
-    [graphEntriesByPath]
-  );
-  const knowledgeGraph = useMemo(
-    () => ({ entries, resolveEntry: resolveGraphEntry }),
-    [entries, resolveGraphEntry]
-  );
+  const knowledgeGraph = useMemo(() => {
+    if (visible === entries) return { entries, resolveEntry };
+    let byPath: Map<string, DirEntry> | undefined;
+    return { entries, resolveEntry: (path: string) => {
+      if (!byPath) {
+        byPath = new Map();
+        for (const item of entries) byPath.set(item.path, item);
+      }
+      return byPath.get(path);
+    } };
+  }, [entries, visible, resolveEntry]);
 
   // Selection + keyboard focus (P0-3 / H.23 P1-1) live in
   // ./file-list/useFileListSelection: the Set is mutated in place, a tick
@@ -352,6 +352,7 @@ function FileList() {
     bumpSelection,
     setSelected,
     isSelected,
+    subscribeSelection,
     selectedEntries,
     selectAllState,
     toggleSelectAll,
@@ -360,7 +361,10 @@ function FileList() {
     focusIndex,
     setFocusIndex,
     focusStore,
-  } = useFileListSelection({ visible, currentDirectoryPath, ensureTrayVisible });
+  } = useFileListSelection({
+    visible, currentDirectoryPath, ensureTrayVisible, entryIndex,
+    virtualized: viewMode === 'list' || viewMode === 'grid',
+  });
 
   // A folder remembered as workbench whose share is gone shows its files again
   // and remembers that: `null` means the location was found to take part in no
@@ -542,8 +546,7 @@ function FileList() {
   //   2. Our job is therefore just to keep `cellData` field identities stable
   //      (handlers via `useCallback`, immutable maps via `useMemo`) so
   //      react-window's shallow compare short-circuits to "no change" on
-  //      unrelated renders. Selection still propagates because `isSelected`
-  //      is keyed on `selectedTick` (see its definition above).
+  //      unrelated renders. Mounted cells subscribe to their own selection.
   const {
     onClickTag,
     onTagContextMenu,
@@ -583,6 +586,7 @@ function FileList() {
     onOpen: handleOpen,
     selection: {
       isSelected,
+      subscribeSelection,
       onSelectRow: selectRow,
       selectedPaths: selectedPathsRef.current,
     },
@@ -627,6 +631,7 @@ function FileList() {
     gridColumns,
     gridColumnWidth,
     handleGridResize,
+    scrollToIndex,
   } = useFileListLayout({
     viewMode,
     entrySize,
@@ -634,6 +639,12 @@ function FileList() {
     visibleCount: visible.length,
     listRef,
     gridRef,
+  });
+
+  useSearchResultReveal({
+    reveal, loading, error, entries, entryIndex, viewMode, focusIndex, selectRow,
+    truncated: flatTruncated || recursiveTruncated,
+    scrollToIndex, containerRef, showNotice, t,
   });
 
   return (

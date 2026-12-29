@@ -79,7 +79,7 @@ interface Bridge {
   api: Record<string, (...args: any[]) => any>;
 }
 
-function loadBridge(): Bridge {
+function loadBridge(snapshotReply?: string): Bridge {
   const electronStub = {
     contextBridge: {
       exposeInMainWorld: (name: string, api: Record<string, never>): void => {
@@ -90,6 +90,7 @@ function loadBridge(): Bridge {
     ipcRenderer: {
       invoke: async (channel: string, ...args: unknown[]): Promise<unknown> => {
         invokes.push({ channel, args });
+        if (channel === 'fs:directorySnapshot' && snapshotReply) return snapshotReply;
         return { channel, args };
       },
       send: (channel: string, ...args: unknown[]): void => {
@@ -146,6 +147,8 @@ describe('preload bridge — exposed shape', () => {
 
     const expected = [
       'listDirectory',
+      'directorySnapshot',
+      'directoryChanges',
       'setAllowedRoots',
       'importExternalFiles',
       'writeClipboardFiles',
@@ -157,7 +160,9 @@ describe('preload bridge — exposed shape', () => {
       'zipEntries',
       'writeSidecar',
       'writeSidecars',
+      'editTags',
       'readSidecarsDetailed',
+      'directorySidecars',
       'getThumbnail',
       'loadFolderBackground',
       'buildLocationIndex',
@@ -213,6 +218,59 @@ describe('preload bridge — exposed shape', () => {
 });
 
 describe('preload bridge — invoke channels', () => {
+  it('routes previews to their original request only and drops the listeners on completion', async () => {
+    const { api } = loadBridge();
+    const seen: string[] = [];
+    const opts = { limit: 10001, showHiddenFiles: false };
+    const a = api.directorySnapshot('/a', opts, (data: string) => seen.push('a' + data));
+    const b = api.directorySnapshot('/b', opts, (data: string) => seen.push('b' + data));
+    const listeners = onCalls.filter((c) => c.channel === 'fs:directoryPreview');
+    assert.equal(listeners.length, 2);
+    for (const { listener } of listeners) listener({}, invokes[1].args[2], '[]');
+    await Promise.all([a, b]);
+    assert.deepEqual(seen, ['b[]']);
+    assert.deepEqual(offCalls.filter((c) => c.channel === 'fs:directoryPreview'), listeners);
+    await api.directoryChanges('/b', ['a'], false);
+    assert.deepEqual(invokes[2], { channel: 'fs:directoryChanges', args: ['/b', ['a'], false] });
+  });
+
+  it('keeps the listener for batches overtaken by the invoke reply', async () => {
+    const ack = JSON.stringify({ complete: 600, messages: 2 });
+    const { api } = loadBridge(ack);
+    const seen: string[] = [];
+    const result = api.directorySnapshot('/a', { limit: 10001 }, (data: string) => seen.push(data));
+    const receive = onCalls.find((c) => c.channel === 'fs:directoryPreview')!.listener;
+    const token = invokes[0].args[2];
+    receive({}, token, 'header');
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    assert.equal(offCalls.length, 0);
+    receive({}, token, 'tail');
+    assert.equal(await result, ack);
+    assert.deepEqual(seen, ['header', 'tail']);
+    assert.equal(offCalls[0].listener, receive);
+  });
+
+  it('releases a missing batch after a bounded wait for renderer recovery', async () => {
+    const ack = JSON.stringify({ complete: 600, messages: 2 });
+    const { api } = loadBridge(ack);
+    const result = await api.directorySnapshot('/a', { limit: 10001 }, () => assert.fail('unexpected message'));
+    assert.equal(result, ack);
+    assert.equal(offCalls.filter((c) => c.channel === 'fs:directoryPreview').length, 1);
+  });
+
+  it('forwards directory snapshot options unchanged', async () => {
+    const { api } = loadBridge();
+    const options = { limit: 10001, showHiddenFiles: false };
+    await api.directorySnapshot('/dir', options);
+    await api.directorySnapshot('/dir', { tree: true });
+    await api.directorySidecars('/dir', '["file"]');
+    assert.deepEqual(invokes, [
+      { channel: 'fs:directorySnapshot', args: ['/dir', options] },
+      { channel: 'fs:directorySnapshot', args: ['/dir', { tree: true }] },
+      { channel: 'sidecar:directorySnapshot', args: ['/dir', '["file"]'] },
+    ]);
+  });
+
   it('maps directory, mutation and sidecar calls to their channels', async () => {
     const { api } = loadBridge();
 
@@ -232,6 +290,8 @@ describe('preload bridge — invoke channels', () => {
     await api.saveTextDialog('/root/graph.json');
     await api.writeTextFile('/root/graph.json', '{}');
     await api.deleteSemanticRelations('/root', ['rel_a', 'rel_b']);
+    const edits = [{ filePath: '/a.txt', add: ['done'], remove: ['todo'] }];
+    await api.editTags(edits, ['todo', 'done']);
 
     assert.deepEqual(
       invokes.map((c) => c.channel),
@@ -249,6 +309,7 @@ describe('preload bridge — invoke channels', () => {
         'dialog:saveText',
         'fs:writeTextFile',
         'semanticRelations:deleteMany',
+        'sidecar:editTags',
       ]
     );
     assert.deepEqual(invokes[2].args, [['/src/a.png'], '/dest']);
@@ -256,6 +317,7 @@ describe('preload bridge — invoke channels', () => {
     assert.deepEqual(invokes[4].args, []);
     assert.deepEqual(invokes[5].args, ['/dest', true]);
     assert.deepEqual(invokes[12].args, ['/root', ['rel_a', 'rel_b']]);
+    assert.deepEqual(invokes[13].args, [edits, ['todo', 'done']]);
     assert.deepEqual(invokes[7].args, ['/a.txt', { tags: ['x'] }]);
     assert.deepEqual(invokes[8].args, [
       [

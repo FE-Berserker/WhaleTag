@@ -1,12 +1,6 @@
 import { useCallback, useRef } from 'react';
-import {
-  Box,
-  Card,
-  Checkbox,
-  IconButton,
-  Tooltip,
-  Typography,
-} from '@mui/material';
+import { Card } from '@mui/material';
+import { FileSelectionBox } from './file-list/VirtualFileViewport';
 import MoreVertIcon from '@mui/icons-material/MoreVert';
 import { useDrop, useDrag } from 'react-dnd';
 import type { CellComponentProps } from 'react-window';
@@ -20,6 +14,7 @@ import {
   type FileDragItem,
 } from '-/services/dnd';
 import { usePeriodTagDialog } from './PeriodTagDialog';
+import { useCellSelected } from './file-list/useFileListSelection';
 import { buildFileDragItem, type FileCellData } from './file-cell';
 import ThumbIcon from './ThumbIcon';
 import EntryTagChips from './EntryTagChips';
@@ -53,9 +48,6 @@ const CARD_BASE_SX = {
   cursor: 'pointer',
   userSelect: 'none',
   p: 1,
-  '&:hover .grid-cell-checkbox, &:hover .grid-cell-more': {
-    opacity: 1,
-  },
 } as const;
 const SELECTED_SX = {
   borderColor: 'primary.main',
@@ -67,32 +59,6 @@ const DROP_ACTIVE_SX = {
   outlineOffset: -2,
   bgcolor: 'action.hover',
 } as const;
-const THUMB_BOX_SX = {
-  position: 'relative',
-  display: 'flex',
-  alignItems: 'center',
-  justifyContent: 'center',
-  mb: 0.5,
-} as const;
-const CHECKBOX_SX = {
-  position: 'absolute',
-  top: -6,
-  left: -6,
-  p: 0.25,
-  bgcolor: 'background.paper',
-  borderRadius: 1,
-  transition: 'opacity 120ms',
-} as const;
-const MORE_BUTTON_SX = {
-  position: 'absolute',
-  top: -6,
-  right: -6,
-  p: 0.25,
-  bgcolor: 'background.paper',
-  opacity: 0,
-  transition: 'opacity 120ms',
-} as const;
-
 interface GridCellData extends FileCellData {
   /** Columns currently laid out (derived from container width / entrySize). */
   columnCount: number;
@@ -124,6 +90,7 @@ export default function GridCell({
   t,
   thumbCache,
   isSelected,
+  subscribeSelection,
   onSelectRow,
   onOpen,
   onClickTag,
@@ -140,6 +107,7 @@ export default function GridCell({
 }: CellComponentProps<GridCellData>) {
   const index = rowIndex * columnCount + columnIndex;
   const entry = entries[index];
+  const selected = useCellSelected(entry, isSelected, subscribeSelection);
 
   // H.23 P0-5 (mirror of Row's fix): useDrop dep is a primitive
   // (`entry.path` if entry exists, otherwise empty). This keeps the dnd
@@ -234,7 +202,6 @@ export default function GridCell({
   if (!entry) return <div style={style} />;
 
   const tags = tagsByName.get(entry.path) ?? EMPTY_ARR;
-  const selected = isSelected(entry);
   const dropActive = (isOver && canDrop) || (isOverFile && entry.isDirectory);
   const thumbSize = Math.max(0, Math.min(entrySize, cellWidth) - 24);
 
@@ -242,6 +209,7 @@ export default function GridCell({
     <div style={style}>
       <Card
         ref={attachCardRefs}
+        className="grid-card"
         variant="outlined"
         tabIndex={-1}
         onClick={(e) => {
@@ -267,44 +235,37 @@ export default function GridCell({
         }}
       >
         {/* Thumbnail + overlay controls */}
-        <Box sx={{ ...THUMB_BOX_SX, height: thumbSize }}>
+        <div className="grid-preview" style={{ height: thumbSize }}>
           <ThumbIcon entry={entry} thumbCache={thumbCache} size={thumbSize} />
-          <Checkbox
-            className="grid-cell-checkbox"
-            size="small"
-            checked={selected}
+          <FileSelectionBox
+            index={index}
+            label={t('selectFile', { name: entry.name })}
+            selected={selected}
+            onSelectRow={onSelectRow}
+          />
+          <button
+            className="grid-cell-more"
+            type="button"
+            aria-label={t('more')}
+            title={t('more')}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' || e.key === ' ') e.stopPropagation();
+            }}
             onClick={(e) => {
               e.stopPropagation();
-              onSelectRow(index, {
-                shift: e.shiftKey,
-                toggle: e.ctrlKey || e.metaKey,
-              });
-            }}
-            sx={{ ...CHECKBOX_SX, opacity: selected ? 1 : 0 }} // reveal on hover (or when selected)
-          />
-          <Tooltip title={t('more')}>
-            <IconButton
-              className="grid-cell-more"
-              size="small"
-              onClick={(e) => {
-                e.stopPropagation();
+              if (e.detail === 0) {
+                const { left, bottom } = e.currentTarget.getBoundingClientRect();
+                onContextEntry(entry, left, bottom);
+              } else {
                 onContextEntry(entry, e.clientX, e.clientY);
-              }}
-              sx={MORE_BUTTON_SX}
-            >
-              <MoreVertIcon fontSize="small" />
-            </IconButton>
-          </Tooltip>
-        </Box>
+              }
+            }}
+          >
+            <MoreVertIcon fontSize="small" />
+          </button>
+        </div>
 
-        {/* Filename */}
-        <Typography
-          variant="body2"
-          noWrap
-          sx={{ width: '100%', textAlign: 'center' }}
-        >
-          {stripTagsFromName(entry.name)}
-        </Typography>
+        <span className="file-name">{stripTagsFromName(entry.name)}</span>
 
         {/* Tags */}
         {tags.length > 0 ? (
@@ -323,19 +284,14 @@ export default function GridCell({
         ) : null}
 
         {/* Size / date footer */}
-        <Typography
-          variant="caption"
-          color="text.secondary"
-          noWrap
-          sx={{ mt: 'auto', width: '100%', textAlign: 'center' }}
-        >
-          {[
+        <span className="file-detail">
+          {entry.metadataPending ? '…' : [
             entry.isFile ? formatSize(entry.size) : '',
             formatDate(entry.modified, { mode: listDateFormat, t }),
           ]
             .filter(Boolean)
             .join(' · ')}
-        </Typography>
+        </span>
       </Card>
     </div>
   );

@@ -1,3 +1,4 @@
+import { thumbKey } from '-/services/thumb-key';
 import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Box, IconButton } from '@mui/material';
@@ -127,7 +128,7 @@ export default function LightboxFilmstrip({
       </IconButton>
       {visibleEntries.map((entry, offset) => {
         const i = start + offset;
-        const cacheKey = `${entry.path}|${entry.modified}`;
+        const cacheKey = thumbKey(entry);
         const thumb = thumbCache?.get(cacheKey);
         const active = i === currentIndex;
         return (

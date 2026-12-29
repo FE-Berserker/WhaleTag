@@ -212,7 +212,7 @@ Calendar 的共享类型、工具条与五档周期视图位于 [src/renderer/co
 - `GanttEntryMenu` —— Gantt 专用
 - `CalendarEntryMenu` —— Calendar 专用；条目单击选中、双击打开，与其它视角一致
 - `MapiqueView` 内嵌 marker / tray 菜单，含置底且由 `canEdit` 门控的 **Delete**
-- Gallery 瓦片右键走通用 `EntryContextMenu`
+- Gallery 瓦片右键走通用 `EntryContextMenu`。每张已挂载的瓦片独立订阅焦点与选中状态，点击已聚焦的图片、清空选择或批量选择时，勾选标记与属性托盘同步，无需重建整份选中路径集合。
 - 目录树节点 + 位置条目用不同的菜单(不与 entry 菜单共用)
 - 通用 `EntryContextMenu` 共用基础项
 

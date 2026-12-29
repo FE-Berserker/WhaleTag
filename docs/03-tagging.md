@@ -16,7 +16,8 @@
 
 [src/main/sidecar.ts](../src/main/sidecar.ts):
 
-- `readSidecars(dir)` 读 wsd.json(整目录)+ `migrateLatLngInPlace`(老 `lat/lng` 字段转 `geo:lat,lng` tag)
+- `readSidecars(dir, names)` 读取聚合文件并筛选名称。发现旧经纬度字段时才复制文件映射，迁移到 `geo:` 标签并在同一次迁移中移除旧字段。可写目录在锁内重读合并，只读目录只在内存转换。
+- 平铺目录达到 512 项时，`sidecar:directorySnapshot` 通过 JSON 字符串传输文件名和读取结果。主进程每次重读 `wsd.json`，仅在目录、请求名称和文件字节完全相同时复用一次健康读取的结果。最多缓存一份，原始字节和两个字符串合计按 8 MiB 限制。迁移、缺失和读取异常不写入缓存，写操作不使用该缓存。
 - `readSidecar(filePath)` 单文件读 —— 优先 wsd.json,缺失回退老 per-file `<file>.json`(搬迁兼容)
 - `readSidecardsForPaths(paths)` 按父目录分组，通过 `Promise.allSettled` 对每个目录调用一次 `readSidecarsDetailed`；目录没有 `wsd.json` 时，由 `withLock + loadFilesOrMigrate` 在同一趟读取中折叠 legacy per-file sidecar（只读位置仅合并到内存）
 - `writeSidecar` / `removeSidecar` / `moveSidecar` / `copySidecar` 走 read-modify-write + 主进程 per-directory 写锁串行化
@@ -32,7 +33,9 @@
 - **侧栏标签库**([src/renderer/components/TagLibrary.tsx](../src/renderer/components/TagLibrary.tsx)):可拖、可点击筛选
 - **标签组**([src/renderer/components/TagGroups.tsx](../src/renderer/components/TagGroups.tsx)):组有自己的颜色,组内 tag 自动继承;支持新建、重命名、删除(带确认)、加/删 tag——重命名只改组的本地显示名(`taglibrary` slice 的 `title`,随 redux-persist 落盘),不动 tag 字符串、文件与 `.whale/` sidecar
 - **per-location 标签库描述**:`.whale/wtaglib.json` —— 每 tag 一条描述文字;写入是读-改-写(只改目标 tag),基底经 [merge-read.ts](../src/main/merge-read.ts) 读取:文件损坏时先隔离为 `wtaglib.json.corrupt-<时间戳>` 再从空开始,一次编辑不会丢掉其余 tag 的描述;IO 错误上抛而不是当空覆盖。文件格式 `{ version: 1, descriptions: { [tag]: string } }`;空 / 纯空白描述即删除该条,删掉最后一条时删除 `wtaglib.json`,删除失败则写入显式的空文档,避免旧描述复活
-- **批量打标**保留各文件原 `description`
+- **编辑现有文件的标签**时，[TagMetaContextProvider](../src/renderer/hooks/TagMetaContextProvider.tsx) 根据操作时可见的标签计算每个文件的新增和移除项。单选和多选都只发一次 `sidecar:editTags`，不回传旧说明，也不把未改动的文件名标签复制到 sidecar。说明编辑独立走 `sidecar:write`。
+- [主进程](../src/main/ipc/meta.ts) 按父目录分组，最多并行处理 4 个目录。[editDirectoryTags](../src/main/sidecar.ts) 在目录锁内读取最新内容，按输入顺序合并，最后通过 `persistWsd` 一次提交该目录的改动。移除只影响明确指定的标签。新增评分、工作流阶段、四象限、日期、时间段或坐标时，各自同类互斥。普通增删保留未读到的标签和其他字段。
+- 主进程按输入顺序返回标签或错误，汇总去重后的成功路径，按位置刷新已有索引。单项校验失败只跳过该项，读写失败只影响所在目录。渲染层对涉及同一路径的操作排队，按回执更新界面，详见 [目录数据](./08-data-depth.md)。
 
 ## 4. 互斥家族(同源规则)
 
@@ -70,7 +73,7 @@
 
 **清色标记**:用户在 TagMetaDialog 里点「清除颜色」时,[appearance.ts](../src/renderer/reducers/settings/appearance.ts) 写入 `TAG_COLOR_CLEARED`(`''`,见 [tag-colors.ts](../src/renderer/domain/tag-colors.ts)),而不是 `delete tagColors[tag]`。原因:自动上色用「这个 tag 有没有 key」判断新 tag,删 key 会被下一帧重新染色,清色按钮等于无效。`getTagColor` 对 `''` 仍按未上色处理(落到组色 / 内置色),展示端(TagMetaDialog / PropertiesTray)用 `||` 取值;两处自动上色(TagMetaContextProvider 的批量、TagGroups 加标签)用 `tag in tagColors` 判定。
 
-**自动上色(M9)**:[TagMetaContextProvider](../src/renderer/hooks/TagMetaContextProvider.tsx) 发现未上色的新 tag 时,`pickTagColor` 按已有颜色数 round-robin 取 `TAG_PALETTE` 的下一个色,并**攒成一个 `setTagColors` 批量 action 一次 dispatch**(累加着算 → 每个 tag 拿到不同色),而非逐个 `setTagColor` 各触发一次 persist 写 —— 打开多新 tag 的目录从 N 次 fsync → 1 次。
+**自动上色**由 [TagMetaContextProvider](../src/renderer/hooks/TagMetaContextProvider.tsx) 按标签展示顺序调用 [missingTagColors](../src/renderer/domain/tag-colors.ts)。遇到首个新标签时统计一次已有颜色数，再按 `TAG_PALETTE` 轮转。手动清空的颜色保留空字符串并计入起始位置，重复标签不占新位置。每批最多派发一次 `setTagColors`。
 
 ## 6. Smart Date 与 `日期` 折叠
 
@@ -175,7 +178,7 @@ closeDialog(): void;
 - `date:`(日期组内最后一项,过期聚合)
 - 其它普通 tag(可拖,按 group 分组)
 
-`TagMetaContextProvider.allTags` 注入折叠键的 `count`(纯渲染辅助,不写入 sidecar)。
+`TagMetaContextProvider.allTags` 注入折叠键的 `count`(纯渲染辅助,不写入 sidecar)。 同一次统计里，每个不同的标签只分类一次，时间更新或目录标签变动时重新计算。周期与过期日期各按文件计数，坐标按出现次数计数。
 
 分组折叠按钮带 `aria-expanded` 与 `aria-label`(`${展开 / 收起}: {组名}`)—— 图标按钮只有 Tooltip 时对读屏是匿名的,约定见 [docs/10 §15](./10-ui.md)。
 

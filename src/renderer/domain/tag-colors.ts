@@ -114,6 +114,22 @@ export function pickTagColor(
   return TAG_PALETTE[index];
 }
 
+/** Same round-robin order as pickTagColor, counting the palette offset once
+ * per batch. An empty string is an explicit choice and still occupies a slot. */
+export function missingTagColors(
+  tags: readonly { tag: string }[],
+  existing: Readonly<Record<string, string>>
+): Record<string, string> {
+  const additions: Record<string, string> = {};
+  let next: number | undefined;
+  for (const { tag } of tags) {
+    if (tag in existing || tag in additions) continue;
+    next ??= Object.keys(existing).length;
+    additions[tag] = TAG_PALETTE[next++ % TAG_PALETTE.length];
+  }
+  return additions;
+}
+
 /**
  * Resolves a tag's display color with fallback tiers:
  *  1. a rating value (`1star`..`5star`) -> the built-in gold (RATING_COLOR),

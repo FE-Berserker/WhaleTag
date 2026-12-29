@@ -23,6 +23,7 @@ interface Pending {
   reject: (error: unknown) => void;
 }
 let pending: Pending | null = null;
+const navigations: string[][] = [];
 
 function entry(index: number): IndexEntry {
   return {
@@ -76,7 +77,7 @@ before(async () => {
   inject('-/hooks/CurrentLocationContextProvider', {
     useCurrentLocationContext: () => ({
       currentLocation: { id: 'loc-1', path: '/lib', name: 'Library' },
-      navigateTo: () => undefined,
+      navigateTo: (...args: string[]) => navigations.push(args),
     }),
   });
   inject('-/services/ipc-api', {
@@ -95,6 +96,7 @@ before(async () => {
 afterEach(() => {
   cleanup();
   pending = null;
+  navigations.length = 0;
 });
 
 after(() => {
@@ -111,6 +113,15 @@ function renderDialog() {
 }
 
 describe('AdvancedSearchDialog busy and truncation', () => {
+  it('forwards the full path of a nested hit for selection', async () => {
+    const view = renderDialog();
+    fireEvent.click(view.getByRole('button', { name: 'Search' }));
+    assert.ok(pending);
+    pending.resolve([{ ...entry(5), path: 'sub/file-5.md' }]);
+    fireEvent.click(await view.findByText('file-5.md'));
+    assert.deepEqual(navigations, [['/lib/sub', '/lib/sub/file-5.md']]);
+  });
+
   it('marks the dialog busy until the query resolves', async () => {
     const view = renderDialog();
     fireEvent.click(view.getByRole('button', { name: 'Search' }));

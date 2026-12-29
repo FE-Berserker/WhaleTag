@@ -34,7 +34,7 @@ type ThumbKind = 'image' | 'svg' | 'video' | 'pdf' | 'font';
 ## 2. 文件夹缩略图
 
 - `wst.jpg`(文件夹缩略图)+ `wsb.jpg`(文件夹背景,1024px)
-- `loadFolderThumbnail(dir)` 懒加载(IntersectionObserver + 4 并发 FIFO 队列)
+- `loadFolderThumbnail(dir)` 按可见性懒加载，使用共享队列
 - `setFolderThumbnail(dir, srcPath)` 手动设置；srcPath 可以是原生对话框从位置外选择的图片、SVG、视频、PDF 或字体，服务只读取源文件；主进程只认用户刚在原生对话框里选过的那一个路径（一次性凭据，见 [docs/13 §2](./13-security.md)）；已有缓存仅在不旧于源文件时复用，过期则直接重新编码到目标 `wst.jpg`，绝不创建或更新源目录的 `.whale/`
 - `clearFolderThumbnail(dir)` 清除
 - 右键菜单的封面/背景设置与清除统一捕获同步/异步错误并交给 `showError`；失败时不清空缩略图缓存
@@ -48,12 +48,13 @@ type ThumbKind = 'image' | 'svg' | 'video' | 'pdf' | 'font';
 
 - `thumbPathFor(filePath)`(单参,内部拆出目录与文件名)→ `<dir>/.whale/thumbs/<basename>.jpg`
 - 原子写 / mtime 缓存 / in-flight 去重 / delete/rename/move/copy 清理钩子**全部格式无关**
+- `getThumbnail` 未命中时与 `generateThumbnail` 共享同一生成任务。原子写成功后直接用该 JPEG 缓冲区构造 data URL，避免首访再读一次磁盘。复用已有文件时按缩略图 mtime 校验主进程缓存。路径输入走 sharp 常规 JPEG 编码，渲染缓冲区保留 mozjpeg 优化，两者均使用 256px 上限和质量 80。
 - **复用判据是 mtime + size**(`generatedFrom` 上限 5000 条):同一进程内生成过的 thumb 只有源文件 `mtimeMs` 与字节数都没变才复用;进程重启后内存无记录,退回 `target.mtimeMs >= source.mtimeMs` 的旧启发式(代价是保存后同秒内改内容仍可能显示旧图,换来冷启动不额外 stat 源文件)
 - **ffmpeg 有超时**:`execFile` 带 `timeout: 10_000, killSignal: 'SIGKILL'`,损坏视频不再无限占住 worker 队列
 - **渲染层缓存有上界**:[ThumbIcon.tsx](../src/renderer/components/ThumbIcon.tsx) 的 data-URL `Map` 在写入端淘汰(`THUMB_CACHE_LIMIT = 800`,FIFO),单条 256px/q80 约 10–20KB → 上限约 8–16MB
 - `loadFolderThumbnail` / `loadFolderBackground`(主进程函数,各自 target path 为 key)只合并同目录**尚未 settle** 的加载:同目录并发共享一次 copy/read,thumbnail 与 background 不混用,不同目录互不影响;成功或失败都在 `finally` 清除 Map,失败会传给所有等待方且下一次可立即重试。`loadFolderThumbnail` 读到的 data URL 另有一份进程内 LRU(`folderThumbCache`,上限 `FOLDER_THUMB_CACHE_MAX = 200`,与 `thumbCache` 同一套淘汰):`wst.jpg` 的 `mtimeMs` 与字节数都没变就直接返回,变了才重读;没有 `wst.jpg` 时先走一次 `generateFolderThumbnail`,仍然没有就返回 `null`——`null` 不进缓存,所以新增首张可缩略文件后不会被旧的空结果遮住(代价是分离的多次空目录加载仍可能各自扫描,失败备忘见上)。`setFolderThumbnail` / `clearFolderThumbnail` 会顺手清掉这个文件夹的缓存条目。背景读取经 `thumbnail:loadFolderBackground` 暴露给文件列表,结果不缓存;渲染层在目录切换及设置/清除后重新加载,慢响应按 effect 清理丢弃。
 - 失败一律静默回退类型图标(FileTypeIcon),不阻塞其它缩略图
-- **主进程并发闸门**([src/main/concurrency.ts](../src/main/concurrency.ts) 的 `Semaphore`):`thumbnailSemaphore` 限制同时进行的缩略图编码数(sharp / ffmpeg / pdfjs),是 4 路信号量;`generateThumbnail` 从编码、创建目标目录到原子写盘都在许可内完成。`setFolderBackground` 的 sharp 读取/旋转/缩放/JPEG 编码也进入同一个 4 路信号量,异常经 `finally` 释放许可;目标 `wsb.jpg` 的小型原子写不持锁。
+- **主进程并发闸门**([src/main/concurrency.ts](../src/main/concurrency.ts) 的 `Semaphore`):`thumbnailSemaphore` 限制同时进行的缩略图编码数(sharp / ffmpeg / pdfjs),是 4 路信号量;文件编码完成即释放许可，最多允许 8 个文件同时处于编码或写盘阶段。缩略图写入仍等待原子提交完成。`setFolderBackground` 的 sharp 读取/旋转/缩放/JPEG 编码也进入同一个 4 路信号量,异常经 `finally` 释放许可;目标 `wsb.jpg` 的小型原子写不持锁。
 - **ffmpeg 路径**:`ffmpegPath()` 取 `ffmpeg-static` 自带二进制,打包态把路径里的 `app.asar` 换成 `app.asar.unpacked`;缺失时返回 `null`,视频缩略图直接回退类型图标(不做 PATH 探测)。
 - **pdfjs 惰性**:PDF 缩略图用的 pdfjs-dist 经 `getPdfjs()`(`nodeRequire`)在首次 PDF 缩略图时才 load,不在启动顶层(见 [docs/01 §4](./01-architecture.md))。专用 utilityProcess 通过 `withPdfjsNodeRuntime()` 包裹首次 load:加载期间临时把 Electron 的 `process.type === 'utility'` 规范化为 `browser`,使 pdfjs 选择 Node canvas / image factories 而非 DOM factories;加载结束或抛错后立即恢复原 property descriptor。
 - **扫描版 PDF 需要 wasm 解码器**：`renderPdfThumb` 通过 `wasmUrl` 指向 `pdfjs-dist/wasm/`（普通路径 + 结尾 `/`），JPEG 2000 / JBIG2 / CCITT 传真图像由其中的模块解码；未设置时 pdfjs 会丢弃图片但仍完成渲染，可能产生空白页。[thumb-render.test.ts](../src/main/thumb-render.test.ts) 配合 [samples/pdf](../samples/pdf/) 的 JPEG 2000 / CCITT G4 样本覆盖此路径。
@@ -62,12 +63,10 @@ type ThumbKind = 'image' | 'svg' | 'video' | 'pdf' | 'font';
 
 [src/renderer/components/ThumbIcon.tsx](../src/renderer/components/ThumbIcon.tsx):
 
-- 可见性用**模块级共享的** IntersectionObserver 监听,带 200px lookahead([src/renderer/services/thumb-visibility.ts](../src/renderer/services/thumb-visibility.ts)):每个 cell 只登记 / 注销自己的回调,不再各建一个 observer
-- 缩略图读取是**一次 IPC**:`thumbnail:get`(主进程 `getThumbnail` —— 命中内存 LRU(`THUMB_CACHE_MAX = 500` 条 data URL,按目标缩略图文件的 mtime 失效,命中时刷新 recency,超限淘汰最旧)或磁盘缓存直接返回,否则生成后再读一次);不可缩略 / 源文件已不存在时返回 `null`,文本文件不写图
-- 加载请求进 [src/renderer/services/thumb-load-queue.ts](../src/renderer/services/thumb-load-queue.ts) FIFO 队列,`MAX_CONCURRENT = 4`(对齐 sharp worker pool)
-- 同 key 去重;scroll-out 调 `cancelThumbLoad` 摘除未启动的 task
-- `thumbCache` key = `${path}|${modified}` → data URL,卸载 / 复用时 `observed` 标志丢弃"in-flight 完成后但 cell 已 recycle"的脏结果;`cacheKey` 变化时还会清空上一张图与 `loaded` 标记——否则没有 React key 的复用单元格会短暂显示上一个文件的缩略图,或因 `loaded` 仍为 true 而跳过 Skeleton
-- **IO `observed` 双向同步**:`isIntersecting: true` 分支复位 `observed = true`,`false` 分支置 `false`。否则快速滚过的 cell 永远停在 Skeleton,滚回视口也不会再填充(细节见 [docs/09-known-issues.md §12](./09-known-issues.md))
+- 列表和网格通过 [thumbnail-viewport.ts](../src/renderer/services/thumbnail-viewport.ts) 按滚动容器测量已挂载的单元格，合并同批变化。容器高度在注册时读取，后续由 `ResizeObserver` 更新，滚动时只读取一次滚动位置来计算方向和位移。优先处理可见项，沿滚动方向预取 200 px 内的内容。单次移动达到半屏时取消过时的排队请求，在动画帧核对滚动位置后处理落点。其他视图使用 [共享 IntersectionObserver](../src/renderer/services/thumb-visibility.ts)。
+- [加载队列](../src/renderer/services/thumb-load-queue.ts) 有 4 个通用并发位置，另有 2 个供视口内位图使用。预取只在队列空闲时启动，最多 1 个。同一键的待处理任务可提升优先级。滚出时取消排队，已发出的 IPC 保留结果校验，换文件后丢弃迟到的响应。
+- 每个文件只调用一次 `thumbnail:get`。主进程依据源文件时间和大小检查缓存，同一会话内可发现带更早时间戳的替换。首次读磁盘时用缩略图时间与源文件时间比较。生成时直接返回原子提交的 JPEG 字节。缓存读取有 500 条 data URL 的内存上限。
+- `thumbCache` 的[缓存键](../src/renderer/services/thumb-key.ts)包含路径、修改时间和文件大小。预览中尚未读到真实属性的条目不会写入共享缓存。复用行只显示当前键的结果，未命中时显示占位。
 - 加载/解码失败会 catch 并回退类型或文件夹图标，不产生 unhandled rejection；失败结果不写 `thumbCache`，之后重新进入视口仍可重试
 
 ## 5. 按格式区分的回退图标

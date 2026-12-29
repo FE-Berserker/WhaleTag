@@ -41,6 +41,16 @@ import type {
   WinShareStatus,
 } from './win-share-types';
 
+/** Only the user's changes, relative to the tags visible at edit time. */
+export interface TagEdit {
+  filePath: string;
+  add: string[];
+  remove: string[];
+}
+
+/** One result per input, in request order. Successful tags are the committed sidecar values. */
+export type TagEditResult = { tags: string[] } | { error: string };
+
 export interface DirEntry {
   /** Display name, e.g. "report.pdf". */
   name: string;
@@ -52,9 +62,17 @@ export interface DirEntry {
   size: number;
   /** ISO-8601 modification time. */
   modified: string;
+  /** Only while a large flat listing is filling in size and modified. */
+  metadataPending?: true;
   /** Lowercase extension without dot, e.g. "pdf". Empty for directories. */
   extension: string;
 }
+
+/** The two display listings. Pass one JSON string through the isolated
+ * preload instead of cloning tens of thousands of objects twice. */
+export type DirectorySnapshotOptions =
+  | { tree: true }
+  | { limit: number; showHiddenFiles: boolean };
 
 /** A directory wsd.json that could not be returned as healthy metadata. */
 export type SidecarIssue =
@@ -190,16 +208,23 @@ export interface IpcChannels {
   /**
    * With `limit` the main process stats only the first `limit` names (by the
    * cheap `readdir` type + name order) and returns at most `limit` entries;
-   * `length >= limit` then means "may be a sample" (docs/15, the flat
-   * counterpart of `MAX_RECURSIVE_ENTRIES`). Without it the listing is
-   * complete but unbounded.
+   * The tree requests every name and type, with size and mtime omitted
+   * (0 / empty string for ordinary entries). Other unbounded reads stay full.
    */
   'fs:listDirectory': {
-    args: [dirPath: string, options?: { limit?: number }];
+    args: [dirPath: string, options?: { limit?: number; showHiddenFiles?: boolean; tree?: boolean }];
     result: DirEntry[];
   };
+  'fs:directorySnapshot': {
+    args: [dirPath: string, options: DirectorySnapshotOptions, previewId?: number];
+    result: string;
+  };
+  'fs:directoryChanges': {
+    args: [dirPath: string, names: string[], showHiddenFiles: boolean];
+    result: { entries: DirEntry[]; total: number };
+  };
   'fs:listDirectoryRecursive': {
-    args: [dirPath: string, options?: { maxDepth?: number }];
+    args: [dirPath: string, options?: { maxDepth?: number; showHiddenFiles?: boolean; force?: boolean }];
     result: DirEntry[];
   };
   'fs:readTextFile': { args: [filePath: string]; result: string };
@@ -273,6 +298,10 @@ export interface IpcChannels {
     args: [dirPath: string, names: string[]];
     result: SidecarReadResult;
   };
+  'sidecar:directorySnapshot': {
+    args: [dirPath: string, namesJson: string];
+    result: string;
+  };
   'sidecar:readForPathsDetailed': {
     args: [filePaths: string[]];
     result: SidecarReadResult;
@@ -290,6 +319,10 @@ export interface IpcChannels {
   'sidecar:writeMany': {
     args: [updates: { filePath: string; meta: SidecarMeta }[]];
     result: void;
+  };
+  'sidecar:editTags': {
+    args: [edits: TagEdit[], workflowValues: string[]];
+    result: TagEditResult[];
   };
   'folderMeta:read': { args: [dirPath: string]; result: FolderMeta };
   'folderMeta:write': { args: [dirPath: string, patch: Partial<FolderMeta>]; result: void };
@@ -440,6 +473,12 @@ export interface WhaleApi {
   // Read / navigate
   parentDir: IpcInvoke<'fs:parentDir'>;
   listDirectory: IpcInvoke<'fs:listDirectory'>;
+  /** Without a subscriber, returns a JSON DirEntry array. With one,
+   * progress carries JSON DirectoryProgress messages, and the JSON result
+   * is either a full array or the completed count (shared/directory-stream). */
+  directorySnapshot: (dirPath: string, options: DirectorySnapshotOptions,
+    onPreview?: (snapshot: string) => void) => Promise<string>;
+  directoryChanges: IpcInvoke<'fs:directoryChanges'>;
   /** Recursively list entries under `dirPath` up to `maxDepth` levels deep. */
   listDirectoryRecursive: IpcInvoke<'fs:listDirectoryRecursive'>;
   readTextFile: IpcInvoke<'fs:readTextFile'>;
@@ -583,6 +622,8 @@ export interface WhaleApi {
 
   // Sidecar metadata (`.whale/<file>.json`)
   readSidecarsDetailed: IpcInvoke<'sidecar:readManyDetailed'>;
+  /** JSON-encoded names and SidecarReadResult avoid a per-tag contextBridge copy. */
+  directorySidecars: IpcInvoke<'sidecar:directorySnapshot'>;
   // H.24 R7: read sidecars for an arbitrary set of file paths in a single
   // round trip. The renderer (DirectoryContentContextProvider) groups the
   // recursive scan's flat entry list by parent directory, but the key in the
@@ -593,6 +634,7 @@ export interface WhaleApi {
   writeSidecar: IpcInvoke<'sidecar:write'>;
   /** Batch form used by external import: avoids one wsd.json rewrite per file. */
   writeSidecars: IpcInvoke<'sidecar:writeMany'>;
+  editTags: IpcInvoke<'sidecar:editTags'>;
 
   // Folder metadata (`.whale/wsm.json`) — read returns {} if absent; write
   // merges the given keys (never clobbers untouched fields).

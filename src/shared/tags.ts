@@ -6,6 +6,13 @@
  * can use them.
  */
 
+/** Shared by coordinate parsing and the exclusive family check during tag writes. */
+export const GEO_TAG_RE = /^geo:\s*([-+]?\d+(?:\.\d+)?)\s*,\s*([-+]?\d+(?:\.\d+)?)\s*$/;
+
+export function isGeoTag(tag: string): boolean {
+  return GEO_TAG_RE.test(tag);
+}
+
 /** Splits a filename into { base, ext } where `ext` includes the leading dot. */
 export function splitNameExt(name: string): { base: string; ext: string } {
   const dot = name.lastIndexOf('.');

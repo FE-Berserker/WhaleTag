@@ -1019,31 +1019,28 @@ export function fulltextPrior(rootPath: string): Map<string, FulltextSignature> 
 }
 
 /**
- * Batched INSERT of fulltext records (no delete). The incremental rebuild
- * inserts only changed/new records without touching unchanged rows. Yields to
- * the event loop between batches so a large corpus doesn't freeze the main
- * process.
+ * Batched fulltext upsert. The serialized walker may supply a per-batch set
+ * of paths known to be absent. Each exemption is consumed once, including
+ * across transaction boundaries. Other callers always get replacement.
  */
 export async function insertFulltext(
   rootPath: string,
-  records: FulltextRecord[]
+  records: FulltextRecord[],
+  freshPaths?: Set<string>
 ): Promise<void> {
   if (records.length === 0) return;
   const db = getDb(rootPath);
   const ins = db.prepare(
     'INSERT INTO fulltext_fts(path, name, mtime, content) VALUES (?, ?, ?, ?)'
   );
-  // FTS5 virtual tables have no UNIQUE constraint, so a re-inserted path would
-  // silently accumulate duplicate rows (a skipped/failed delete step, or an
-  // incremental rebuild that re-inserts a changed file). Delete-then-insert in
-  // the same transaction keeps exactly one row per path; the DELETE filters on
-  // `path`, which FTS5 supports even without a unique index.
+  // FTS5 has no UNIQUE constraint. A DELETE by path scans the virtual table,
+  // so reserve it for replacements and paths whose history is unknown.
   const del = db.prepare('DELETE FROM fulltext_fts WHERE path = ?');
   // P3-20: the signature row travels with its fulltext row (same transaction).
   const sig = db.prepare('INSERT OR REPLACE INTO fulltext_sig(path, size) VALUES (?, ?)');
   const insBatch = db.transaction((recs: FulltextRecord[]) => {
     for (const r of recs) {
-      del.run(r.path);
+      if (!freshPaths?.delete(r.path)) del.run(r.path);
       ins.run(r.path, r.name, r.mtime, r.content);
       sig.run(r.path, r.size);
     }

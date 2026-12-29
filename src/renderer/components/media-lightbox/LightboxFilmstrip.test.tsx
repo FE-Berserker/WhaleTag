@@ -2,6 +2,7 @@
  * The lightbox's bottom filmstrip on its own (P2-4): one bounded window of
  * cells, window paging, cell selection, and the thumbnail-cache lookup.
  */
+import { thumbKey } from '-/services/thumb-key';
 import globalJsdom from 'global-jsdom';
 
 import { after, afterEach, before, describe, it } from 'node:test';
@@ -150,7 +151,7 @@ describe('LightboxFilmstrip', () => {
   it('shows the parent thumbnail cache when it has one and a glyph otherwise', () => {
     const entries = [entry(0), entry(1), entry(2, 'mp4')];
     const thumbCache = new Map([
-      [`${entries[1].path}|${entries[1].modified}`, 'data:image/png;base64,AAA'],
+      [thumbKey(entries[1]), 'data:image/png;base64,AAA'],
     ]);
     const view = render(strip(entries, 0, undefined, thumbCache));
 

@@ -27,6 +27,8 @@ export async function encodeImageThumb(input: string | Buffer): Promise<Buffer> 
       fit: 'inside',
       withoutEnlargement: true,
     })
-    .jpeg({ quality: THUMB_QUALITY, mozjpeg: true })
+    // The common photo path trades a little disk space for lower encode
+    // latency. Keep the more expensive optimization for rendered buffers.
+    .jpeg({ quality: THUMB_QUALITY, mozjpeg: Buffer.isBuffer(input) })
     .toBuffer();
 }

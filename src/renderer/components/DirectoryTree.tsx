@@ -50,12 +50,15 @@ import { useTreeContextMenus } from './directory-tree/useTreeContextMenus';
  * Expansion state, cached listings and everything that keeps them in sync
  * with the file list live in `useDirectoryTreeModel`.
  */
-export default function DirectoryTree({ embedded = false }: { embedded?: boolean } = {}) {
+export default function DirectoryTree({
+  embedded = false,
+  visible = true,
+}: { embedded?: boolean; visible?: boolean } = {}) {
   const { t } = useTranslation();
   const { currentLocation, currentDirectoryPath, navigateTo } =
     useCurrentLocationContext();
   const { createFolder, createFile, deleteEntry } = useIOActionsContext();
-  const { refresh } = useDirectoryUI();
+  const { refresh, loading: listLoading } = useDirectoryUI();
   const { openEntryInTab } = useExtensionActions();
   const hasActiveView = useExtensionHasActiveView();
   const confirm = useConfirm();
@@ -79,6 +82,7 @@ export default function DirectoryTree({ embedded = false }: { embedded?: boolean
     reloadChildren,
     relocate,
   } = useDirectoryTreeModel({
+    paused: !visible || listLoading,
     locationId: currentLocation?.id,
     rootPath: currentLocation?.path,
     currentDirectoryPath,

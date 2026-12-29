@@ -2,6 +2,7 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   getTagColor,
+  missingTagColors,
   pickTagColor,
   readableTextOn,
   RATING_COLOR,
@@ -15,6 +16,21 @@ import {
 import type { TagGroup } from './tag-library';
 
 describe('tag-colors', () => {
+  it('assigns only unseen tags in order, preserving clears, duplicates and palette wrap', () => {
+    const existing = Object.freeze({ cleared: '', custom: '#112233' });
+    const names = ['cleared', 'alpha', 'alpha', 'custom',
+      ...Array.from({ length: TAG_PALETTE.length * 2 }, (_, i) => `new-${i}`)];
+    const expected: Record<string, string> = { ...existing };
+    for (const tag of names) {
+      if (!(tag in expected)) expected[tag] = pickTagColor(tag, expected);
+    }
+    const tags = names.map((tag) => ({ tag }));
+    const additions = missingTagColors(tags, existing);
+    assert.deepEqual({ ...existing, ...additions }, expected);
+    assert.equal(Object.keys(additions).length, names.length - 3);
+    assert.deepEqual(missingTagColors(tags, expected), {});
+  });
+
   describe('getTagColor', () => {
     it('returns a uniform gold color for all rating tags', () => {
       for (let i = 1; i <= 5; i += 1) {

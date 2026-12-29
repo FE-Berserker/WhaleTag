@@ -4,12 +4,13 @@ import {
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
   type ReactNode,
 } from 'react';
 import { useDispatch, useSelector } from 'react-redux';
 
-import type { DirEntry } from '../../shared/ipc-types';
+import type { DirEntry, TagEdit, TagEditResult } from '../../shared/ipc-types';
 import type { SidecarMeta } from '../../shared/whale-meta';
 import { ipcApi } from '-/services/ipc-api';
 import {
@@ -21,7 +22,7 @@ import {
 import { isGeoTag } from '../domain/geo-tag';
 import { RootState } from '-/reducers';
 import { setTagColors } from '-/reducers/settings';
-import { pickTagColor } from '../domain/tag-colors';
+import { missingTagColors } from '../domain/tag-colors';
 import type { TagMetaSaveManyError } from '../domain/list-commands';
 import { useCurrentLocationContext } from './CurrentLocationContextProvider';
 import { useDirectoryContentContext } from './DirectoryContentContextProvider';
@@ -35,32 +36,47 @@ export interface TagCount {
 export type { TagMetaSaveManyError } from '../domain/list-commands';
 
 /**
- * Attempt every sidecar write, patch only successful entries in one batch, and
- * retain partial outcomes on the rejected Error without changing saveMany's
- * contract. No directory rescan is needed: `.whale` watcher events are already
- * suppressed in the main process, and explicit refresh remains available.
+ * Diff against the same render that produced the edit. Never write back the
+ * caller's copy of unrelated fields. Main returns the tags it actually saved,
+ * including concurrent additions the renderer has never seen.
  */
 export async function saveManyTagSidecars(
   updates: readonly { entry: DirEntry; meta: SidecarMeta }[],
-  writeSidecar: (path: string, meta: SidecarMeta) => Promise<void>,
+  tagsByName: ReadonlyMap<string, string[]>,
+  writeBatch: (edits: TagEdit[]) => Promise<TagEditResult[]>,
   applyUpdates: (
     updates: readonly { entry: DirEntry; meta: SidecarMeta }[]
   ) => void | Promise<void>
 ): Promise<void> {
-  const results = await Promise.allSettled(
-    updates.map((update) => writeSidecar(update.entry.path, update.meta))
-  );
+  if (!updates.length) return;
+  const edits = updates.map(({ entry, meta }) => {
+    if (!meta.tags) throw new Error('Missing tags for tag edit');
+    const before = new Set(tagsByName.get(entry.path));
+    const after = new Set(meta.tags);
+    return {
+      filePath: entry.path,
+      add: [...after].filter((tag) => !before.has(tag)),
+      remove: [...before].filter((tag) => !after.has(tag)),
+    };
+  });
+  let results: TagEditResult[];
+  try {
+    results = await writeBatch(edits);
+    if (results.length !== updates.length) throw new Error('Incomplete tag edit results');
+  } catch (error) {
+    // A transport failure leaves no confirmed writes for the local mirror.
+    const message = error instanceof Error ? error.message : String(error);
+    results = edits.map(() => ({ error: message }));
+  }
   const successful: { entry: DirEntry; meta: SidecarMeta }[] = [];
   const errors: string[] = [];
   results.forEach((result, index) => {
-    if (result.status === 'fulfilled') {
-      successful.push(updates[index]);
-      return;
+    const { entry } = updates[index];
+    if ('tags' in result) {
+      successful.push({ entry, meta: { tags: result.tags } });
+    } else {
+      errors.push(`${entry.name}: ${result.error}`);
     }
-    const reason = result.reason;
-    errors.push(
-      `${updates[index].entry.name}: ${reason instanceof Error ? reason.message : String(reason)}`
-    );
   });
   try {
     if (successful.length > 0) await applyUpdates(successful);
@@ -87,12 +103,11 @@ export interface TagMetaContextValue {
   allTags: TagCount[];
   activeTag: string | null;
   setActiveTag: (tag: string | null) => void;
-  /** Writes a file's sidecar and patches its path-keyed metadata in place. */
+  /** Saves a tag change, or a separate description patch when tags are absent. */
   save: (entry: DirEntry, meta: SidecarMeta) => Promise<void>;
   /**
-   * Writes each entry's OWN sidecar in one batch. Each file may carry different
-   * tags/description, so callers pass one {entry, meta} pair per file — never a
-   * single shared meta (that would clobber every file's existing tags).
+   * Saves the change to each entry's tags in one batch. Description snapshots
+   * accompanying tag edits are ignored.
    */
   saveMany: (updates: { entry: DirEntry; meta: SidecarMeta }[]) => Promise<void>;
 }
@@ -110,9 +125,7 @@ export function useTagMetaContext(): TagMetaContextValue {
 }
 
 /**
- * Loads `.whale/<file>.json` sidecars for the current directory and merges them
- * with filename-embedded tags. Exposes the merged tag view, a tag-with-count
- * list (for the TagLibrary), the active filter tag, and save().
+ * Exposes counts for the merged tag view, the active filter and sidecar writes.
  *
  * Must sit below CurrentLocationContextProvider and DirectoryContentContextProvider.
  */
@@ -125,9 +138,12 @@ export function TagMetaContextProvider({ children }: { children: ReactNode }) {
   // Date-shaped tags are the only metadata that changes with time. Keep the
   // shared minute ticker off entirely for ordinary/period-only directories.
   const needsNow = useMemo(() => {
+    const seen = new Set<string>();
     for (const tags of tagsByName.values()) {
       for (const tag of tags) {
+        if (seen.has(tag)) continue;
         if (isAnyDateShapeTag(tag)) return true;
+        seen.add(tag);
       }
     }
     return false;
@@ -158,42 +174,32 @@ export function TagMetaContextProvider({ children }: { children: ReactNode }) {
   const allTags = useMemo(() => {
     const effectiveNow = now ?? new Date();
     const counts = new Map<string, number>();
+    // Classify each distinct tag once per clock snapshot. Use sentinels,
+    // since a literal "period:" or "date:" is itself a valid user tag.
+    const period = Symbol();
+    const staleDate = Symbol();
+    type Fold = string | typeof period | typeof staleDate;
+    const folds = new Map<string, Fold>();
+    function classify(tag: string): Fold {
+      if (isGeoTag(tag)) return 'geo:';
+      if (isPeriodTag(tag)) return period;
+      if (isStaleDateTag(tag, effectiveNow)) return staleDate;
+      const fn = smartFunctionalityOfTag(tag, effectiveNow);
+      return fn ? `smart:${fn}` : tag;
+    }
     for (const tags of tagsByName.values()) {
-      // Track whether THIS file contributed to the period: / date: folds
-      // (each file counts +1 per fold, not per tag — see docs/03-tagging.md
-      // §5 + §8).
+      // Periods and stale dates count files. Other folds count occurrences.
       let fileHasPeriod = false;
       let fileHasStaleDate = false;
       for (const tag of tags) {
-        // Fold all geo coordinate tags (geo:lat,lng) into a single "geo:"
-        // entry so the library shows one "location" row instead of one row
-        // per coordinate — mirroring how smart-tag variants are folded.
-        if (isGeoTag(tag)) {
-          counts.set('geo:', (counts.get('geo:') ?? 0) + 1);
-          continue;
+        let key = folds.get(tag);
+        if (key === undefined) {
+          key = classify(tag);
+          folds.set(tag, key);
         }
-        // Period tags form their own fold ("period:") — independent family
-        // from smart dates. Mark the file as having at least one; the actual
-        // count for "period:" is set below by counting files (not tags).
-        if (isPeriodTag(tag)) {
-          fileHasPeriod = true;
-          continue;
-        }
-        // Stale smart date tags (e.g. `today-20251223` when today is past)
-        // fold into a single "date:" chip with the text "日期" — captures
-        // every historical date stamp regardless of original functionality
-        // (today / yesterday / month / year / now / nextWeek).
-        if (isStaleDateTag(tag, effectiveNow)) {
-          fileHasStaleDate = true;
-          continue;
-        }
-        // Fold active smart-tag variants (today-20260704, today-20260705, …)
-        // into a single "smart:<fn>" entry so the library isn't flooded with
-        // one row per timestamp. Stale variants were handled above and never
-        // reach this branch.
-        const fn = smartFunctionalityOfTag(tag, effectiveNow);
-        const key = fn ? `smart:${fn}` : tag;
-        counts.set(key, (counts.get(key) ?? 0) + 1);
+        if (key === period) fileHasPeriod = true;
+        else if (key === staleDate) fileHasStaleDate = true;
+        else counts.set(key, (counts.get(key) ?? 0) + 1);
       }
       if (fileHasPeriod) {
         counts.set('period:', (counts.get('period:') ?? 0) + 1);
@@ -209,24 +215,9 @@ export function TagMetaContextProvider({ children }: { children: ReactNode }) {
       );
   }, [tagsByName, now]);
 
-  // Auto-assign colors to newly seen tags (least-used palette color first).
-  // Batch into ONE dispatch so a freshly-opened directory with many uncolored
-  // tags doesn't fire N separate actions (each a sync persist write).
-  // Accumulating into a local map also gives each new tag a DISTINCT color —
-  // the stale-closure tagColors would otherwise hand them all the same
-  // "least used" palette slot.
+  // One palette pass and at most one dispatch for a newly opened directory.
   useEffect(() => {
-    const additions: Record<string, string> = {};
-    const acc = { ...tagColors };
-    for (const { tag } of allTags) {
-      // `tag in acc` (not `!acc[tag]`): a cleared tag keeps an empty-string
-      // marker so the user's explicit "no color" is not overwritten here.
-      if (!(tag in acc)) {
-        const color = pickTagColor(tag, acc);
-        additions[tag] = color;
-        acc[tag] = color;
-      }
-    }
+    const additions = missingTagColors(allTags, tagColors);
     if (Object.keys(additions).length > 0) dispatch(setTagColors(additions));
   }, [allTags, tagColors, dispatch]);
 
@@ -234,27 +225,52 @@ export function TagMetaContextProvider({ children }: { children: ReactNode }) {
   // refresh action still re-read everything; `.whale` self-echo is filtered by
   // the main watcher, so no second refresh is needed after a tag save.
 
-  const save = useCallback(
-    async (entry: DirEntry, meta: SidecarMeta) => {
-      await ipcApi.writeSidecar(entry.path, meta);
-      applySidecarUpdates([{ path: entry.path, meta }]);
-    },
-    [applySidecarUpdates]
+  const stages = useSelector((s: RootState) => s.workflow?.stages);
+  const workflowValues = useMemo(
+    () => (stages ?? []).map((stage) => stage.value),
+    [stages]
   );
-
+  // A slower batch can finish indexing after a later edit. Order responses
+  // for overlapping paths only, including single-file writes.
+  const pendingWrites = useRef(new Map<string, Promise<void>>());
   const saveMany = useCallback(
     async (updates: { entry: DirEntry; meta: SidecarMeta }[]) => {
-      await saveManyTagSidecars(
+      const pending = pendingWrites.current;
+      const waiting = new Set<Promise<void>>();
+      for (const { entry } of updates) {
+        const previous = pending.get(entry.path);
+        if (previous) waiting.add(previous);
+      }
+      const write = () => saveManyTagSidecars(
         updates,
-        (path, meta) => ipcApi.writeSidecar(path, meta),
+        tagsByName,
+        (edits) => ipcApi.editTags(edits, workflowValues),
         (successful) => {
           applySidecarUpdates(
             successful.map(({ entry, meta }) => ({ path: entry.path, meta }))
           );
         }
       );
+      const task = waiting.size ? Promise.allSettled(waiting).then(write) : write();
+      for (const { entry } of updates) pending.set(entry.path, task);
+      try {
+        await task;
+      } finally {
+        for (const { entry } of updates) {
+          if (pending.get(entry.path) === task) pending.delete(entry.path);
+        }
+      }
     },
-    [applySidecarUpdates]
+    [tagsByName, workflowValues, applySidecarUpdates]
+  );
+
+  const save = useCallback(
+    async (entry: DirEntry, meta: SidecarMeta) => {
+      if (meta.tags) return saveMany([{ entry, meta }]);
+      await ipcApi.writeSidecar(entry.path, meta);
+      applySidecarUpdates([{ path: entry.path, meta }]);
+    },
+    [applySidecarUpdates, saveMany]
   );
 
   const value = useMemo(

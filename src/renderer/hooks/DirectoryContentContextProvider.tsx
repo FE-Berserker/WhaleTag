@@ -10,7 +10,9 @@ import {
 } from 'react';
 import { useSelector } from 'react-redux';
 
-import type { DirEntry, SidecarIssue } from '../../shared/ipc-types';
+import type { DirEntry, SidecarIssue, SidecarReadResult } from '../../shared/ipc-types';
+import type { DirectoryProgress, DirectoryResult } from '../../shared/directory-stream';
+import { createDirectoryStream } from '../domain/directory-stream';
 import {
   META_DIR,
   isListedEntryName,
@@ -22,20 +24,29 @@ import {
 import { compareNames } from '../../shared/name-collator';
 import { useTranslation } from 'react-i18next';
 import { notifyApp } from '-/services/app-notice';
-import { extractTags } from '-/services/tags';
-import { geoPointFromTags } from '../domain/geo-tag';
+
 import { createChangeCoalescer } from '../domain/change-coalescer';
 import {
   MAX_DIRECTORY_ENTRIES,
   MAX_RECURSIVE_ENTRIES,
   filterRecursiveEntries,
+  projectDirectory,
 } from '../domain/recursive-entries';
 import type { RootState } from '-/reducers';
 import { ipcApi } from '-/services/ipc-api';
 import { waitForAllowedRoots } from '-/services/allowed-roots';
-import { isSameOrDescendant } from '-/services/path-util';
+import { directoryChangeBatch, mergeDirectoryChanges } from '../domain/directory-changes';
 import { isReadOnlyRefusal } from '-/services/errors';
 import { useCurrentLocationContext } from './CurrentLocationContextProvider';
+
+interface DirectoryMetadata {
+  byPath: ReadonlyMap<string, SidecarMeta | undefined>;
+  prepared?: { paths: string[]; value: ReturnType<typeof projectDirectory> };
+}
+
+function samePaths(paths: string[], entries: DirEntry[]) {
+  return paths.length === entries.length && entries.every((e, i) => e.path === paths[i]);
+}
 
 export type SortKey = 'name' | 'size' | 'modified' | 'extension';
 export type SortDir = 'asc' | 'desc';
@@ -59,8 +70,8 @@ export interface DirectoryContentMetaValue {
   geoByName: Map<string, { lat: number; lng: number } | null>;
   /** True when the last recursive scan was truncated by `MAX_RECURSIVE_ENTRIES`. */
   recursiveTruncated: boolean;
-  /** True when the last flat listing hit `MAX_DIRECTORY_ENTRIES` and may be
-   *  a sample of a larger directory. Optional for the same reason as
+  /** True when the flat listing exceeded `MAX_DIRECTORY_ENTRIES`.
+   *  Optional for the same reason as
    *  `sidecarIssues`: lightweight context stubs stay source-compatible. */
   flatTruncated?: boolean;
   /** Corrupt/unreadable wsd.json files from the latest load. Optional only so
@@ -104,13 +115,23 @@ export const DirectoryUIContext = createContext<DirectoryUIValue | null>(null);
 
 /** Watcher-driven reload of the open directory: quiet period after a change,
  *  and the longest a stream of changes may keep postponing it. */
-const LIST_WATCH_DEBOUNCE_MS = 300;
+const FLAT_WATCH_DEBOUNCE_MS = 24;
+const RECURSIVE_WATCH_DEBOUNCE_MS = 300;
 const LIST_WATCH_MAX_WAIT_MS = 1000;
 
 const EMPTY_MAPS = {
   tagsByName: new Map<string, string[]>(),
   descByName: new Map<string, string>(),
   geoByName: new Map<string, { lat: number; lng: number } | null>(),
+};
+
+const EMPTY_CONTENT: DirectoryContentMetaValue = {
+  ...EMPTY_MAPS,
+  entries: [],
+  dirs: [],
+  recursiveTruncated: false,
+  flatTruncated: false,
+  sidecarIssues: [],
 };
 
 /** Data slice only. Re-renders only on a rescan, not on loading / sort / view. */
@@ -223,18 +244,26 @@ export function DirectoryContentContextProvider({
     return () => window.clearTimeout(handle);
   }, [viewDepth]);
 
-  const [rawFiles, setRawFiles] = useState<DirEntry[]>([]);
-  const [rawDirs, setRawDirs] = useState<DirEntry[]>([]);
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  // Identity stays stable across attribute batches. Only names and paths
+  // feed the content projections, so size/date updates can reuse all maps.
+  const [{ rows, identity, ordered }, setListing] = useState<{
+    rows: DirEntry[]; identity: DirEntry[]; ordered: boolean;
+  }>({ rows: [], identity: [], ordered: false });
+  const [listedPath, setListedPath] = useState('');
+  const [reading, setLoading] = useState(false);
+  const [readError, setError] = useState<string | null>(null);
+  // A new path must not expose the previous folder's actionable rows, even
+  // for the render before the load effect starts. Retain same-folder rows.
+  const switching = currentDirectoryPath !== listedPath;
+  const loading = reading || (switching && !!currentDirectoryPath);
+  const error = switching ? null : readError;
   const [sort, setSort] = useState<SortState>({ key: 'name', dir: 'asc' });
-  // H.24 R1/R2: sidecarsByPath is the single source of truth keyed by
-  // FULL path. Both the depth=1 fast path (`ipcApi.readSidecarsDetailed`)
-  // and the depth>1 path (`ipcApi.readSidecardsForPathsDetailed`) feed into
-  // this.
-  const [sidecarsByPath, setSidecarsByPath] = useState<
-    ReadonlyMap<string, SidecarMeta | undefined>
-  >(new Map());
+  const [metadata, setMetadata] = useState<DirectoryMetadata>(() => ({ byPath: new Map() }));
+  // Keep just the last large projection. Compare the new reply verbatim
+  // before reuse, including external changes invisible to the watcher.
+  const previousFlat = useRef<{
+    dir: string; raw: string; metadata: DirectoryMetadata;
+  } | null>(null);
   const [recursiveTruncated, setRecursiveTruncated] = useState(false);
   const [flatTruncated, setFlatTruncated] = useState(false);
   const [sidecarIssues, setSidecarIssues] = useState<SidecarIssue[]>([]);
@@ -248,44 +277,68 @@ export function DirectoryContentContextProvider({
   // Monotonic token: a slow load for a previous directory (or an older
   // refresh / depth change) must not overwrite the state the newest load owns.
   const loadSeqRef = useRef(0);
-  // Each patch remembers the newest load that had already started when the
-  // write completed. Only those loads may need the patch overlaid; a later
-  // load must be free to observe newer on-disk / external changes.
-  const pendingSidecarPatchesRef = useRef(
-    new Map<string, { meta: SidecarMeta; loadSeq: number }>()
-  );
+  // Watcher bursts may outlast an entire scan on a large or remote folder.
+  // Let a pending read publish its result, then recheck once for later changes.
+  const afterLoadRef = useRef<(() => void) | null>(null);
+  const takePendingChange = useCallback(() => {
+    const change = afterLoadRef.current;
+    afterLoadRef.current = null;
+    return change;
+  }, []);
+  // Only the active load needs to overlay writes onto its older snapshot.
+  // Don't retain an extra copy of a large batch when no read is in flight.
+  const pendingSidecarPatchesRef = useRef<Map<string, SidecarMeta> | null>(null);
   // A write is a patch, the same as in main (`mergeSidecarPatch`): it changes
   // the fields it names and the mirror keeps the rest, so the list never shows
   // a file as tagless between a description save and the next refresh.
   const applySidecarUpdates = useCallback(
     (updates: readonly { path: string; meta: SidecarMeta }[]) => {
       if (updates.length === 0) return;
-      const loadSeq = loadSeqRef.current;
-      for (const { path, meta } of updates) {
-        pendingSidecarPatchesRef.current.set(path, { meta, loadSeq });
-      }
-      setSidecarsByPath((previous) => {
-        const next = new Map(previous);
+      const patches = pendingSidecarPatchesRef.current;
+      if (patches) {
         for (const { path, meta } of updates) {
-          next.set(path, mergeSidecarPatch(previous.get(path), meta));
+          // Keep explicit clears (empty tags / description) until replay.
+          patches.set(path, { ...patches.get(path), ...meta });
         }
-        return next;
+      }
+      setMetadata((previous) => {
+        const next = new Map(previous.byPath);
+        for (const { path, meta } of updates) {
+          next.set(path, mergeSidecarPatch(next.get(path), meta));
+        }
+        return { byPath: next };
       });
     },
     []
   );
 
+  // Only a complete, healthy, untruncated flat listing can accept deltas.
+  const flatRef = useRef<{ dirPath: string; showHiddenFiles: boolean; entries: DirEntry[] } | null>(null);
+  const canPreview = useRef(false);
+  useEffect(() => {
+    const mode = folderView ?? defaultViewMode;
+    canPreview.current = sort.key === 'name' && sort.dir === 'asc' &&
+      (mode === 'list' || mode === 'grid');
+  }, [sort, folderView, defaultViewMode]);
+
   const load = useCallback(
-    async (dirPath: string) => {
+    async (dirPath: string, force = false, changed?: string[]) => {
+      const base = flatRef.current;
+      flatRef.current = null;
       const seq = ++loadSeqRef.current;
-      const isCurrent = () => seq === loadSeqRef.current;
+      takePendingChange(); // this new scan already covers earlier events
+      let active = true;
+      const isCurrent = () => active && seq === loadSeqRef.current;
+      const patches = new Map<string, SidecarMeta>();
+      pendingSidecarPatchesRef.current = dirPath ? patches : null;
       // A load/navigation/refresh starts a new health snapshot; never carry a
       // previous directory's persistent warning into this one.
       setSidecarIssues([]);
       if (!dirPath) {
-        setRawFiles([]);
-        setRawDirs([]);
-        setSidecarsByPath(new Map());
+        setListedPath('');
+        setListing({ rows: [], identity: [], ordered: false });
+        previousFlat.current = null;
+        setMetadata({ byPath: new Map() });
         setRecursiveTruncated(false);
         setFlatTruncated(false);
         setError(null);
@@ -305,93 +358,174 @@ export function DirectoryContentContextProvider({
         await waitForAllowedRoots();
         if (!isCurrent()) return;
         if (debouncedDepth <= 1) {
-          // Fast path: current dir only. Same behavior as before H.24.
-          // `limit` bounds the main-side `stat` fan-out and the IPC payload;
-          // `length >= limit` is the same "may be a sample" signal the
-          // recursive path reads off `MAX_RECURSIVE_ENTRIES` (docs/15).
-          const list = await ipcApi.listDirectory(dirPath, {
-            limit: MAX_DIRECTORY_ENTRIES,
-          });
-          if (!isCurrent()) return;
-          // Flat list. `isListedEntryName` is the same predicate the recursive
-          // scan and the directory tree use: `.whale` is never listed (it
-          // holds the location's tags, not user content) even with hidden
-          // files shown (docs/10 §17).
-          const visible = list.filter((e) => isListedEntryName(e.name, showHiddenFiles));
-          setRawFiles(visible.filter((e) => !e.isDirectory));
-          setRawDirs(visible.filter((e) => e.isDirectory));
-          setRecursiveTruncated(false);
-          setFlatTruncated(list.length >= MAX_DIRECTORY_ENTRIES);
+          const publish = (visible: DirEntry[], truncated: boolean, names = visible, sorted = true) => {
+            setListedPath(dirPath);
+            setListing({ rows: visible, identity: names, ordered: sorted });
+            setRecursiveTruncated(false);
+            setFlatTruncated(truncated);
+          };
+          if (changed && base?.dirPath === dirPath && base.showHiddenFiles === showHiddenFiles) {
+            try {
+              const update = await ipcApi.directoryChanges(dirPath, changed, showHiddenFiles);
+              if (!isCurrent()) return;
+              const merged = mergeDirectoryChanges(base.entries, changed, update);
+              if (merged) {
+                const detail = await ipcApi.readSidecarsDetailed(dirPath, update.entries.map((e) => e.name));
+                if (!isCurrent()) return;
+                if (detail.issues.length === 0) {
+                  publish(merged.entries, false, merged.entries, false);
+                  setMetadata((previous) => {
+                    const next = new Map(previous.byPath);
+                    for (const path of merged.removed) next.delete(path);
+                    for (const e of update.entries) {
+                      const meta = detail.sidecars[e.name];
+                      const patch = patches.get(e.path);
+                      if (patch) next.set(e.path, mergeSidecarPatch(meta, patch));
+                      else if (meta) next.set(e.path, meta);
+                    }
+                    return { byPath: next };
+                  });
+                  flatRef.current = { dirPath, showHiddenFiles, entries: merged.entries };
+                  return;
+                }
+              }
+            } catch (error) {
+              if (!isCurrent()) return;
+              console.warn('[DirectoryContent] incremental read failed, rechecking directory', error);
+            }
+          }
 
-          // Read sidecars via the existing per-dir IPC. Result is keyed by
-          // basename; remap to full path so consumers can `get(entry.path)`.
-          const names = visible.map((e) => e.name);
-          let sidecarMap: Record<string, SidecarMeta> = {};
-          try {
-            const detailed = await ipcApi.readSidecarsDetailed(dirPath, names);
-            if (!isCurrent()) return;
-            sidecarMap = detailed.sidecars;
-            setSidecarIssues(detailed.issues);
-          } catch (error) {
-            // Best-effort: an unexpected IPC failure yields no health snapshot.
-            // A stale load must not clear the health issues of the directory
-            // that superseded it.
-            if (!isCurrent()) return;
-            // Without this the folder silently rendered every entry as
-            // tagless — indistinguishable from "the user removed all tags".
-            // Record an issue so the tag-health surface can show it, and tell
-            // the user once per failed read.
-            setSidecarIssues([
-              {
+          // Both phases have the same names. Resolve their tags once, before
+          // exposing any provisional rows, and keep local writes overlaid.
+          let previewOpen = !force && canPreview.current;
+          let tagRead: Promise<boolean> | undefined;
+          let names: DirEntry[] | undefined;
+          const stream = createDirectoryStream();
+          const visibleEntries = (list: DirEntry[]) => list.slice(0, MAX_DIRECTORY_ENTRIES)
+            .filter((e) => isListedEntryName(e.name, showHiddenFiles));
+          const readTags = async (visible: DirEntry[]): Promise<boolean> => {
+            const names = visible.map((e) => e.name);
+            let healthy = false;
+            let sidecarMap: Record<string, SidecarMeta> = {};
+            let raw: string | undefined;
+            try {
+              if (names.length >= 512) {
+                raw = await ipcApi.directorySidecars(dirPath, JSON.stringify(names));
+                if (!isCurrent()) return false;
+                const cached = previousFlat.current;
+                if (!patches.size && cached?.dir === dirPath && cached.raw === raw &&
+                    cached.metadata.prepared && samePaths(cached.metadata.prepared.paths, visible)) {
+                  setSidecarIssues([]);
+                  setMetadata(cached.metadata);
+                  return true;
+                }
+              }
+              const detailed = raw !== undefined
+                ? JSON.parse(raw) as SidecarReadResult
+                : await ipcApi.readSidecarsDetailed(dirPath, names);
+              if (!isCurrent()) return false;
+              sidecarMap = detailed.sidecars;
+              setSidecarIssues(detailed.issues);
+              healthy = detailed.issues.length === 0;
+            } catch (error) {
+              if (!isCurrent()) return false;
+              setSidecarIssues([{
                 kind: 'unreadable',
                 reason: 'io',
                 dirPath,
                 sidecarPath: `${dirPath}${dirPath.includes('\\') ? '\\' : '/'}${META_DIR}`,
-              },
-            ]);
-            notifyApp(translateRef.current('sidecarReadFailed'));
-            console.warn(
-              '[DirectoryContent] failed to read sidecar metadata:',
-              dirPath,
-              error
-            );
-          }
-          const byPath = new Map<string, SidecarMeta | undefined>();
-          for (const e of visible) {
-            const meta = sidecarMap[e.name];
-            if (meta) byPath.set(e.path, meta);
-          }
-          for (const e of visible) {
-            const patch = pendingSidecarPatchesRef.current.get(e.path);
-            if (patch !== undefined && seq <= patch.loadSeq) {
-              byPath.set(e.path, mergeSidecarPatch(byPath.get(e.path), patch.meta));
+              }]);
+              notifyApp(translateRef.current('sidecarReadFailed'));
+              console.warn('[DirectoryContent] failed to read sidecar metadata:', dirPath, error);
             }
+            const byPath = new Map<string, SidecarMeta | undefined>();
+            for (const e of visible) {
+              const meta = Object.prototype.hasOwnProperty.call(sidecarMap, e.name)
+                ? sidecarMap[e.name] : undefined;
+              const patch = patches.get(e.path);
+              if (patch) byPath.set(e.path, mergeSidecarPatch(meta, patch));
+              else if (meta) byPath.set(e.path, meta);
+            }
+            const next: DirectoryMetadata = { byPath };
+            if (healthy && raw && raw.length <= 2 * 1024 * 1024 && !patches.size) {
+              next.prepared = {
+                paths: visible.map((e) => e.path),
+                value: projectDirectory(visible, byPath),
+              };
+              previousFlat.current = { dir: dirPath, raw, metadata: next };
+            }
+            setMetadata(next);
+            return healthy;
+          };
+          let lastPaint: number | undefined;
+          let previewCount = 0;
+          const paintProgress = () => {
+            if (!previewOpen || !isCurrent() || !canPreview.current || !names) return;
+            const latest = stream.snapshot(MAX_DIRECTORY_ENTRIES);
+            if (!latest) return;
+            publish(latest, previewCount > MAX_DIRECTORY_ENTRIES, names);
+            lastPaint = performance.now();
+          };
+          const preview = (payload: string) => {
+            if (!previewOpen || !isCurrent()) return;
+            const message = JSON.parse(payload) as DirectoryProgress;
+            if (!stream.accept(message)) return;
+            if ('head' in message) {
+              previewCount = message.head.length + message.names.length;
+              names = stream.snapshot(MAX_DIRECTORY_ENTRIES);
+              if (names) {
+                tagRead = readTags(names).then((healthy) => {
+                  paintProgress();
+                  return healthy;
+                });
+              }
+            } else if (lastPaint !== undefined && performance.now() - lastPaint >= 150 &&
+                message.offset + message.sizes.length < previewCount) {
+              // Avoid a full React commit per IPC. A slow drive still shows
+              // progress, and the final batch is published with completion.
+              paintProgress();
+            }
+          };
+          const options = { limit: MAX_DIRECTORY_ENTRIES + 1, showHiddenFiles };
+          const snapshot = await ipcApi.directorySnapshot(dirPath, options, previewOpen ? preview : undefined);
+          previewOpen = false;
+          if (!isCurrent()) return;
+          const result = JSON.parse(snapshot) as DirectoryResult;
+          const complete = Array.isArray(result) ? undefined : stream.finish(result.complete);
+          let list = Array.isArray(result) ? result : complete;
+          if (!list) {
+            // A lost, late or out-of-order message must never leave gaps.
+            list = JSON.parse(await ipcApi.directorySnapshot(dirPath, options)) as DirEntry[];
+            if (!isCurrent()) return;
           }
-          setSidecarsByPath(byPath);
+          const truncated = list.length > MAX_DIRECTORY_ENTRIES;
+          const visible = complete && !truncated ? complete : visibleEntries(list);
+          // A fast bulk stat can now finish before a large sidecar read.
+          // Do not show actionable rows with missing or previous tags.
+          let healthy = await tagRead;
+          if (!isCurrent()) return;
+          if (!complete && (!names || names.length !== visible.length ||
+              visible.some((e, i) => e.name !== names?.[i].name))) {
+            healthy = await readTags(visible);
+          }
+          if (!isCurrent()) return;
+          publish(visible, truncated, complete ? names : visible);
+          if (healthy && !truncated) {
+            flatRef.current = { dirPath, showHiddenFiles, entries: visible };
+          }
         } else {
           // Recursive scan. The IPC returns files AND directories in
           // scan order; we split by isDirectory for the R3 separation.
-          let scan: DirEntry[] = [];
-          try {
-            scan = await ipcApi.listDirectoryRecursive(dirPath, {
-              maxDepth: debouncedDepth,
-            });
-          } catch (e) {
-            if (!isCurrent()) return;
-            setError(e instanceof Error ? e.message : String(e));
-            setRawFiles([]);
-            setRawDirs([]);
-            setSidecarsByPath(new Map());
-            setRecursiveTruncated(false);
-            return;
-          }
+          const scan = await ipcApi.listDirectoryRecursive(dirPath, {
+            maxDepth: debouncedDepth, showHiddenFiles, force,
+          });
           if (!isCurrent()) return;
-          setRecursiveTruncated(scan.length >= MAX_RECURSIVE_ENTRIES);
-          const visibleScan = filterRecursiveEntries(scan, dirPath, showHiddenFiles);
-          const files = visibleScan.filter((e) => !e.isDirectory);
-          const dirs = visibleScan.filter((e) => e.isDirectory);
-          setRawFiles(files);
-          setRawDirs(dirs);
+          setListedPath(dirPath);
+          setRecursiveTruncated(scan.length > MAX_RECURSIVE_ENTRIES);
+          const visibleScan = filterRecursiveEntries(
+            scan.slice(0, MAX_RECURSIVE_ENTRIES), dirPath, showHiddenFiles
+          );
+          setListing({ rows: visibleScan, identity: visibleScan, ordered: false });
 
           // Batch read sidecars for visible entries in one IPC. Hidden
           // descendants are excluded together with their hidden ancestors.
@@ -418,37 +552,44 @@ export function DirectoryContentContextProvider({
             if (!isCurrent()) return;
             setSidecarIssues([]);
           }
-          for (const e of visibleScan) {
-            const patch = pendingSidecarPatchesRef.current.get(e.path);
-            if (patch !== undefined && seq <= patch.loadSeq) {
-              byPath.set(e.path, mergeSidecarPatch(byPath.get(e.path), patch.meta));
+          if (patches.size) {
+            for (const e of visibleScan) {
+              const patch = patches.get(e.path);
+              if (patch) byPath.set(e.path, mergeSidecarPatch(byPath.get(e.path), patch));
             }
           }
-          setSidecarsByPath(byPath);
+          setMetadata({ byPath });
         }
       } catch (e) {
         if (!isCurrent()) return;
+        setListedPath(dirPath);
         setError(e instanceof Error ? e.message : String(e));
-        setRawFiles([]);
-        setRawDirs([]);
-        setSidecarsByPath(new Map());
+        setListing({ rows: [], identity: [], ordered: false });
+        setMetadata({ byPath: new Map() });
         setRecursiveTruncated(false);
+        setFlatTruncated(false);
       } finally {
         // A stale load must not clear state owned by the newest load. Once the
         // newest load settles (success or failure), no older read can commit,
         // so all outstanding patches have reached their terminal consumer.
         if (isCurrent()) {
-          pendingSidecarPatchesRef.current.clear();
+          pendingSidecarPatchesRef.current = null;
           setLoading(false);
+          takePendingChange()?.();
         }
+        active = false;
       }
     },
-    [debouncedDepth, showHiddenFiles]
+    [debouncedDepth, showHiddenFiles, takePendingChange]
   );
 
   // Reload whenever the current directory or depth changes.
   useEffect(() => {
+    // Invalidate the most recent request, including any refresh that
+    // superseded this effect's original read before cleanup.
+    const requests = loadSeqRef;
     void load(currentDirectoryPath);
+    return () => { requests.current++; };
   }, [currentDirectoryPath, debouncedDepth, load]);
 
   // Load this folder's view overrides (perspective / entrySize) from wsm.json.
@@ -520,87 +661,62 @@ export function DirectoryContentContextProvider({
   // zip that finishes after the user navigated elsewhere must re-read the
   // directory on screen NOW — a closure over the path at start time would
   // swap the list back to the old folder while the tree shows the new one.
-  const currentDirectoryPathRef = useRef(currentDirectoryPath);
+  const refreshRef = useRef(() => load(currentDirectoryPath, true));
   // Written after commit, not during render: a ref assigned while rendering
   // can hold the path of a render that is never committed.
   useEffect(() => {
-    currentDirectoryPathRef.current = currentDirectoryPath;
-  }, [currentDirectoryPath]);
-  const refresh = useCallback(
-    () => load(currentDirectoryPathRef.current),
-    [load]
-  );
+    refreshRef.current = () => load(currentDirectoryPath, true);
+  }, [currentDirectoryPath, load]);
+  const refresh = useCallback(() => refreshRef.current(), []);
 
   // docs/04 §10: external changes under the current location (fs.watch) —
   // refresh the file area when a watcher flush touches the open directory.
-  // Trailing 300ms debounce: a burst (git checkout, unzip, big copy) reloads
-  // once, not per event; capped at 1s so back-to-back flushes cannot keep
-  // postponing the reload indefinitely.
+  // Coalesce short bursts, allowing a longer pause before recursive scans.
+  // Continuous changes still trigger a check within a second.
   useEffect(() => {
     if (!currentDirectoryPath) return undefined;
+    const changes = directoryChangeBatch(currentDirectoryPath, debouncedDepth);
     const coalescer = createChangeCoalescer(
       () => {
-        void load(currentDirectoryPath);
+        // A watcher must not repeatedly supersede a still-running scan. New
+        // navigation and explicit refreshes continue to take priority.
+        if (pendingSidecarPatchesRef.current) {
+          afterLoadRef.current = () => coalescer.push();
+          return;
+        }
+        void load(currentDirectoryPath, true, changes.take());
       },
-      { debounceMs: LIST_WATCH_DEBOUNCE_MS, maxWaitMs: LIST_WATCH_MAX_WAIT_MS }
+      {
+        debounceMs: debouncedDepth === 1 ? FLAT_WATCH_DEBOUNCE_MS : RECURSIVE_WATCH_DEBOUNCE_MS,
+        maxWaitMs: LIST_WATCH_MAX_WAIT_MS,
+      }
     );
     const off = ipcApi.onDirChanged((ev) => {
-      if (!isSameOrDescendant(ev.rootPath, currentDirectoryPath)) return;
-      const touches =
-        ev.paths.length === 0 || // watch buffer overflow — blanket refresh
-        // `''` = the watcher lost the event's name: treat as "anything".
-        ev.paths.includes('') ||
-        ev.paths.some((rel) =>
-          isSameOrDescendant(currentDirectoryPath, `${ev.rootPath}/${rel}`)
-        );
-      if (!touches) return;
-      coalescer.push();
+      if (changes.add(ev)) coalescer.push();
     });
     return () => {
       off();
+      afterLoadRef.current = null;
       coalescer.cancel();
     };
-  }, [currentDirectoryPath, load]);
+  }, [currentDirectoryPath, debouncedDepth, load]);
 
   // H.24 R3: the list shows BOTH files and directories at any depth. `dirs`
   // is also exposed separately so FolderViz can rebuild its tree from the
   // recursive scan; the other 8 views just render `entries` like before.
-  const unorderedEntries = useMemo(
-    () => [...rawFiles, ...rawDirs],
-    [rawFiles, rawDirs]
-  );
   const entries = useMemo(
-    () => [...unorderedEntries].sort((a, b) => compareEntries(a, b, sort)),
-    [unorderedEntries, sort]
+    () => ordered && sort.key === 'name' && sort.dir === 'asc'
+      ? rows
+      : [...rows].sort((a, b) => compareEntries(a, b, sort)),
+    [rows, sort, ordered]
   );
+  const dirs = useMemo(() => entries.filter((e) => e.isDirectory), [entries]);
 
-  const dirs = useMemo(
-    () => [...rawDirs].sort((a, b) => compareEntries(a, b, sort)),
-    [rawDirs, sort]
-  );
-
-  // H.24 R1/R2: build path-keyed tag/desc/geo projections from sidecarsByPath.
-  // Filename-embedded tags are merged in too (same logic as the old
-  // TagMetaContext, but keyed by path).
-  // Build all three path-keyed projections in a SINGLE pass over the unsorted
-  // entries. Sorting changes display order only, so it must not rebuild these
-  // content-identical Maps.
   const { tagsByName, descByName, geoByName } = useMemo(() => {
-    const tags = new Map<string, string[]>();
-    const desc = new Map<string, string>();
-    const geo = new Map<string, { lat: number; lng: number } | null>();
-    for (const e of unorderedEntries) {
-      const sc = sidecarsByPath.get(e.path);
-      const sideTags = sc?.tags;
-      const merged = [
-        ...new Set([...extractTags(e.name), ...(sideTags ?? [])]),
-      ];
-      if (merged.length > 0) tags.set(e.path, merged);
-      if (sc?.description) desc.set(e.path, sc.description);
-      geo.set(e.path, sideTags ? geoPointFromTags(sideTags) : null);
-    }
-    return { tagsByName: tags, descByName: desc, geoByName: geo };
-  }, [unorderedEntries, sidecarsByPath]);
+    const ready = metadata.prepared;
+    return ready && samePaths(ready.paths, identity)
+      ? ready.value : projectDirectory(identity, metadata.byPath);
+  }, [identity, metadata]);
 
   // Two memoized context values (L11): meta carries ordered entries and the
   // stable content projections; ui carries loading / sort / viewMode controls.
@@ -655,7 +771,7 @@ export function DirectoryContentContextProvider({
   );
 
   return (
-    <DirectoryContentContext.Provider value={metaValue}>
+    <DirectoryContentContext.Provider value={switching ? EMPTY_CONTENT : metaValue}>
       <DirectoryUIContext.Provider value={uiValue}>
         {children}
       </DirectoryUIContext.Provider>

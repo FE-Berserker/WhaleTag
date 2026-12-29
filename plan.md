@@ -47,7 +47,7 @@
 
 ## B. 架构速览
 
-三进程 ERB 模型:**Main**(全部 FS IO / 缩略图 / 索引 / 扩展宿主协议)→ **Preload**(`contextBridge` 暴露 `window.whale`,渲染层唯一桥)→ **Renderer**(React,web target)。`src/shared/` 放 main、renderer、extensions 共享的契约与纯函数;只服务渲染层的域逻辑放 `src/renderer/domain/`。Redux 持久化经主进程异步 IPC 写入 `userData/persist/`(tmp+rename);视图偏好、扩展设置等非 Redux 数据仍可使用 localStorage/sessionStorage。位置元数据存 `.whale/`(sidecar + 索引 + 缩略图 + 修订),递归视图另有 `.whale/index-recursive/d<深度>.json` 目录缓存;相对路径存储便于整体迁移。
+三进程 ERB 模型:**Main**(全部 FS IO / 缩略图 / 索引 / 扩展宿主协议)→ **Preload**(`contextBridge` 暴露 `window.whale`,渲染层唯一桥)→ **Renderer**(React,web target)。`src/shared/` 放 main、renderer、extensions 共享的契约与纯函数;只服务渲染层的域逻辑放 `src/renderer/domain/`。Redux 持久化经主进程异步 IPC 写入 `userData/persist/`(tmp+rename);视图偏好、扩展设置等非 Redux 数据仍可使用 localStorage/sessionStorage。位置元数据存 `.whale/`(sidecar + 索引 + 缩略图 + 修订),递归视图另有 `.whale/index-recursive/` 下按深度和隐藏项设置区分的目录缓存;相对路径存储便于整体迁移。
 
 详见 [docs/01-architecture.md](./docs/01-architecture.md)。
 

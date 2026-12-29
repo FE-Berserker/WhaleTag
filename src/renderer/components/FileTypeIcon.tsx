@@ -1,4 +1,4 @@
-import type { ComponentType } from 'react';
+import { memo, type ComponentType } from 'react';
 import type { SvgIconProps } from '@mui/material';
 import { Box } from '@mui/material';
 import ImageIcon from '@mui/icons-material/Image';
@@ -171,7 +171,7 @@ const CATEGORY_ICON: Record<
  * `size` sets the glyph's `fontSize` (px). `color` overrides the category color
  * when a caller needs to match a surrounding context.
  */
-export default function FileTypeIcon({
+function FileTypeIcon({
   name,
   size,
   color,
@@ -234,3 +234,9 @@ export default function FileTypeIcon({
     />
   );
 }
+
+// A recycled row often represents another file of the same type. The glyph
+// and all brand overrides depend only on the suffix, size and color.
+export default memo(FileTypeIcon, (prev, next) =>
+  prev.size === next.size && prev.color === next.color && extOf(prev.name) === extOf(next.name)
+);

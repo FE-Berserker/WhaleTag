@@ -259,10 +259,10 @@ export default function PropertiesTray({
             />
 
             <Stack spacing={0.5}>
-              <MetaRow label={t('size')} value={single.isFile ? formatSize(single.size) : '-'} />
+              <MetaRow label={t('size')} value={single.metadataPending ? '…' : single.isFile ? formatSize(single.size) : '-'} />
               <MetaRow
                 label={t('modified')}
-                value={formatDate(single.modified, { mode: listDateFormat, t })}
+                value={single.metadataPending ? '…' : formatDate(single.modified, { mode: listDateFormat, t })}
               />
               <MetaRow label={t('path')} value={single.path} />
             </Stack>

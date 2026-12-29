@@ -6,6 +6,7 @@ import { createRequire } from 'module';
 import { createModuleInjector } from '../test-support/module-cache';
 type TestingLibrary = typeof import('@testing-library/react');
 let cleanup: TestingLibrary['cleanup'];
+let act: TestingLibrary['act'];
 let fireEvent: TestingLibrary['fireEvent'];
 let render: TestingLibrary['render'];
 let waitFor: TestingLibrary['waitFor'];
@@ -17,11 +18,15 @@ import { createStore } from 'redux';
 const require_ = createRequire(__filename);
 const { inject, restore: restoreInjectedModules } = createModuleInjector(require_);
 const queries: string[] = [];
+const navigation: string[][] = [];
+let hits: { path: string; name: string; isDir: boolean }[] = [];
 let componentId = '';
 let cleanupDom: (() => void) | undefined;
 let SearchBarComponent: typeof import('./SearchBar').default;
 let advancedError: Error | null = null;
 let advancedReady = false;
+let pending: Promise<void> | undefined;
+let activeLocation: { id: string; path: string } | null = null;
 /** What the injected full-text search returns for the current test. */
 let fulltextResult: {
   hits: { path: string; name: string; snippet: string }[];
@@ -31,7 +36,7 @@ let fulltextResult: {
 before(async () => {
   cleanupDom = globalJsdom();
   ({ Provider } = await import('react-redux'));
-  ({ cleanup, fireEvent, render, waitFor } = await import(
+  ({ act, cleanup, fireEvent, render, waitFor } = await import(
     '@testing-library/react'
   ));
   await i18next.use(initReactI18next).init({
@@ -46,15 +51,16 @@ before(async () => {
       build: async () => undefined,
       search: async (query: string) => {
         queries.push(query);
-        return [];
+        if (pending) await pending;
+        return hits;
       },
     }),
   });
   inject('-/hooks/CurrentLocationContextProvider', {
     useCurrentLocationContext: () => ({
-      currentLocation: null,
-      navigateTo: () => undefined,
-      navigateToInLocation: () => undefined,
+      currentLocation: activeLocation,
+      navigateTo: (...args: string[]) => navigation.push(args),
+      navigateToInLocation: (...args: string[]) => navigation.push(args),
     }),
   });
   inject('-/components/AdvancedSearchDialog', {
@@ -65,7 +71,10 @@ before(async () => {
     },
   });
   inject('-/services/fulltext-search', {
-    searchAllFulltext: async () => fulltextResult,
+    searchAllFulltext: async () => {
+      if (pending) await pending;
+      return fulltextResult;
+    },
   });
   inject('-/services/ipc-api', { ipcApi: {} });
 
@@ -78,6 +87,10 @@ before(async () => {
 afterEach(() => {
   cleanup();
   queries.length = 0;
+  navigation.length = 0;
+  hits = [];
+  pending = undefined;
+  activeLocation = null;
   advancedError = null;
   advancedReady = false;
   fulltextResult = { hits: [], failedRoots: [] };
@@ -110,6 +123,80 @@ describe('SearchBar IME search', () => {
     fireEvent.keyDown(input, { key: 'Enter' });
     await waitFor(() => assert.deepEqual(queries, ['notes']));
   });
+});
+
+describe('SearchBar navigation', () => {
+  for (const kind of ['folder', 'file', 'content']) {
+    it(`opens the right directory and only reveals files for a ${kind} hit`, async () => {
+      activeLocation = { id: 'one', path: '/one' };
+      hits = [{ path: 'sub/needle', name: 'needle', isDir: kind === 'folder' }];
+      fulltextResult = {
+        hits: [{ path: '/two/sub/needle', name: 'needle', snippet: 'body' }], failedRoots: [],
+      };
+      const store = createStore(() => ({
+        settings: { fulltextPaths: ['/two'] },
+        locations: { items: [{ id: 'two', path: '/two' }] },
+      }));
+      const view = render(<Provider store={store}>
+        <I18nextProvider i18n={i18next}><SearchBarComponent /></I18nextProvider>
+      </Provider>);
+      const input = view.getByRole('textbox');
+      if (kind === 'content') fireEvent.click(view.getByRole('button', { name: 'searchContents' }));
+      fireEvent.change(input, { target: { value: 'needle' } });
+      fireEvent.keyDown(input, { key: 'Enter' });
+      fireEvent.click(await view.findByText(kind === 'content' ? 'needle' : 'sub/needle'));
+      assert.deepEqual(navigation, [kind === 'folder' ? ['/one/sub/needle']
+        : kind === 'file' ? ['/one/sub', '/one/sub/needle']
+        : ['two', '/two/sub', '/two/sub/needle']]);
+      await waitFor(() => assert.ok(!view.queryByRole('list')));
+    });
+  }
+});
+
+describe('SearchBar pending query invalidation', () => {
+  for (const action of ['edit', 'escape', 'clear', 'mode', 'location', 'roots', 'advanced']) {
+    it(`does not reopen an obsolete result after ${action}`, async () => {
+      let release!: () => void;
+      pending = new Promise<void>((resolve) => { release = resolve; });
+      activeLocation = { id: 'one', path: '/one' };
+      const initialState = { settings: { fulltextPaths: ['/one'] }, locations: { items: [] } };
+      const store = createStore(
+        (state: typeof initialState = initialState, ev) =>
+          ev.type === 'switch' ? { ...state, settings: { fulltextPaths: ['/two'] } } : state
+      );
+      const tree = () => (
+        <Provider store={store}>
+          <I18nextProvider i18n={i18next}>
+            <SearchBarComponent />
+          </I18nextProvider>
+        </Provider>
+      );
+      const view = render(tree());
+      const input = view.getByRole('textbox');
+      const content = action === 'escape' || action === 'mode' || action === 'roots';
+      if (content) fireEvent.click(view.getByRole('button', { name: 'searchContents' }));
+      fireEvent.change(input, { target: { value: 'old' } });
+      fireEvent.keyDown(input, { key: 'Enter' });
+      if (content) assert.ok(view.getByRole('progressbar'));
+      else assert.deepEqual(queries, ['old']);
+      if (action === 'edit') fireEvent.change(input, { target: { value: 'new' } });
+      if (action === 'escape') fireEvent.keyDown(input, { key: 'Escape' });
+      if (action === 'clear') fireEvent.click(view.getByRole('button', { name: 'clear' }));
+      if (action === 'mode') fireEvent.click(view.getByRole('button', { name: 'searchContents' }));
+      if (action === 'advanced') {
+        advancedReady = true;
+        fireEvent.click(view.getByRole('button', { name: 'advancedSearch' }));
+      }
+      if (action === 'location') {
+        activeLocation = { id: 'two', path: '/two' };
+        view.rerender(tree());
+      }
+      if (action === 'roots') act(() => { store.dispatch({ type: 'switch' }); });
+      assert.ok(view.queryByRole('progressbar') === null, 'busy indicator cleared immediately');
+      await act(async () => { release(); await pending; });
+      assert.ok(!document.querySelector('.MuiPopover-root'), 'old response must not open the popover');
+    });
+  }
 });
 
 describe('SearchBar advanced dialog recovery', () => {

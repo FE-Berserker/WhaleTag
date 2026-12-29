@@ -60,6 +60,6 @@ export function streamingUrlFor(filePath: string): string | null {
  * neighbour, something a re-fetched protocol URL (`Cache-Control: no-cache`)
  * would not.
  */
-export async function loadBlobFor(filePath: string): Promise<Blob> {
-  return withFallbackMime(await fetchWhaleFileBlob(filePath), mimeTypeOf(filePath));
+export async function loadBlobFor(filePath: string, signal?: AbortSignal): Promise<Blob> {
+  return withFallbackMime(await fetchWhaleFileBlob(filePath, signal), mimeTypeOf(filePath));
 }

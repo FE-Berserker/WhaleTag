@@ -1,6 +1,8 @@
 import {
   lazy,
   Suspense,
+  useCallback,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -37,8 +39,7 @@ import { RootState } from '-/reducers';
 import { useLocationIndexContext } from '-/hooks/LocationIndexContextProvider';
 import { useCurrentLocationContext } from '-/hooks/CurrentLocationContextProvider';
 import { ipcApi } from '-/services/ipc-api';
-import { joinPath } from '-/services/path-util';
-import { normalizeFsPath } from '-/reducers/settings';
+import { isSameOrDescendant, joinPath, parentDir } from '-/services/path-util';
 import { searchAllFulltext } from '-/services/fulltext-search';
 import { errorMessage } from '-/services/errors';
 import { isImeComposing } from './ime-guard';
@@ -199,6 +200,19 @@ export default function SearchBar() {
   // content/index mode can switch mid-flight. Only the newest query may
   // publish results — otherwise a slow first search overwrites a newer one.
   const searchSeqRef = useRef(0);
+  // Editing does not submit a new query. Explicitly retire the old one, even
+  // when the next input is identical (clear, then type the same text again).
+  const dismissSearch = useCallback(() => {
+    searchSeqRef.current += 1;
+    setOpen(false);
+    setContentBusy(false);
+    setSearchError(null);
+  }, []);
+
+  useLayoutEffect(() => {
+    dismissSearch();
+    if (!fulltextOn) setContentMode(false);
+  }, [currentLocation?.id, currentLocation?.path, fulltextPaths, fulltextOn, dismissSearch]);
 
   /** Run the search (Enter only). No-op if not ready or query too short. */
   const runSearch = async () => {
@@ -264,48 +278,41 @@ export default function SearchBar() {
     if (isCurrent()) setOpen(true);
   };
 
-  const handlePick = async (entry: IndexEntry) => {
+  const handlePick = (entry: IndexEntry) => {
     if (!currentLocation) return;
-    try {
-      const abs = joinPath(currentLocation.path, entry.path);
-      const dir = await ipcApi.parentDir(abs);
-      navigateTo(dir);
-      setOpen(false);
-      setQuery('');
-    } catch (e) {
-      // Navigating from a hit used to reject silently inside the click handler.
-      setSearchError(t('searchFailed', { message: errorMessage(e) }));
-      setOpen(true);
-    }
+    const abs = joinPath(currentLocation.path, entry.path);
+    if (entry.isDir) navigateTo(abs);
+    else navigateTo(parentDir(abs), abs);
+    dismissSearch();
+    setQuery('');
   };
 
   /** Navigate to a content hit — into its location if known, else open natively. */
   const handlePickContent = async (hit: FulltextHit) => {
+    const seq = searchSeqRef.current;
     try {
-      const target = normalizeFsPath(hit.path);
-      const loc = locations.find((l) => {
-        const lp = normalizeFsPath(l.path);
-        return target === lp || target.startsWith(`${lp}/`);
-      });
+      const loc = locations.find((l) => isSameOrDescendant(l.path, hit.path));
       if (loc) {
-        const dir = await ipcApi.parentDir(hit.path);
-        navigateToInLocation(loc.id, dir);
+        navigateToInLocation(loc.id, parentDir(hit.path), hit.path);
       } else {
         await ipcApi.openNative(hit.path);
       }
-      setOpen(false);
+      if (seq !== searchSeqRef.current) return;
+      dismissSearch();
       setQuery('');
     } catch (e) {
+      if (seq !== searchSeqRef.current) return;
       setSearchError(t('searchFailed', { message: errorMessage(e) }));
       setOpen(true);
     }
   };
 
   const clear = () => {
+    dismissSearch();
     setQuery('');
     setResults([]);
     setContentResults([]);
-    setOpen(false);
+    setContentFailedRoots([]);
   };
 
   // No index yet: offer to build one.
@@ -360,8 +367,7 @@ export default function SearchBar() {
           value={query}
           onChange={(e) => {
             setQuery(e.target.value);
-            setSearchError(null);
-            setOpen(false); // hide stale results while editing; reopen on Enter
+            dismissSearch();
           }}
           onKeyDown={(e) => {
             if (isImeComposing(e)) return;
@@ -409,7 +415,7 @@ export default function SearchBar() {
         <Popover
           open={open}
           anchorEl={anchorRef.current}
-          onClose={() => setOpen(false)}
+          onClose={dismissSearch}
           anchorOrigin={{ vertical: 'bottom', horizontal: 'left' }}
           slotProps={{ paper: { sx: { width: 380, maxWidth: 'calc(100vw - 32px)' } } }}
         >
@@ -516,7 +522,7 @@ export default function SearchBar() {
             aria-pressed={contentMode}
             onClick={() => {
               setContentMode((v) => !v);
-              setOpen(false);
+              dismissSearch();
             }}
           >
             <ManageSearchIcon fontSize="small" />
@@ -528,6 +534,7 @@ export default function SearchBar() {
           size="small"
           aria-label={t('advancedSearch')}
           onClick={() => {
+            dismissSearch();
             if (advancedFailed) retryAdvanced();
             else {
               setAdvancedEverOpened(true);

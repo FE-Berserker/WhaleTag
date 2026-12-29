@@ -72,9 +72,13 @@ const electronStub: any = {
 };
 
 const originalLoad = (Module as any)._load;
+let updaterLoads = 0;
 (Module as any)._load = function (request: string, ...rest: unknown[]) {
   if (request === 'electron') return electronStub;
-  if (request === 'electron-updater') return { autoUpdater: fakeUpdater };
+  if (request === 'electron-updater') {
+    updaterLoads += 1;
+    return { autoUpdater: fakeUpdater };
+  }
   return originalLoad.apply(Module, [request, ...rest]);
 };
 
@@ -83,7 +87,6 @@ let mod: AutoUpdateModule;
 
 before(async () => {
   mod = await import('./auto-update');
-  mod.initAutoUpdater();
 });
 
 function remoteInfo(version: string, notes?: unknown) {
@@ -95,6 +98,15 @@ function remoteInfo(version: string, notes?: unknown) {
 }
 
 describe('auto-update — wiring', () => {
+  it('defers the updater until the first packaged check', async () => {
+    const unsubscribe = mod.subscribe('available', () => undefined);
+    assert.equal(updaterLoads, 0);
+    await mod.checkForUpdates();
+    assert.equal(updaterLoads, 1);
+    unsubscribe();
+    fakeUpdater.checkCalls = 0;
+  });
+
   it('points at the GitHub channel and disables silent download/install', () => {
     assert.deepEqual(fakeUpdater.feed, {
       provider: 'github',
@@ -108,6 +120,7 @@ describe('auto-update — wiring', () => {
   it('is idempotent (init twice keeps a single wiring)', () => {
     const feedBefore = fakeUpdater.feed;
     mod.initAutoUpdater();
+    assert.equal(updaterLoads, 1);
     assert.deepEqual(fakeUpdater.feed, feedBefore);
   });
 });

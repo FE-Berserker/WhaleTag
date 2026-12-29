@@ -10,7 +10,7 @@ import type { FileListNotice } from './FileListNotice';
 export type ShowNotice = (
   text: string,
   severity?: FileListNotice['severity'],
-  opts?: { openTrash?: boolean; backupPath?: string }
+  opts?: { openTrash?: boolean; backupPath?: string; revealPath?: string }
 ) => void;
 
 export function useFileListNotice() {
@@ -25,7 +25,7 @@ export function useFileListNotice() {
     (
       text: string,
       severity: 'success' | 'info' | 'warning' | 'error' = 'error',
-      opts?: { openTrash?: boolean; backupPath?: string }
+      opts?: { openTrash?: boolean; backupPath?: string; revealPath?: string }
     ) => setNotice({ text, severity, ...opts }),
     []
   );

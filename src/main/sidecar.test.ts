@@ -9,6 +9,7 @@ import {
   readSidecar,
   readSidecars,
   readSidecarsDetailed,
+  directorySidecars,
   readSidecardsForPaths,
   removeSidecar,
   moveSidecar,
@@ -34,6 +35,45 @@ const filePath = (dir: string, name: string) => path.join(dir, name);
 const wsd = (dir: string) => path.join(dir, META_DIR, 'wsd.json');
 
 describe('aggregated sidecar store (wsd.json)', () => {
+  it('revalidates projected JSON by content and requested names, including own special keys', async (t) => {
+    const dir = await tmpDir();
+    t.after(() => fsp.rm(dir, { recursive: true, force: true }));
+    await fsp.mkdir(path.join(dir, META_DIR));
+    const save = (tag: string) => fsp.writeFile(wsd(dir), JSON.stringify({ version: 1, files: {
+      ['__proto__']: { tags: [tag] }, b: { tags: ['private'] },
+    } }));
+    const read = async (...names: string[]) => JSON.parse(await directorySidecars(dir, JSON.stringify(names)));
+    await save('old');
+    const expected = { sidecars: { ['__proto__']: { tags: ['old'] } }, issues: [] };
+    assert.deepEqual(await read('__proto__', 'constructor'), expected);
+    const first = await read('__proto__', 'constructor');
+    first.sidecars.__proto__.tags.push('local');
+    assert.deepEqual(await read('__proto__', 'constructor'), expected);
+    const old = await fsp.stat(wsd(dir));
+    await save('new');
+    await fsp.utimes(wsd(dir), old.atime, old.mtime);
+    assert.deepEqual((await read('__proto__', 'constructor')).sidecars.__proto__.tags, ['new']);
+    assert.deepEqual((await read('b')).sidecars, { b: { tags: ['private'] } });
+    await fsp.writeFile(wsd(dir), '{');
+    assert.equal((await read('b')).issues[0].reason, 'invalid-json');
+    await fsp.unlink(wsd(dir));
+    assert.deepEqual(await read('b'), { sidecars: {}, issues: [] });
+    await assert.rejects(directorySidecars(dir, JSON.stringify(Array(10001).fill('b'))), /Invalid/);
+  });
+
+  it('keeps the under-lock legacy migration in directory snapshots', async (t) => {
+    const dir = await tmpDir();
+    t.after(() => fsp.rm(dir, { recursive: true, force: true }));
+    await fsp.mkdir(path.join(dir, META_DIR));
+    await fsp.writeFile(wsd(dir), JSON.stringify({ version: 1, files: {
+      a: { lat: 1, lng: 2 }, b: { description: 'kept' },
+    } }));
+    const result = JSON.parse(await directorySidecars(dir, '["a"]'));
+    assert.deepEqual(result.sidecars, { a: { tags: ['geo:1.000000,2.000000'] } });
+    const disk = JSON.parse(await fsp.readFile(wsd(dir), 'utf8'));
+    assert.deepEqual(disk.files, { ...result.sidecars, b: { description: 'kept' } });
+  });
+
   it('writes and reads a single file sidecar', async () => {
     const dir = await tmpDir();
     try {

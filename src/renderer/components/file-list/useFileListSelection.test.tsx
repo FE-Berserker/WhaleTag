@@ -12,18 +12,26 @@ import globalJsdom from 'global-jsdom';
 
 import { after, afterEach, before, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { act, cleanup, render } from '@testing-library/react';
+import { memo } from 'react';
+import { t } from 'i18next';
+type TestingLibrary = typeof import('@testing-library/react');
+let act: TestingLibrary['act'];
+let cleanup: TestingLibrary['cleanup'];
+let render: TestingLibrary['render'];
 
 import type { DirEntry } from '../../../shared/ipc-types';
+import { useFileListCellData } from './useFileListCellData';
 import {
+  useCellSelected,
   useFileListSelection,
   type FileListSelection,
 } from './useFileListSelection';
 
 let cleanupDom: (() => void) | undefined;
 
-before(() => {
+before(async () => {
   cleanupDom = globalJsdom();
+  ({ act, cleanup, render } = await import('@testing-library/react'));
 });
 afterEach(() => cleanup());
 after(() => cleanupDom?.());
@@ -80,6 +88,42 @@ function selectedNames(selection: () => FileListSelection): string[] {
 }
 
 describe('useFileListSelection — gestures', () => {
+  it('only redraws changed virtual cells and follows range, all, replace and clear', () => {
+    const visible = [A, B, C];
+    const entryIndex = (path: string) => visible.findIndex((e) => e.path === path);
+    const draws = [0, 0, 0, 0];
+    let current!: FileListSelection;
+    const Cell = memo(function Cell({ i, isSelected, subscribeSelection }: {
+      i: number;
+    } & Pick<FileListSelection, 'isSelected' | 'subscribeSelection'>) {
+      const selected = useCellSelected(visible[i], isSelected, subscribeSelection);
+      draws[i] += 1;
+      return <span>{Number(selected)}</span>;
+    });
+    function Rows() {
+      current = useFileListSelection({
+        visible, entryIndex, virtualized: true, currentDirectoryPath: '/', ensureTrayVisible: () => undefined,
+      });
+      return <>{draws.map((_, i) => (
+        <Cell key={i} i={i} isSelected={current.isSelected} subscribeSelection={current.subscribeSelection} />
+      ))}</>;
+    }
+    const view = render(<Rows />);
+    act(() => current.selectRow(1, { shift: false, toggle: false }));
+    assert.deepEqual(draws, [1, 2, 1, 1]);
+    act(() => current.selectRow(0, { shift: false, toggle: false }));
+    assert.deepEqual(draws, [2, 3, 1, 1]);
+    act(() => current.selectRow(1, { shift: true, toggle: false }));
+    assert.equal(view.container.textContent, '1100');
+    act(() => current.toggleSelectAll());
+    assert.equal(view.container.textContent, '1110');
+    act(() => current.setSelected(() => new Set([C.path])));
+    assert.equal(view.container.textContent, '0010');
+    act(() => current.clearSelection());
+    assert.equal(view.container.textContent, '0000');
+    assert.equal(draws[3], 1, 'the empty trailing grid cell never changed');
+  });
+
   it('plain click single-selects the row and reveals the tray', () => {
     let trayRequests = 0;
     const seen = { current: null as FileListSelection | null };
@@ -207,6 +251,62 @@ describe('useFileListSelection — select all', () => {
 });
 
 describe('useFileListSelection — lifecycle', () => {
+  it('keeps cell actions stable while copying and dropping against the latest selection', () => {
+    const visible = [A, B, C];
+    const noop = () => undefined;
+    const done = async () => undefined;
+    const base = {
+      visible, t, onOpen: noop, activeTag: null, groups: [], tagColors: {}, readOnly: false,
+      knowledgeGraph: undefined, thumbCache: new Map(), tagsByName: new Map(), descByName: new Map(),
+      tagActions: {
+        handleSetEntryDateTag: noop, handleRemoveEntryDateTag: noop, handleSetEntryDateTags: noop,
+        handleRemoveEntryDateTags: noop, handleMoveToColumn: noop, handleAddTag: noop, handleRemoveTag: noop,
+      },
+      cellActions: { onClickTag: noop, onTagContextMenu: noop, onContextEntry: noop },
+      inlineRename: {
+        inlineRenameEntry: null, startInlineRename: noop, cancelInlineRename: noop, commitInlineRename: done,
+      },
+      lookups: {},
+    };
+    const columnWidths = { name: 200, size: 60, modified: 90 };
+    const hiddenColumns: string[] = [];
+    const calls: string[][] = [];
+    let selection!: FileListSelection;
+    let data!: ReturnType<typeof useFileListCellData>;
+    function Rows() {
+      selection = useFileListSelection({
+        visible, virtualized: true, currentDirectoryPath: '/', ensureTrayVisible: noop,
+      });
+      const snapshot = selection.selectedEntries;
+      const record = () => { calls.push(snapshot.map((e) => e.name)); };
+      data = useFileListCellData({
+        ...base,
+        layout: {
+          columnWidths, hiddenColumns, listZebra: false, listDateFormat: 'absolute',
+          focusStore: selection.focusStore,
+        },
+        selection: {
+          isSelected: selection.isSelected, subscribeSelection: selection.subscribeSelection,
+          onSelectRow: selection.selectRow, selectedPaths: selection.selectedPathsRef.current,
+        },
+        setters: { onCopy: record, onRename: noop },
+        commands: {
+          handleMove: done, handleDelete: done, handleDropFiles: done, handleDropTag: async () => record(),
+        },
+      });
+      return null;
+    }
+    render(<Rows />);
+    const original = data;
+    act(() => selection.selectRow(0, { shift: false, toggle: false }));
+    original.onCopy(A);
+    act(() => selection.selectRow(2, { shift: false, toggle: true }));
+    original.onCopy(C);
+    original.onDropTag(A, 'work');
+    assert.ok(original === data);
+    assert.deepEqual(calls, [['a.txt'], ['a.txt', 'c.txt'], ['a.txt', 'c.txt']]);
+  });
+
   it('drops the selection when the directory changes', () => {
     const { view, seen, selection } = mount();
     act(() => selection().selectRow(1, { shift: false, toggle: false }));

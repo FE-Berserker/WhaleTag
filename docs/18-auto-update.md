@@ -96,13 +96,13 @@ small `ViewState` union that maps onto the user's mental model: idle
 
 ```
 +----------------------+      main: whenReady
-| (process start)      |      initAutoUpdater()
-+----------------------+      wireAutoUpdaterEvents()
+| (process start)      |      scheduleStartupCheck()
++----------------------+      register local subscribers
         |                      ↓
         |    5 s delay (if !app.isPackaged → skip)
         ↓                      ↓
-+----------------------+   scheduleStartupCheck()
-| (renderer boot)      |   fires one silent check
++----------------------+   first scheduled or manual action
+| (renderer boot)      |   initAutoUpdater() wires events once
 +----------------------+   if available → 'available' push
         |                      ↓
         ↓                      ↓

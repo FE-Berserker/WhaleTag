@@ -17,7 +17,7 @@
 
 **增量重建**:`buildFulltextIndex` 只 select `path + mtime + size`(**不把全文 content load 进内存**);mtime 与 size 都未变的行原样留在表里(不重抽、不重插),改动 / 新增才抽 → `insertFulltext`,消失的 path → `deleteFulltextPaths`。size 签名另存在 `fulltext_sig` 表(FTS5 虚表不能 `ALTER`),与 `fulltext_fts` 同事务写入、随行删除;只有 mtime 一个维度时,"同秒内截短再写回 / 替换成同 mtime 的另一份"会被当成未改动而继续留着旧正文。升级前建好的旧行没有签名(`fulltextPrior` 报 `size: null`),仍只按 mtime 判断,不为此强制重抽;调度在 [src/main/fulltext.ts](../src/main/fulltext.ts) 的 `buildFulltextIndex`,这两个批量写函数本身定义在 [src/main/index-db.ts](../src/main/index-db.ts)。**读取失败 ≠ 文件被删**:遍历中打不开的目录 / 条目、以及超过 128 MiB 的 PDF 记入 `skipped`,它们既有的行**保留**(仍然可搜索,等下一次构建成功再刷新),绝不算进 removed —— 瞬时权限错误不会把已索引内容清空。读取失败与"空文件"在 `extractText` 内部用 `unreadable` 标志区分。
 
-**分批提交**:文件名索引 `INGEST_BATCH = 1000`,批间 `setImmediate` yield;全文新增 / 改动另按 `FULLTEXT_UPSERT_BATCH = 100` 批写,避免首建把所有抽取正文同时驻留内存。每批在一个事务里先 delete 本批路径再 insert;只有完整 walk 且末批成功后才删除消失路径。中途失败时当前批回滚,已成功的前批保留,`upsertFailure` 阻止残余抽取 worker 继续提交;下一次增量重建按 prior mtime 重试未落盘项,不伪造完整构建。`QUERY_LIMIT = 50` / `ADV_LIMIT = 300`。
+**分批提交**时，文件名索引每 1,000 行让出一次事件循环，全文索引每 100 条提交一次。同一位置的构建在索引 worker 中串行执行。只有旧库与本轮先前批次中均不存在的路径才直接插入，每条路径只可跳过一次删除。已存在、重复或来源不明的路径在同一事务中先删后插，签名随正文更新。整次遍历及最后一批成功后才清理消失路径。失败批次回滚，先前成功的批次可供重试复用。`QUERY_LIMIT = 50`，`ADV_LIMIT = 300`。
 
 **MCP 子目录范围**:`queryFiles`、`advancedQuery` 与 `queryFulltext` 可接收独立的可选 `pathPrefix`(不属于 renderer 的 `SearchQuery`)。反斜杠先归一为索引使用的 `/`;SQL 以 `path = prefix OR (path >= prefix/ AND path < prefix0)` 匹配目录自身与后代,边界区分 `project` 和 `project-old`,范围条件位于 `LIMIT` 之前。范围使用 BINARY 比较,大小写敏感。普通 FTS、短关键词 LIKE、高级过滤、全文 MATCH 与 CJK LIKE 分支使用同一语义;高级查询还可利用 `files(path)` 索引。绝对路径、`.` / `..` 段和 NUL 会被拒绝。
 
@@ -51,7 +51,9 @@ loadExifProcessed(rootPath)                 // 查询(IPC `exif:load-processed`)
 ## 3. 即时搜索(UI 行为)
 
 - 顶部 SearchBar:输入关键字(文件名 + 标签)模糊匹配,**Enter 触发**(`SQLite FTS5 trigram`),非逐键;空白分隔的多个词**每个都要出现**,顺序不限,可以分别落在文件名和标签里(§1 `ftsWords`)
-- 命中关键字高亮
+- 修改输入、清空、按 Esc、关闭结果弹层、切换搜索模式或位置、更改全文搜索目录、打开高级搜索时，[SearchBar](../src/renderer/components/SearchBar.tsx) 立即使在途请求失效，并清除本次查询的忙碌和错误状态。后台查询可能继续执行，旧请求的成功或失败都不能重新打开弹层。只有当前查询的结果可以触发后续导航。
+- 普通搜索与高级搜索都直接进入命中的文件夹。点击文件会进入其父目录，并按完整路径[定位结果](../src/renderer/components/file-list/useSearchResultReveal.ts)。全文搜索可跨位置定位，未配置位置的结果沿用系统打开方式。
+- 列表与网格等目录加载完成后滚动、选中并聚焦。重复点击同一文件可以再次定位。刷新和前进、后退不重复选中。筛选隐藏、目录截断、文件不可见或视图不支持定位时，提示原因并提供系统文件管理器定位按钮。
 - 文件名 / 标签命中的结果行 = 文件类型图标 + 高亮名称 + 路径;snippet 只出现在全文结果行
 
 ## 4. 全文搜索
@@ -124,11 +126,12 @@ loadExifProcessed(rootPath)                 // 查询(IPC `exif:load-processed`)
 > 本节列出当前实现的关键约束；实现细节见 §1 / §2 / §3，历史证据见 [docs/19](./19-code-audit.md)。
 
 - **DB 连接生命周期**：`index:close` 关连接、`index:shutdown` 干净 close（WAL checkpoint）;`before-quit` 两段式先 `shutdownIndexWorker()`（1s 超时兜底）。
+- **目录监听与列表缓存**在索引开关之外独立生效。[dir-watcher.ts](../src/main/dir-watcher.ts) 收到事件时先让对应父目录及其子树的[平铺名称缓存](./02-file-io.md)失效，路径缺失时覆盖整个根。广播 `fs:dirChanged` 前按父目录合并事件并标记受影响的[递归扫描缓存](./08-data-depth.md)。尚未建立索引的位置也会收到刷新。
 - **变更 → 重建**:仅当 `index:status.exists` 为真才重建(1.5s 去抖、per-root in-flight、dirty 补跑、失败按 1.5s 起翻倍到 60s 退避;退避期间持续到来的变更不把定时器重置回 1.5s 去抖);fulltext 仅当 `fulltext:has` 为真;`.whale/**` 回声过滤;Linux 无 recursive 时 per-dir 监听(上限 4096)。**监听句柄按位置的规范拼写打开**(`fs.realpathSync.native` 展开 8.3 短名与链接——`fs.watch` 报的名字相对于交给它的路径,位置用短名拼写时报回的全是长路径的尾巴、索引永远等不到自己的重建;监听表、广播的 `rootPath` 与发给索引的路径仍用配置里的拼写,见 [docs/09 §39](./09-known-issues.md))。`whenIndexSettled(rootPath, timeoutMs, kind)` 让调用方等去抖与进行中的重建结束(返回 `idle` / `timeout` / `error` / `unwatched`;上一次重建失败、只剩退避重试时为 `error`,不让人白等),`indexSyncState(rootPath, kind)` 只查不等;`kind` 为 `'files'`(默认,文件/标签索引)或 `'fulltext'`(位置内的正文索引根),两种索引各等各的,但增量正文构建要读文件清单,文件/标签索引欠着重建时 `'fulltext'` 也算未就绪。MCP 的文件/标签搜索在查询前用它,不再抢在去抖窗口内已排队的重建之前读到旧结果([docs/21 §5](./21-mcp.md))。**手动全量重建撤销失败态**:不带 `paths` 的 `index:build`(界面 Build index、MCP `whale_build_index`)与 `fulltext:build` 成功后分别调 `noteManualRebuild` / `noteManualFulltextRebuild`——清掉失败计数,并把还挂着的退避重试提前到普通去抖;`setFulltextRoots` 对不再配置全文索引的根同样清掉失败计数与退避定时器。实现见 [dir-watcher.ts](../src/main/dir-watcher.ts)。
 - **监听起不来也重试,恢复后补一次对账**：`syncWatchedRoots` 对 `startWatch` 返回空的位置(盘没挂上、共享还没连上)同样挂上重连退避(5 s 起翻倍到 5 min)——此前这种位置整个会话都不被监听,直到下次应用启动。监听恢复时(重连定时器到期,或某次位置推送自己把监听建了起来)发一次溢出标记 `''`:广播一条根级变更让列表刷新,并排一次走查重建(文件/标签索引与正文索引各走各的;没建过索引的位置只刷新列表、不写盘),因为监听不在的那段时间里没人报告过变更,而之后的一次变更只会定向重建它自己那条路径。每个位置每分钟至多补一次,反复掉线的共享不会按重试节奏反复走查;位置离开配置时取消重试与这条记录。
 - **小批量变更走定向重建**：watcher 把自上次成功重建以来 flush 出的相对路径攒进 `reIndexPaths`;`planReindex` 判定这批 ≤ 1000 条、不含溢出标记 `''`、且上一次重建没有失败时,发 `index:refreshPaths { rootPath, paths }` 而不是 `index:build`(任一条件不满足即退回全量,失败后的重试一定是全量)。MCP 的 `whale_build_index { paths }`、MCP 写工具与 GUI sidecar 写入后的刷新走同一条 op,由 [index-write-sync.ts](../src/main/index-write-sync.ts) 按真实允许根归组、过滤越界路径、每根最多 1000 条并复用同一条 per-root 串行链;sidecar 已原子落盘后,派生索引刷新失败只记录错误,不把成功的元数据写入反报为失败。worker 端 `indexer.buildTouchReport` 只列这些路径:文件 → 单条行;目录 → 以它为根走一遍(`replaced`,连同目录自身一行);已不存在 → `removed`;`node_modules` / `.git` / `.whale` 下的路径跳过;经过位置内符号链接 / junction 目录的路径不跟随、打不开的路径进 `unreadable`(与全量 walk 同一规则);`index-db.ingestTouchedPaths` 在一个事务里删掉 `removed` / `replaced` 前缀下的旧行(`unreadable` 之下的行原样保留),再按签名跳过后批量 upsert,最后重数 `files_count`。
 - **定向刷新的读取成本**：`buildTouchReport` 把同批触及的文件按父目录分组,每个目录只调一次 `readSidecars(dir, names)` 并回填同组条目的 tags(目录级读取失败仍把该组标成 `tagsUnreadable`,不丢其他目录已读出的结果);`ingestTouchedPaths` 的 prior 查询只取 `report.entries` 涉及的路径,按 `files.path` 主键 `IN` 查询、每批最多 900 个绑定变量并自动去重,不会为少量变更把整张 `files` 表 materialize 成 Map;全量 `ingestFiles` 仍用整表 prior 路径。
 - **静默失效防线**：worker 请求看门狗（`WorkerRequestTimeout`，60s / 30s / 5s）、watcher 自愈退避、走查不完整只冻结不可读子树。
-- **并发与遍历边界**：`index:build` / `fulltext:build` 按 root 串行;符号链接文件跟随、目录不下降;500 条/批突发改「下一 tick 续 drain」+ 5s 强制 flush。
+- **并发与遍历边界**　`index:build` 和 `fulltext:build` 按根目录串行。跟随文件链接，跳过链接目录。每个根目录按去重后的路径数合并系统通知，最多 8 条时等待 80 ms，更多时等待 250 ms，持续写入最多等待 1 秒。每次最多广播 500 条，余下路径在下一轮事件循环继续发送。索引重建有独立的 1.5 秒去抖和失败退避。
 - **构建进度推送**:worker 按请求节流地回报进度,主进程转发并广播到所有窗口的 `index:progress`([`IndexProgressEvent`](../src/shared/ipc-types.ts):`op` 为 `index:build` / `fulltext:build`、`rootPath`、`phase` 为 `scan` / `ingest` / `extract` / `delete`、`processed`、`total`(未知时为 `null`),收尾事件带 `done: true`);搜索框旁的进度提示、设置页的索引状态与位置索引上下文都按 `rootPath` 过滤后显示。
 - **索引库自己的边界**:`index.db` 落在 `<root>/.whale/`,而 worker 里没有 allowed roots,所以 `index-db.ts` 打开库之前(`getDb`)先过 `assertRealMetaPath`([meta-dir.ts](../src/main/meta-dir.ts),[docs/13](./13-security.md) §2):`<root>/.whale`(或 `index.db` 本身)是符号链接 / junction 时拒绝打开——否则位置里一个 junction 就能把索引库重定向到位置之外,或者读进一个别人的库。此时 `indexStatus` 返回 `{ count: 0, ready: false, exists: false, error }`,`hasFulltext` 返回 `false`:dir-watcher 按"未建索引"处理,不重建、也不进退避重试;界面的 Build index、MCP 的 `whale_build_index`(在遍历之前)与 `fulltext:build`(建 `.whale` 之前)都以同一条明确信息失败,不会悄悄写到别处。

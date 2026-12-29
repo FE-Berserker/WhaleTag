@@ -2,11 +2,11 @@ import globalJsdom from 'global-jsdom';
 
 import { after, afterEach, before, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { act, cleanup, render } from '@testing-library/react';
 import { Provider as ReduxProvider } from 'react-redux';
 import { createStore, type AnyAction, type Store } from 'redux';
 
-import type { DirEntry } from '../../shared/ipc-types';
+import type { DirEntry, TagEdit, TagEditResult } from '../../shared/ipc-types';
+import * as ipcModule from '-/services/ipc-api';
 import { setTagColors } from '-/reducers/settings';
 import {
   TagMetaContextProvider,
@@ -22,6 +22,12 @@ const originalUseDirectoryContent = directoryContextModule.useDirectoryContentCo
 const originalUseCurrentLocation = locationContextModule.useCurrentLocationContext;
 const originalSubscribeNow = nowModule.subscribeNow;
 const originalGetNowSnapshot = nowModule.getNowSnapshot;
+const originalIpc = ipcModule.ipcApi;
+type TestingLibrary = typeof import('@testing-library/react');
+let act: TestingLibrary['act'];
+let cleanup: TestingLibrary['cleanup'];
+let render: TestingLibrary['render'];
+const applied: unknown[] = [];
 
 let tagsByName = new Map<string, string[]>();
 let currentNow = new Date(2026, 0, 2, 12);
@@ -38,7 +44,9 @@ function Probe() {
 
 function makeStore() {
   const actions: AnyAction[] = [];
-  const store = createStore((state = { settings: { tagColors: {} } }, action: AnyAction) => {
+  const store = createStore((state = {
+    settings: { tagColors: {} }, workflow: { stages: [{ value: 'review' }] },
+  }, action: AnyAction) => {
     actions.push(action);
     return state;
   });
@@ -61,10 +69,11 @@ function dayKey(date: Date): string {
   return `${date.getFullYear()}${month}${day}`;
 }
 
-before(() => {
+before(async () => {
   cleanupDom = globalJsdom();
+  ({ act, cleanup, render } = await import('@testing-library/react'));
   (directoryContextModule as { useDirectoryContentContext: unknown }).useDirectoryContentContext =
-    () => ({ tagsByName, refresh: async () => {} });
+    () => ({ tagsByName, applySidecarUpdates: (batch: unknown) => applied.push(batch) });
   (locationContextModule as { useCurrentLocationContext: unknown }).useCurrentLocationContext =
     () => ({ currentDirectoryPath: '/root' });
   (nowModule as { subscribeNow: unknown }).subscribeNow = (listener: () => void) => {
@@ -80,6 +89,8 @@ before(() => {
 
 afterEach(() => {
   cleanup();
+  (ipcModule as { ipcApi: unknown }).ipcApi = originalIpc;
+  applied.length = 0;
   tagsByName = new Map();
   currentNow = new Date(2026, 0, 2, 12);
   subscribeCalls = 0;
@@ -122,6 +133,17 @@ describe('TagMetaContextProvider conditional now subscription', () => {
     const colors = (colorAction as AnyAction & { payload: Record<string, string> }).payload;
     assert.deepEqual(Object.keys(colors).sort(), ['idea', 'period:', 'smart:star1']);
     assert.equal(new Set(Object.values(colors)).size, 3);
+  });
+
+  it('counts repeated smart tags per file without conflating literal keys with folds', () => {
+    const { store } = makeStore();
+    const tags = ['idea', 'period:', '20260701-20260702', '20260703-20260704',
+      'date:', 'today-20200101', 'today-20200102', 'geo:30,120', '1star'];
+    tagsByName = new Map(Array.from({ length: 500 }, (_, i) => [String(i), tags]));
+    render(tree(store));
+    assert.deepEqual(Object.fromEntries((latest?.allTags ?? []).map(({ tag, count }) => [tag, count])),
+      { idea: 500, 'period:': 1000, 'date:': 1000, 'geo:': 500, 'smart:star1': 500 });
+    assert.equal(subscribeCalls, 1);
   });
 
   it('keeps minute ticks driving fresh-to-stale date folding', () => {
@@ -193,16 +215,80 @@ describe('saveManyTagSidecars', () => {
     meta: { tags: ['new'] },
   }));
 
+  it('adds safely before metadata arrives and keeps filename tags out of the sidecar', async () => {
+    const entry = file('/a[embedded].jpg');
+    const visible = new Map([[entry.path, ['embedded']]]);
+    await saveManyTagSidecars(
+      [{ entry, meta: { tags: ['embedded', 'new'] } }],
+      visible,
+      async (edits) => {
+        assert.deepEqual(edits, [{ filePath: entry.path, add: ['new'], remove: [] }]);
+        return [{ tags: ['unseen', 'new'] }];
+      },
+      (saved) => assert.deepEqual(saved, [{ entry, meta: { tags: ['unseen', 'new'] } }])
+    );
+  });
+
+  it('queues overlapping edits, merges the actual reply, and keeps description writes separate', async () => {
+    const calls: TagEdit[][] = [];
+    const writes: unknown[] = [];
+    let resolveFirst!: (results: TagEditResult[]) => void;
+    const firstReply = new Promise<TagEditResult[]>((resolve) => { resolveFirst = resolve; });
+    (ipcModule as { ipcApi: unknown }).ipcApi = {
+      editTags: async (edits: TagEdit[], workflow: string[]) => {
+        calls.push(edits);
+        assert.deepEqual(workflow, ['review']);
+        if (calls.length === 1) return firstReply;
+        return [{ tags: ['external', 'one', 'two'] }];
+      },
+      writeSidecar: async (...args: unknown[]) => { writes.push(args); },
+    };
+    const entry = file('/a.jpg');
+    tagsByName.set(entry.path, ['old']);
+    render(tree(makeStore().store));
+    const first = latest!.save(entry, { tags: ['old', 'one'], description: 'stale' });
+    const second = latest!.saveMany([{ entry, meta: { tags: ['two'] } }]);
+    await latest!.save(entry, { description: 'fresh' });
+    assert.deepEqual(writes, [[entry.path, { description: 'fresh' }]]);
+    assert.deepEqual(calls, [[{ filePath: entry.path, add: ['one'], remove: [] }]]);
+    resolveFirst([{ tags: ['old', 'external', 'one'] }]);
+    await Promise.all([first, second]);
+    assert.deepEqual(calls[1], [{ filePath: entry.path, add: ['two'], remove: ['old'] }]);
+    assert.deepEqual(applied, [
+      [{ path: entry.path, meta: { description: 'fresh' } }],
+      [{ path: entry.path, meta: { tags: ['old', 'external', 'one'] } }],
+      [{ path: entry.path, meta: { tags: ['external', 'one', 'two'] } }],
+    ]);
+  });
+
+  it('allows unrelated files to proceed and releases queued edits even on failure', async () => {
+    const paths: string[] = [];
+    (ipcModule as { ipcApi: unknown }).ipcApi = {
+      editTags: async ([edit]: TagEdit[]) => {
+        paths.push(edit.filePath);
+        if (paths.length === 1) return [{ error: 'disk full' }];
+        return [{ tags: edit.add }];
+      },
+    };
+    render(tree(makeStore().store));
+    const failed = latest!.save(file('/a.jpg'), { tags: ['one'] });
+    const next = latest!.save(file('/a.jpg'), { tags: ['two'] });
+    const other = latest!.save(file('/b.jpg'), { tags: ['three'] });
+    await Promise.all([assert.rejects(failed, /disk full/), next, other]);
+    assert.deepEqual(paths, ['/a.jpg', '/b.jpg', '/a.jpg']);
+    assert.equal(applied.length, 2);
+  });
+
   it('patches only successful paths once and rejects with every write error', async () => {
     const attempted: string[] = [];
     const appliedPaths: string[] = [];
     await assert.rejects(
       saveManyTagSidecars(
         updates,
-        async (path) => {
-          attempted.push(path);
-          if (path === '/b.jpg') throw new Error('sidecar read-only');
-          if (path === '/c.jpg') throw new Error('disk full');
+        new Map(),
+        async (edits) => {
+          attempted.push(...edits.map((edit) => edit.filePath));
+          return [{ tags: ['new'] }, { error: 'sidecar read-only' }, { error: 'disk full' }];
         },
         (successful) => {
           appliedPaths.push(...successful.map((update) => update.entry.path));
@@ -235,9 +321,8 @@ describe('saveManyTagSidecars', () => {
     await assert.rejects(
       saveManyTagSidecars(
         manyUpdates,
-        async (path) => {
-          throw new Error(`failed ${path}`);
-        },
+        new Map(),
+        async (edits) => edits.map(({ filePath }) => ({ error: `failed ${filePath}` })),
         async () => undefined
       ),
       (error: unknown) => {
@@ -253,13 +338,32 @@ describe('saveManyTagSidecars', () => {
     );
   });
 
+  it('reports an IPC failure for all unconfirmed paths without patching the view', async () => {
+    await assert.rejects(
+      saveManyTagSidecars(
+        updates,
+        new Map(),
+        async () => { throw new Error('IPC failed'); },
+        () => assert.fail('must not patch without results')
+      ),
+      (error: unknown) => {
+        const failure = error as TagMetaSaveManyError;
+        assert.equal(failure.updatedCount, 0);
+        assert.deepEqual(failure.errors, updates.map(({ entry }) => `${entry.name}: IPC failed`));
+        return true;
+      }
+    );
+  });
+
   it('keeps the successful saveMany contract and patches once', async () => {
-    const attempted: string[] = [];
+    const batches: TagEdit[][] = [];
     const appliedPaths: string[] = [];
     const result = await saveManyTagSidecars(
       updates,
-      async (path) => {
-        attempted.push(path);
+      new Map([['/b.jpg', ['remove']]]),
+      async (edits) => {
+        batches.push(edits);
+        return edits.map((edit) => ({ tags: edit.add }));
       },
       (successful) => {
         appliedPaths.push(...successful.map((update) => update.entry.path));
@@ -267,7 +371,11 @@ describe('saveManyTagSidecars', () => {
     );
 
     assert.equal(result, undefined);
-    assert.deepEqual(attempted, ['/a.jpg', '/b.jpg', '/c.jpg']);
+    assert.deepEqual(batches, [[
+      { filePath: '/a.jpg', add: ['new'], remove: [] },
+      { filePath: '/b.jpg', add: ['new'], remove: ['remove'] },
+      { filePath: '/c.jpg', add: ['new'], remove: [] },
+    ]]);
     assert.deepEqual(appliedPaths, ['/a.jpg', '/b.jpg', '/c.jpg']);
   });
 });

@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, promises as fsp } from 'fs';
+import { existsSync, promises as fsp, realpathSync } from 'fs';
 import { createRequire } from 'module';
 import os from 'os';
 import path from 'path';
@@ -144,8 +144,9 @@ describe('IPC boundary guards', () => {
   let outside: string;
 
   beforeEach(async () => {
-    root = await fsp.mkdtemp(path.join(os.tmpdir(), 'whale-ipc-root-'));
-    outside = await fsp.mkdtemp(path.join(os.tmpdir(), 'whale-ipc-outside-'));
+    const temp = realpathSync.native(os.tmpdir());
+    root = await fsp.mkdtemp(path.join(temp, 'whale-ipc-root-'));
+    outside = await fsp.mkdtemp(path.join(temp, 'whale-ipc-outside-'));
     setAllowedRoots([root]);
     rig = buildRig();
   });
@@ -328,6 +329,92 @@ describe('IPC boundary guards', () => {
       async () => write({}, [{ filePath: insideFile, meta: { tags: ['new'] } }]),
       /read-only/
     );
+  });
+
+  it('merges simultaneous edits with unseen tags, preserves metadata and replaces exclusive tags', async () => {
+    const filePath = path.join(root, 'a.txt');
+    const edit = rig.handlers.get('sidecar:editTags')!;
+    await rig.handlers.get('sidecar:write')!({}, filePath, {
+      tags: ['existing', 'remove', '1star', 'draft', '20260701'], description: 'keep',
+    });
+    const change = (add: string[], remove: string[] = []) =>
+      edit({}, [{ filePath, add, remove }], ['draft', 'done']);
+    const [first, second] = await Promise.all([
+      change(['alpha', '2star'], ['remove']),
+      change(['beta', '5star', 'done', '20260702']),
+    ]);
+    assert.deepEqual(first, [{ tags: ['existing', 'draft', '20260701', 'alpha', '2star'] }]);
+    const tags = ['existing', 'alpha', 'beta', '5star', 'done', '20260702'];
+    assert.deepEqual(second, [{ tags }]);
+    const read = rig.handlers.get('sidecar:readManyDetailed')!;
+    assert.deepEqual(await read({}, root, ['a.txt']), {
+      sidecars: { 'a.txt': { tags, description: 'keep' } }, issues: [],
+    });
+  });
+
+  it('edits same-name files independently and preserves unrelated tags and fields', async () => {
+    const edit = rig.handlers.get('sidecar:editTags')!;
+    const child = path.join(root, 'child');
+    await fsp.mkdir(child);
+    const paths = [root, child].map((dir) => path.join(dir, 'same[embedded].txt'));
+    const old = ['urgent-important', '20260701-20260703', 'geo:1,2'];
+    const replacement = ['noturgent-important', '20260705-20260707', 'geo:3,4'];
+    const write = rig.handlers.get('sidecar:write')!;
+    for (const [i, filePath] of paths.entries()) {
+      await write({}, filePath, { tags: [String(i), ...old], description: 'keep' });
+    }
+    const updated = await edit({}, [
+      { filePath: paths[0], add: replacement, remove: [] },
+      { filePath: paths[1], add: [], remove: old },
+    ], []);
+    assert.deepEqual(updated, [{ tags: ['0', ...replacement] }, { tags: ['1'] }]);
+    for (const [i, filePath] of paths.entries()) {
+      const read = rig.handlers.get('sidecar:readManyDetailed')!;
+      const name = path.basename(filePath);
+      assert.deepEqual(await read({}, path.dirname(filePath), [name]), {
+        sidecars: { [name]: { tags: i ? ['1'] : ['0', ...replacement], description: 'keep' } },
+        issues: [],
+      });
+    }
+  });
+
+  it('commits each directory once and refreshes only successful paths together', async (t) => {
+    const edit = rig.handlers.get('sidecar:editTags')!;
+    const bad = path.join(root, 'bad');
+    await fsp.mkdir(path.join(bad, '.whale'), { recursive: true });
+    const corrupt = path.join(bad, '.whale', 'wsd.json');
+    await fsp.writeFile(corrupt, '{');
+    await fsp.mkdir(path.join(root, '.whale'));
+    await fsp.writeFile(path.join(root, '.whale', 'index.db'), 'existing');
+    const renames = t.mock.method(fsp, 'rename');
+    const result = await edit({}, ['a.txt', 'bad/not.txt', 'b.txt', 'a.txt'].map(
+      (name, i) => ({ filePath: path.join(root, name), add: [String(i)], remove: [] })
+    ), []) as { tags?: string[]; error?: string }[];
+    assert.ok(result[1].error);
+    assert.deepEqual(result.map((r) => r.tags), [['0'], undefined, ['2'], ['0', '3']]);
+    assert.equal(await fsp.readFile(corrupt, 'utf8'), '{');
+    assert.equal(renames.mock.callCount(), 1);
+    assert.deepEqual(rig.workerCalls, [
+      { channel: 'index:refreshPaths', payload: { rootPath: root, paths: ['a.txt', 'b.txt'] } },
+    ]);
+  });
+
+  it('validates tag edits before use and refuses unsafe or read-only targets', async () => {
+    const edit = rig.handlers.get('sidecar:editTags')!;
+    const inside = { filePath: path.join(root, 'ok.txt'), add: ['x'], remove: [] };
+    await assert.rejects(async () => edit({}, [inside, { ...inside, add: [42] }], []), /Refused/);
+    await assert.rejects(async () => edit({}, [inside], [42]), /Refused/);
+    assert.ok(!existsSync(path.join(root, '.whale', 'wsd.json')));
+    const blocked = path.join(root, 'blocked');
+    await fsp.mkdir(blocked);
+    setReadOnlyRoots([blocked]);
+    const targets = [root, path.join(outside, 'escape'), path.join(blocked, 'file')];
+    const results = await edit({}, [
+      ...targets.map((filePath) => ({ ...inside, filePath })), inside,
+    ], []) as { tags?: string[]; error?: string }[];
+    assert.ok(results.slice(0, 3).every((r) => r.error?.includes('Refused')));
+    assert.deepEqual(results[3], { tags: ['x'] });
+    for (const dir of [outside, blocked]) assert.ok(!existsSync(path.join(dir, '.whale')));
   });
 
   it('sidecar:write refreshes an existing index after the metadata lands', async () => {
