@@ -8,6 +8,7 @@ import {
 } from 'react';
 
 import type { DirEntry } from '../../shared/ipc-types';
+import { expandTree, type TreeNames } from '../../shared/directory-stream';
 import { createChangeCoalescer } from '-/domain/change-coalescer';
 import { useDirectoryTreeRefresh } from '-/hooks/DirectoryTreeRefreshContextProvider';
 import { waitForAllowedRoots } from '-/services/allowed-roots';
@@ -16,6 +17,7 @@ import { ipcApi } from '-/services/ipc-api';
 import { isSameOrDescendant, joinPath, parentDir } from '-/services/path-util';
 import {
   changedParentsToReload,
+  foldDirKey,
   findListedDir,
   findLoadedDirKey,
   listingHasDir,
@@ -164,6 +166,8 @@ function pruneState(
 interface ListingRequests {
   /** Folders whose listing is cached or in flight — never requested twice. */
   requested: Set<string>;
+  /** Refreshes held until the branch is actually on screen. */
+  deferred: Set<string>;
   /** Monotonic request counter. */
   seq: number;
   /** Per folder: token of the newest listing request still owed a response. */
@@ -171,7 +175,7 @@ interface ListingRequests {
 }
 
 function createListingRequests(): ListingRequests {
-  return { requested: new Set(), seq: 0, latest: new Map() };
+  return { requested: new Set(), deferred: new Set(), seq: 0, latest: new Map() };
 }
 
 /**
@@ -185,10 +189,12 @@ function retireRequests(
   if (prefixes.length === 0) return;
   for (const key of new Set([
     ...requests.requested,
+    ...requests.deferred,
     ...requests.latest.keys(),
   ])) {
     if (prefixes.some((prefix) => isSameOrDescendant(prefix, key))) {
       requests.requested.delete(key);
+      requests.deferred.delete(key);
       requests.latest.delete(key);
     }
   }
@@ -388,6 +394,8 @@ function isListedByCachedParent(
 }
 
 export interface DirectoryTreeModelOptions {
+  /** Keep expansion and scroll state while the tree is hidden or the list loads. */
+  paused?: boolean;
   /** Identity of the active location — a change resets the whole cache. */
   locationId?: string;
   /** Root folder of the tree (the location's path). */
@@ -410,7 +418,7 @@ export interface DirectoryTreeModel {
    * tolerant). Unknown folders are skipped: they load lazily on expand.
    */
   reloadChildren: (dirPath: string) => void;
-  /** Re-read every folder the tree has loaded. */
+  /** Refresh visible branches and invalidate collapsed ones. */
   reloadAll: () => void;
   /**
    * A folder was renamed: its expansion state follows the new path, the
@@ -422,7 +430,9 @@ export interface DirectoryTreeModel {
 export function useDirectoryTreeModel(
   options: DirectoryTreeModelOptions
 ): DirectoryTreeModel {
-  const { locationId, rootPath, currentDirectoryPath } = options;
+  const { locationId, rootPath, currentDirectoryPath, paused = false } = options;
+  const pausedRef = useRef(paused);
+  pausedRef.current = paused;
   const [state, dispatch] = useReducer(
     directoryTreeReducer,
     undefined,
@@ -442,11 +452,31 @@ export function useDirectoryTreeModel(
   const { registerRefreshTree, unregisterRefreshTree } =
     useDirectoryTreeRefresh();
 
+  // A descendant can still be expanded behind a collapsed ancestor.
+  const exposed = useCallback((dir: string) => {
+    if (!rootPath || !isSameOrDescendant(rootPath, dir)) return false;
+    const expanded = stateRef.current.expanded;
+    let cursor = dir;
+    while (foldDirKey(cursor) !== foldDirKey(rootPath)) {
+      if (!expanded.has(cursor)) return false;
+      const parent = parentDir(cursor);
+      if (!parent || parent === cursor) return false;
+      cursor = parent;
+    }
+    return expanded.has(rootPath);
+  }, [rootPath]);
+
   const load = useCallback(
     async (dirPath: string, opts?: { force?: boolean }): Promise<void> => {
       const requests = requestsRef.current;
       if (opts?.force) requests.requested.delete(dirPath);
       if (requests.requested.has(dirPath)) return;
+      if (pausedRef.current || (opts?.force && !exposed(dirPath))) {
+        requests.latest.delete(dirPath);
+        requests.deferred.add(dirPath);
+        return;
+      }
+      requests.deferred.delete(dirPath);
       requests.requested.add(dirPath);
       const token = ++requests.seq;
       requests.latest.set(dirPath, token);
@@ -456,8 +486,9 @@ export function useDirectoryTreeModel(
       try {
         await waitForAllowedRoots();
         if (!isLatest()) return;
-        const entries = await ipcApi.listDirectory(dirPath);
+        const snapshot = await ipcApi.directorySnapshot(dirPath, { tree: true });
         if (!isLatest()) return;
+        const entries = expandTree(JSON.parse(snapshot) as TreeNames | DirEntry[]);
         // Sub-folders missing from the fresh listing take their cached
         // subtree — and any request still in flight for it — with them.
         retireRequests(
@@ -473,7 +504,7 @@ export function useDirectoryTreeModel(
         dispatch({ type: 'load-error', path: dirPath, message: errorMessage(e) });
       }
     },
-    []
+    [exposed]
   );
 
   const loadChildren = useCallback(
@@ -494,13 +525,15 @@ export function useDirectoryTreeModel(
 
   const reloadAll = useCallback((): void => {
     const s = stateRef.current;
-    for (const key of s.childrenByPath.keys()) void load(key, { force: true });
+    const loaded = new Set([...s.childrenByPath.keys(), ...s.loading]);
+    for (const key of loaded) void load(key, { force: true });
     // A failed folder is retried only while it is on screen: the root always,
     // anything else while its parent's cached listing still shows it. One
     // that vanished renders no row, so a retry could only fail again on every
     // refresh (it is dropped for good by `orphanedLoadErrors` once the
     // parent's own re-read lands).
     for (const key of s.childrenError.keys()) {
+      if (loaded.has(key)) continue;
       if (normPath(key) !== normPath(rootPath ?? '') && !isListedByCachedParent(s, key)) {
         continue;
       }
@@ -558,15 +591,23 @@ export function useDirectoryTreeModel(
   useEffect(() => {
     requestsRef.current.requested.clear();
     requestsRef.current.latest.clear();
+    requestsRef.current.deferred.clear();
     validatedRef.current = { target: '', parents: new Set() };
     dispatch({ type: 'reset', rootPath: rootPath ?? null });
     if (rootPath) void load(rootPath);
   }, [locationId, rootPath, load]);
 
+  useEffect(() => {
+    if (paused) return;
+    for (const dir of requestsRef.current.deferred) {
+      if (exposed(dir)) void load(dir);
+    }
+  }, [paused, state.expanded, exposed, load]);
+
   // Keep the current directory revealed, and notice when a parent's cached
   // listing no longer contains the folder we are standing in.
   useEffect(() => {
-    if (!rootPath || !currentDirectoryPath) return;
+    if (paused || !rootPath || !currentDirectoryPath) return;
     const steps = revealChain(
       rootPath,
       currentDirectoryPath,
@@ -600,7 +641,7 @@ export function useDirectoryTreeModel(
       validated.parents.add(dir);
       void load(dir, { force: true });
     }
-  }, [rootPath, currentDirectoryPath, load, state.childrenByPath]);
+  }, [rootPath, currentDirectoryPath, load, state.childrenByPath, paused]);
 
   // External changes (docs/04 §10): reload the loaded parents of changed paths.
   useEffect(() => {
@@ -613,6 +654,7 @@ export function useDirectoryTreeModel(
         const loaded = new Set([
           ...s.childrenByPath.keys(),
           ...s.childrenError.keys(),
+          ...s.loading,
         ]);
         const parents = changedParentsToReload([...changed], loaded, overflow);
         changed.clear();
@@ -643,7 +685,7 @@ export function useDirectoryTreeModel(
   }, [rootPath, load]);
 
   // IOActions → tree: `refreshTree(path)` re-reads that folder,
-  // `refreshTree()` re-reads everything loaded (manual refresh).
+  // `refreshTree()` refreshes expanded branches and marks the rest stale.
   useEffect(() => {
     registerRefreshTree((dirPath) => {
       if (dirPath === undefined) reloadAll();

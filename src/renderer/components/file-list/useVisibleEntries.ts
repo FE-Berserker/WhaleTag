@@ -1,4 +1,4 @@
-import { useCallback, useMemo } from 'react';
+import { useMemo } from 'react';
 
 import type { DirEntry } from '../../../shared/ipc-types';
 import { useNowWhen } from '-/hooks/useNow';
@@ -55,32 +55,18 @@ export function useVisibleEntries({
     [entries, activeTag, tagsByName, nowTick]
   );
 
-  // P0-4: lookup table for `cellData.resolveEntry` — drop targets use it to
-  // turn dragged paths into full DirEntry objects without scanning `visible`
-  // per-row. Built once per `visible` change; O(n) one-shot, then O(1) per
-  // probe.
-  const visibleByPath = useMemo(
-    () => new Map(visible.map((e) => [e.path, e])),
-    [visible]
-  );
-  const resolveEntry = useCallback(
-    (path: string) => visibleByPath.get(path),
-    [visibleByPath]
-  );
-
-  // P2-8: same one-shot table for the *index* of a path. `onSelectRow` takes a
-  // linear index; the calendar / kanban cards used to recover it with
-  // `entries.findIndex(...)` on every click and every Space keypress (O(N) per
-  // interaction on large listings). Built with the same pass as `visibleByPath`.
-  const indexByPath = useMemo(() => {
-    const map = new Map<string, number>();
-    for (let i = 0; i < visible.length; i += 1) map.set(visible[i].path, i);
-    return map;
+  // Share one path index and avoid building it at all for a plain browsing
+  // pass. Drag/drop, selection and reveal resolve against this exact array.
+  return useMemo(() => {
+    let positions: Map<string, number> | undefined;
+    const entryIndex = (path: string) => {
+      if (!positions) {
+        positions = new Map();
+        for (let i = 0; i < visible.length; i++) positions.set(visible[i].path, i);
+      }
+      return positions.get(path) ?? -1;
+    };
+    const resolveEntry = (path: string) => visible[entryIndex(path)] as DirEntry | undefined;
+    return { visible, resolveEntry, entryIndex };
   }, [visible]);
-  const entryIndex = useCallback(
-    (path: string) => indexByPath.get(path) ?? -1,
-    [indexByPath]
-  );
-
-  return { visible, resolveEntry, entryIndex };
 }

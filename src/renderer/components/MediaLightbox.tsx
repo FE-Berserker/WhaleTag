@@ -126,7 +126,7 @@ export default function MediaLightbox({
     return () => {
       cancelled = true;
     };
-  }, [open, currentPath, current.name, isVideo, cachedUrl, loadIntoCache, t]);
+  }, [open, currentPath, current?.name, isVideo, cachedUrl, loadIntoCache, t]);
 
   // P1-3: preload ±1 images. The cache-hit fast path in the load effect
   // above means navigation into a preloaded slot shows instantly (no
@@ -138,11 +138,11 @@ export default function MediaLightbox({
   useEffect(() => {
     if (!open) return;
     const keep = new Set<string>();
-    for (const off of [-1, 0, 1]) {
+    for (const off of [0, -1, 1]) {
       const i = index + off;
       if (i >= 0 && i < playlist.length) {
         const e = playlist[i];
-        if (e) keep.add(e.path);
+        if (e && !isVideoFile(e.name)) keep.add(e.path);
       }
     }
     keepWindow(keep);
@@ -151,9 +151,6 @@ export default function MediaLightbox({
     // reported by the load effect, which shares the very same read.
     for (const path of keep) {
       if (cachedUrl(path)) continue;
-      const entry = playlist.find((e) => e.path === path);
-      if (!entry) continue;
-      if (isVideoFile(entry.name)) continue;
       void loadIntoCache(path).catch(() => {
         /* ignore — neighbor preload failures are non-fatal */
       });

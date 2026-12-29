@@ -1,3 +1,4 @@
+import { thumbKey } from '-/services/thumb-key';
 import { memo, useMemo, useState } from 'react';
 import {
   Box,
@@ -96,7 +97,7 @@ export function dayCellPropsEqual(prev: DayCellProps, next: DayCellProps): boole
 
   if (a.thumbCache !== b.thumbCache) {
     for (const entry of prev.entries) {
-      const key = `${entry.path}|${entry.modified}`;
+      const key = thumbKey(entry);
       if (a.thumbCache.get(key) !== b.thumbCache.get(key)) return false;
     }
   }

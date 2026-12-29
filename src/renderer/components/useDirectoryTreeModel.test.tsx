@@ -112,10 +112,12 @@ before(() => {
   cleanupDom = globalJsdom();
   injectMock('-/services/ipc-api', {
     ipcApi: {
-      listDirectory: (dirPath: string) => {
+      directorySnapshot: async (dirPath: string, options: unknown) => {
+        assert.deepEqual(options, { tree: true });
         calls.push(dirPath);
-        if (listDirectoryImpl) return listDirectoryImpl(dirPath);
-        return Promise.resolve([...(folders.get(dirPath) ?? [])]);
+        return JSON.stringify(listDirectoryImpl
+          ? await listDirectoryImpl(dirPath)
+          : folders.get(dirPath) ?? []);
       },
       onDirChanged: (cb: (ev: DirChangedEvent) => void) => {
         dirChangedListeners.push(cb);
@@ -217,6 +219,45 @@ const flush = (): Promise<void> =>
   }) as unknown as Promise<void>;
 
 describe('useDirectoryTreeModel', () => {
+  it('waits for the primary listing or visible tab, and keeps its expansion state', async () => {
+    const { result, rerender } = mount({ ...atRoot(), paused: true });
+    await flush();
+    assert.deepEqual(calls, []);
+    rerender(atRoot());
+    await rtl.waitFor(() => assert.ok(result.current.childrenByPath.has(ROOT)));
+    rtl.act(() => result.current.toggle(A));
+    await rtl.waitFor(() => assert.ok(result.current.childrenByPath.has(A)));
+    rerender({ ...atRoot(), paused: true });
+    calls = [];
+    rtl.act(() => refreshApi?.refreshTree());
+    await flush();
+    assert.deepEqual(calls, []);
+    rerender(atRoot());
+    await rtl.waitFor(() => assert.deepEqual([...calls].sort(), [ROOT, A]));
+    assert.ok(result.current.expanded.has(A));
+  });
+
+  it('defers collapsed branches including their expanded descendants until revealed', async () => {
+    const { result } = mount(atRoot());
+    await rtl.waitFor(() => assert.ok(result.current.childrenByPath.has(ROOT)));
+    for (const dirPath of [A, X]) {
+      rtl.act(() => result.current.toggle(dirPath));
+      await rtl.waitFor(() => assert.ok(result.current.childrenByPath.has(dirPath)));
+    }
+    rtl.act(() => result.current.toggle(A));
+    folders.set(X, [file(X, 'fresh.txt')]);
+    calls = [];
+    rtl.act(() => refreshApi?.refreshTree());
+    await rtl.waitFor(() => assert.equal(listed(ROOT), 1));
+    assert.deepEqual(calls, [ROOT]);
+    rtl.act(() => result.current.toggle(A));
+    await rtl.waitFor(() =>
+      assert.deepEqual(names(result.current.childrenByPath.get(X)), ['fresh.txt'])
+    );
+    assert.equal(listed(A), 1);
+    assert.equal(listed(X), 1);
+  });
+
   it('lists the root once on mount and a folder only when it is first expanded', async () => {
     const { result } = mount(atRoot());
     await rtl.waitFor(() => assert.equal(result.current.childrenByPath.get(ROOT)?.length, 3));
@@ -340,7 +381,7 @@ describe('useDirectoryTreeModel', () => {
     });
   });
 
-  it('refreshTree(path) re-reads one folder; refreshTree() re-reads every loaded folder', async () => {
+  it('refreshTree(path) re-reads one folder; refreshTree() re-reads visible branches', async () => {
     const { result } = mount(atRoot());
     await rtl.waitFor(() => assert.equal(result.current.childrenByPath.get(ROOT)?.length, 3));
     rtl.act(() => result.current.toggle(A));

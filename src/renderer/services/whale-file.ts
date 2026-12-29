@@ -35,12 +35,12 @@ export class WhaleFileHttpError extends Error {
  * Rejects with a {@link WhaleFileHttpError} when the main process refused
  * (outside every location, protected app data) or the file is gone.
  */
-export async function fetchWhaleFileBlob(filePath: string): Promise<Blob> {
+export async function fetchWhaleFileBlob(filePath: string, signal?: AbortSignal): Promise<Blob> {
   // Relative or malformed paths have no URL at all (UNC hosts with odd
   // characters, for one); report that the same way as a refused read.
   const url = encodeWhaleFileUrl(filePath);
   if (!url) throw new WhaleFileHttpError(0, filePath);
-  const response = await fetch(url);
+  const response = await fetch(url, { signal });
   if (!response.ok) {
     // Drain the (small) error body so the stream is not left dangling.
     await response.text().catch(() => undefined);

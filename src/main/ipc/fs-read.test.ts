@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { promises as fsp } from 'fs';
+import { promises as fsp, realpathSync } from 'fs';
+import type { DirEntry } from '../../shared/ipc-types';
 import { createRequire } from 'module';
 import os from 'os';
 import path from 'path';
@@ -50,16 +51,16 @@ function registerHandlers(): Map<string, Handler> {
   return handlers;
 }
 
-describe('fs:readFileBase64', () => {
+describe('file read and listing IPC', () => {
   let handlers: Map<string, Handler>;
   let root: string;
   let outside: string;
 
   beforeEach(async () => {
-    const scratch = await fsp.mkdtemp(path.join(os.tmpdir(), 'whale-fs-read64-'));
+    const scratch = await fsp.mkdtemp(path.join(realpathSync.native(os.tmpdir()), 'whale-fs-read64-'));
     root = await fsp.realpath(scratch);
     outside = await fsp.realpath(
-      await fsp.mkdtemp(path.join(os.tmpdir(), 'whale-fs-read64-outside-'))
+      await fsp.mkdtemp(path.join(realpathSync.native(os.tmpdir()), 'whale-fs-read64-outside-'))
     );
     setAllowedRoots([root]);
     handlers = registerHandlers();
@@ -78,6 +79,29 @@ describe('fs:readFileBase64', () => {
       fsp.rm(root, { recursive: true, force: true }),
       fsp.rm(outside, { recursive: true, force: true }),
     ]);
+  });
+
+  it('forces a fresh recursive scan after a nested edit without a root mtime change', async () => {
+    await fsp.mkdir(path.join(root, '.whale'));
+    await fsp.mkdir(path.join(root, '.hidden'));
+    const child = path.join(root, 'sub');
+    await fsp.mkdir(child);
+    const list = handlers.get('fs:listDirectoryRecursive')!;
+    const read = async (force = false, showHiddenFiles = false) => {
+      const result = await list({}, root, { maxDepth: 2, force, showHiddenFiles }) as DirEntry[];
+      return result.map((entry) => entry.name);
+    };
+    assert.deepEqual(await read(), ['sub']);
+    assert.ok((await read(false, true)).includes('.hidden'));
+    const before = (await fsp.stat(root)).mtimeMs;
+    await fsp.writeFile(path.join(child, 'new.txt'), 'new');
+    assert.equal((await fsp.stat(root)).mtimeMs, before);
+    assert.deepEqual(await read(true), ['sub', 'new.txt']);
+    assert.deepEqual(await read(), ['sub', 'new.txt']);
+    await assert.rejects(async () => list({}, outside, { force: true }), /Refused/);
+    await assert.rejects(
+      async () => handlers.get('fs:listDirectory')!({}, outside, { tree: true }), /Refused/
+    );
   });
 
   it('returns canonical base64 as one string, never a byte array', async () => {

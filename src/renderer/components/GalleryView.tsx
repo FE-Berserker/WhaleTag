@@ -17,6 +17,7 @@ import type { DirEntry } from '../../shared/ipc-types';
 import type { TagGroup } from '../domain/tag-library';
 import { mediaPlaylist } from '../domain/gallery';
 import GalleryCell from './GalleryCell';
+import type { SelectionSubscription } from './file-list/useFileListSelection';
 import { useFocusIndexStore } from './focus-store';
 
 // Stable fallbacks: GalleryCellData requires both containers, but FileList may
@@ -31,6 +32,7 @@ interface GalleryViewProps {
   thumbCache: Map<string, string>;
   entrySize: number;
   selected?: Set<string>;
+  subscribeSelection?: SelectionSubscription;
   /**
    * Modifier-aware select callback so FileList can apply the same multi-select
    * semantics as list/grid (Ctrl/Cmd toggles single, Shift extends from anchor).
@@ -69,6 +71,7 @@ export default function GalleryView({
   thumbCache,
   entrySize,
   selected,
+  subscribeSelection,
   onSelect,
   onOpen,
   tagsByName,
@@ -239,6 +242,7 @@ export default function GalleryView({
       // this memo a fresh identity, which react-window's per-cell shallow
       // compare read as "selection changed" for every tile.
       selected: selected ?? EMPTY_SELECTED,
+      subscribeSelection,
       onSelect,
       onOpen,
       onDropTag,
@@ -258,6 +262,7 @@ export default function GalleryView({
       tagColors,
       groups,
       selected,
+      subscribeSelection,
       onSelect,
       onOpen,
       onDropTag,

@@ -367,7 +367,7 @@ export async function buildFulltextIndex(
   // link would have the folder created (and the index written) elsewhere.
   assertRealMetaPath(rootPath, path.join(rootPath, META_DIR));
   await fsp.mkdir(path.join(rootPath, META_DIR), { recursive: true });
-  // prior is path → mtime ONLY (no content). Unchanged files' content stays in
+  // prior holds signatures only. Unchanged files' content stays in
   // the DB and is never loaded into JS memory — that is the win over the old
   // DELETE-all + re-INSERT-all strategy, which had to carry every document body.
   const prior = fulltextPrior(rootPath);
@@ -379,8 +379,8 @@ export async function buildFulltextIndex(
 
   // Flush DURING the walk so a first build never accumulates every document
   // body. All producers apply backpressure at the high-water mark, and only
-  // one batch is in SQLite at a time. insertFulltext performs delete+insert in
-  // one transaction, so changed rows cannot be lost between separate phases.
+  // one batch is in SQLite at a time. The worker serializes builds per root,
+  // so prior + the paths already scheduled here cover every existing row.
   let activeUpsertFlush: Promise<void> | null = null;
   let upsertFailure: unknown = null;
   async function flushUpserts(force = false): Promise<void> {
@@ -398,7 +398,12 @@ export async function buildFulltextIndex(
         continue;
       }
       const batch = upserts.splice(0, FULLTEXT_UPSERT_BATCH);
-      const write = insertFulltext(rootPath, batch);
+      const fresh = new Set<string>();
+      for (const { path } of batch) {
+        if (!prior.has(path) && !seen.has(path)) fresh.add(path);
+        seen.add(path);
+      }
+      const write = insertFulltext(rootPath, batch, fresh);
       activeUpsertFlush = write;
       try {
         await write;
@@ -500,7 +505,6 @@ export async function buildFulltextIndex(
           size: stat.size,
           content: extracted.text,
         });
-        seen.add(rel);
         count += 1;
         onProgress?.(count);
         if (upserts.length >= FULLTEXT_UPSERT_BATCH) await flushUpserts();

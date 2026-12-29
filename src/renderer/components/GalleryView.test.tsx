@@ -18,7 +18,11 @@ import globalJsdom from 'global-jsdom';
 import { before, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import type { KeyboardEvent } from 'react';
-import { render, fireEvent, cleanup } from '@testing-library/react';
+type TestingLibrary = typeof import('@testing-library/react');
+let render: TestingLibrary['render'];
+let fireEvent: TestingLibrary['fireEvent'];
+let cleanup: TestingLibrary['cleanup'];
+let act: TestingLibrary['act'];
 import { I18nextProvider, initReactI18next } from 'react-i18next';
 import { Provider } from 'react-redux';
 import { createStore } from 'redux';
@@ -86,7 +90,9 @@ function makeProps(entries: DirEntry[], selected: Set<string> = new Set(), spies
 }
 
 function renderGallery(
-  props: ReturnType<typeof makeProps>,
+  props: ReturnType<typeof makeProps> & {
+    subscribeSelection?: (notify: () => void) => () => void;
+  },
   onParentKeyDown?: (e: KeyboardEvent<HTMLDivElement>) => void
 ) {
   const tree = (
@@ -119,6 +125,7 @@ const STUB_STORE = createStore(() => ({
 
 before(async () => {
   globalJsdom();
+  ({ render, fireEvent, cleanup, act } = await import('@testing-library/react'));
 
   await i18next.use(initReactI18next).init({
     resources: {
@@ -177,6 +184,34 @@ before(async () => {
 // on a media entry below.
 // ---------------------------------------------------------------------
 describe('GalleryView #1: smoke render', () => {
+  it('refreshes the selected mark when only the live set changes', () => {
+    cleanup();
+    const item = entry('a.png');
+    const props = makeProps([item]);
+    const listeners = new Set<() => void>();
+    const view = renderGallery({
+      ...props,
+      subscribeSelection: (notify) => {
+        listeners.add(notify);
+        return () => { listeners.delete(notify); };
+      },
+    });
+    const tile = view.getByTestId('gallery-tile');
+    assert.equal(tile.dataset.selected, 'false');
+    act(() => {
+      props.selected.add(item.path);
+      listeners.forEach((notify) => notify());
+    });
+    assert.equal(tile.dataset.selected, 'true');
+    act(() => {
+      props.selected.clear();
+      listeners.forEach((notify) => notify());
+    });
+    assert.equal(tile.dataset.selected, 'false');
+    view.unmount();
+    assert.equal(listeners.size, 0);
+  });
+
   it('renders media entries as tiles inside the role="grid" container', () => {
     cleanup();
     const props = makeProps([

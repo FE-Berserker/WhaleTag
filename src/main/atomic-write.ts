@@ -47,12 +47,13 @@ async function removeStaleTempsFor(
   filePath: string,
   scope: 'target' | 'directory'
 ): Promise<void> {
-  const key = canonicalPathKey(filePath);
   const dir = path.dirname(filePath);
-  const directoryKey = canonicalPathKey(dir);
-  if (scope === 'directory' ? sweptDirectories.has(directoryKey) : sweptTargets.has(key)) {
-    return;
-  }
+  // A thumbnail batch shares the directory sweep. Avoid resolving each
+  // not-yet-created output (and its parent) again for the unused target key.
+  const directory = scope === 'directory';
+  const swept = directory ? sweptDirectories : sweptTargets;
+  const key = canonicalPathKey(directory ? dir : filePath);
+  if (swept.has(key)) return;
   const base = path.basename(filePath);
   try {
     const entries = await fsp.readdir(dir);
@@ -82,8 +83,7 @@ async function removeStaleTempsFor(
         })
         .map((entry) => fsp.rm(path.join(dir, entry), { force: true }))
     );
-    if (scope === 'directory') sweptDirectories.add(directoryKey);
-    else sweptTargets.add(key);
+    swept.add(key);
   } catch {
     // Directory may not exist or be unreadable; ignore. The actual write will
     // surface any real permission problem.

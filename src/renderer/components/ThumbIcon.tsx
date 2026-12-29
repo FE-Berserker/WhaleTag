@@ -1,9 +1,10 @@
-import { memo, useEffect, useRef, useState } from 'react';
+import { thumbKey } from '-/services/thumb-key';
+import { memo, useLayoutEffect, useRef, useState } from 'react';
 import { Box, Skeleton } from '@mui/material';
 import FolderIcon from '@mui/icons-material/Folder';
 
 import type { DirEntry } from '../../shared/ipc-types';
-import { isThumbnailable } from '../../shared/whale-meta';
+import { thumbKindOf } from '../../shared/whale-meta';
 import { ipcApi } from '-/services/ipc-api';
 import { enqueueThumbLoad, cancelThumbLoad } from '-/services/thumb-load-queue';
 import { observeThumbVisibility } from '-/services/thumb-visibility';
@@ -19,20 +20,14 @@ export const THUMB_CACHE_LIMIT = 800;
 /**
  * Renders a file's thumbnail (image/video/pdf/office files) or a folder/file
  * glyph at `size` px. Loads the thumbnail lazily on mount; the data URL is
- * cached in `thumbCache` (keyed by `${path}|${modified}`) so a cell re-mounting
+ * cached by path, modification time and size so a cell re-mounting
  * during scroll doesn't re-read from disk.
  *
  * Shared by the list rows (small, 40px) and the grid cells (entrySize). The
  * cache is owned by the parent (`FileList`) and cleared on directory change.
  *
- * P0-1 / P0-6 (gallery + list/grid shared): the actual `loadThumbnail` /
- * `generateThumbnail` IPC is gated by an IntersectionObserver. Off-screen
- * thumbs don't issue IPC at all; thumbs that scroll into view run through
- * a shared FIFO queue capped at 4 concurrent loads (see
- * `thumb-load-queue.ts`). Result on a 10k-entry directory: opening it shows
- * skeleton placeholders for off-screen cells, then fills them in as the
- * user scrolls (or pre-fills a viewport-margin lookahead so the visible
- * area appears instantly). No more "freeze for 5s on mount".
+ * Lists and grids schedule visible cells first, then a small lookahead.
+ * Other views share one IntersectionObserver.
  */
 function ThumbIconBase({
   entry,
@@ -49,29 +44,22 @@ function ThumbIconBase({
   /** How the thumbnail image should fill its box. */
   objectFit?: 'cover' | 'contain';
 }) {
-  const canThumb = !entry.isDirectory && isThumbnailable(entry.name);
+  const kind = entry.isDirectory ? null : thumbKindOf(entry.name);
+  const canThumb = kind !== null;
 
-  const cacheKey = `${entry.path}|${entry.modified}`;
-  const [dataUrl, setDataUrl] = useState<string | null>(
-    () => thumbCache.get(cacheKey) ?? null
-  );
-  // Whether the lazy load has finished (regardless of result). Lets a file that
-  // genuinely has no thumbnail (e.g. a corrupt image) fall back to a type
-  // glyph instead of an endless loading skeleton.
-  const [loaded, setLoaded] = useState<boolean>(() => thumbCache.has(cacheKey));
+  const cacheKey = thumbKey(entry);
+  // A recycled row must never display the last entry's image, including the
+  // render before the old effect is cleaned up. A failed load is local to
+  // this key and falls back to a glyph; it is never put in the shared cache.
+  const [result, setResult] = useState<{ key: string; url: string | null }>();
+  const cached = thumbCache.get(cacheKey);
+  const loaded = cached !== undefined || result?.key === cacheKey;
+  const dataUrl = cached ?? (result?.key === cacheKey ? result.url : null);
 
-  // P0-1: gate the actual load on visibility. `rootRef` wraps the rendered
-  // glyph / image / skeleton — anything is fine, IntersectionObserver just
-  // needs the bounding box. We keep the ref attached to a stable wrapper
-  // so the observer survives content swaps (skeleton → img).
+  // A stable wrapper lets the visibility tracker survive content swaps.
   const rootRef = useRef<HTMLDivElement | null>(null);
-  // The component may be recycled for a different entry without unmounting
-  // (grid/list cells without a React key). Track which entry the current
-  // state belongs to so a switch can't show the previous thumbnail or skip
-  // the skeleton because `loaded` was already true.
-  const stateKeyRef = useRef(cacheKey);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     // Non-thumbnailable files render the glyph immediately — no IPC, no
     // observer needed. Directories DO load (their thumbnail is lazily
     // generated from the first thumbnailable file inside, see `doLoad`), so
@@ -81,32 +69,20 @@ function ThumbIconBase({
     const el = rootRef.current;
     if (!el) return undefined;
 
-    // Recycled cell, new entry: drop the previous entry's image/status before
-    // the cache fast path below can reuse them.
-    if (stateKeyRef.current !== cacheKey) {
-      stateKeyRef.current = cacheKey;
-      setDataUrl(null);
-      setLoaded(false);
-    }
-
-    // Synchronous cache fast path: if the parent cache already has the data
-    // URL, mirror it into state and skip the observer entirely. This is the
-    // common case when re-mounting during scroll.
-    const cached = thumbCache.get(cacheKey);
-    if (cached) {
-      // Always assign: after a recycled-cell reset `dataUrl` is null, and
-      // comparing against this effect closure's stale value could skip the
-      // update when two entries share the same cached URL (identical folder
-      // thumbnails), leaving the image permanently blank.
-      setDataUrl(cached);
-      setLoaded(true);
+    // Retain the visible result even if a later scroll evicts its cache entry.
+    const hit = thumbCache.get(cacheKey);
+    if (hit) {
+      setResult({ key: cacheKey, url: hit });
       return undefined;
     }
 
-    let observed = true;
+    let observed = false;
+    let running = false;
+    let complete = false;
 
     const doLoad = async (): Promise<void> => {
-      if (!observed) return;
+      if (!observed || running || complete) return;
+      running = true;
       let url: string | null;
       try {
         if (entry.isDirectory) {
@@ -117,9 +93,10 @@ function ThumbIconBase({
           url = await ipcApi.getThumbnail(entry.path);
         }
         if (!observed) return; // scrolled away / unmounted mid-load
-        if (url) {
+        complete = !!url;
+        if (url && !entry.metadataPending) {
           // Bounded insertion order: the shared cache is keyed by
-          // `path|modified` and cleared only on directory change, so a long
+          // source path, timestamp and size and cleared only on directory change, so a long
           // scroll through a photo folder used to retain every data URL
           // (~10-20 KB each) for the rest of the session — tens of MB after a
           // few thousand images. Evict the oldest entry once the cap is hit.
@@ -129,37 +106,24 @@ function ThumbIconBase({
           }
           thumbCache.set(cacheKey, url);
         }
-        setDataUrl(url ?? null);
+        setResult({ key: cacheKey, url: url ?? null });
       } catch {
         // A removed root, junction target, or decode/IO failure must not become
         // an unhandled rejection. Fall back to the type/folder icon; do not
         // cache the failure so a later visible mount can retry.
-        if (observed) setDataUrl(null);
+        if (observed) setResult({ key: cacheKey, url: null });
       } finally {
-        if (observed) setLoaded(true);
+        running = false;
       }
     };
 
-    // Visibility — only run `doLoad` when the cell scrolls into view (with a
-    // 200px lookahead so the visible viewport fills without a flash). All
-    // cells share one IntersectionObserver (thumb-visibility.ts).
-    // `observed` is a state-machine flag: true while the cell is (or just
-    // re-entered) the viewport, false after it leaves. doLoad's two guards
-    // ignore late results from in-flight loads whose cell has since been
-    // recycled to a different entry. Important: `observed` must be reset
-    // back to true on every "in view" event — otherwise a cell that briefly
-    // scrolls out of the viewport (e.g. user swipes past it) ends up with
-    // observed=false for the rest of its lifetime, and every subsequent
-    // re-entry hits the first `if (!observed) return;` guard and never
-    // issues IPC. The visible symptom is a row of gray Skeleton tiles that
-    // never fill in as the user scrolls back over them.
-    const detach = observeThumbVisibility(el, (visible) => {
-      if (visible) {
-        observed = true;
-        enqueueThumbLoad(cacheKey, doLoad);
-      } else {
-        cancelThumbLoad(cacheKey);
-        observed = false;
+    // Moving from lookahead into view promotes a pending task. Neither
+    // promotion nor re-entry starts a second copy of a running request.
+    const detach = observeThumbVisibility(el, (visible, prefetch) => {
+      observed = visible;
+      if (!visible) cancelThumbLoad(cacheKey);
+      else if (!running && !complete) {
+        enqueueThumbLoad(cacheKey, doLoad, { prefetch, image: kind === 'image' });
       }
     });
 
@@ -193,7 +157,6 @@ function ThumbIconBase({
           <img
             src={dataUrlValue}
             alt=""
-            loading="lazy"
             style={{
               width: size,
               height: size,
@@ -239,7 +202,6 @@ function ThumbIconBase({
         <img
           src={dataUrlValue}
           alt=""
-          loading="lazy"
           style={{
             width: size,
             height: size,

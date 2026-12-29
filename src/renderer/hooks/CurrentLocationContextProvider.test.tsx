@@ -3,7 +3,11 @@ import globalJsdom from 'global-jsdom';
 import { after, afterEach, before, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'module';
-import { act, cleanup, render, waitFor } from '@testing-library/react';
+type TestingLibrary = typeof import('@testing-library/react');
+let act: TestingLibrary['act'];
+let cleanup: TestingLibrary['cleanup'];
+let render: TestingLibrary['render'];
+let waitFor: TestingLibrary['waitFor'];
 import type { WhaleLocation } from '../../shared/ipc-types';
 import type { CurrentLocationContextValue } from './CurrentLocationContextProvider';
 
@@ -60,8 +64,9 @@ function renderProvider() {
   );
 }
 
-before(() => {
+before(async () => {
   cleanupDom = globalJsdom();
+  ({ act, cleanup, render, waitFor } = await import('@testing-library/react'));
   injectMock('-/services/ipc-api', {
     ipcApi: {
       parentDir: (dirPath: string) => parentDirImpl(dirPath),
@@ -114,6 +119,21 @@ after(() => {
 });
 
 describe('CurrentLocationContextProvider navigation history', () => {
+  it('repeats a same-folder reveal without duplicating history or replaying on Back', () => {
+    renderProvider();
+    act(() => observed?.navigateTo('/root/a', '/root/a/file.txt'));
+    const first = observed?.reveal;
+    assert.equal(first?.path, '/root/a/file.txt');
+    act(() => observed?.navigateToInLocation(LOCATION.id, '/root/a', '/root/a/file.txt'));
+    assert.notEqual(observed?.reveal, first);
+    act(() => observed?.goBack());
+    assert.equal(observed?.currentDirectoryPath, ROOT);
+    assert.equal(observed?.reveal, undefined);
+    act(() => observed?.goForward());
+    assert.equal(observed?.currentDirectoryPath, '/root/a');
+    assert.equal(observed?.reveal, undefined);
+  });
+
   it('records both directories when two navigations land in one render', async () => {
     renderProvider();
     await waitFor(() => assert.equal(observed?.currentDirectoryPath, ROOT));

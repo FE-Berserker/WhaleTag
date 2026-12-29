@@ -10,9 +10,9 @@
  * and on a 4K monitor with a wide tray open the per-frame render budget is
  * blown out by IPC replies.
  *
- * P0-1 fix: cap concurrent thumbnail loads at `MAX_CONCURRENT = 4` (matches
- * the sharp worker pool size we use elsewhere). New requests wait in a FIFO
- * queue; tasks for the same `key` are de-duped so re-mounting / scrolling
+ * Four general slots plus two for visible raster images, allowing the
+ * four encoders to overlap disk commits. Visible cells take priority
+ * over lookahead, FIFO within a priority. Equal keys are de-duped so scrolling
  * back and forth doesn't re-trigger the same load. Cancelled (out-of-view)
  * keys are dropped from the queue so a fast scroll never kicks off stale
  * work.
@@ -29,10 +29,13 @@
  */
 
 const MAX_CONCURRENT = 4;
+const MAX_PIPELINE = 6;
 
 interface Task {
   /** Cache key — usually `${entry.path}|${entry.modified}`. */
   key: string;
+  prefetch: boolean;
+  image: boolean;
   /** The actual load work; must be idempotent and self-cancel via the caller's flag. */
   run: () => Promise<void>;
 }
@@ -57,8 +60,12 @@ function reportTaskFailure(key: string, error: unknown): void {
  * cancel, task completion) so the queue self-drains without a timer.
  */
 function pump(): void {
-  while (active < MAX_CONCURRENT && queue.length > 0) {
-    const task = queue.shift() as Task;
+  while (active < MAX_PIPELINE && queue.length > 0) {
+    const visible = queue.findIndex((item) =>
+      !item.prefetch && (active < MAX_CONCURRENT || item.image));
+    // Limit speculative work to one worker, leaving capacity for a reversal.
+    if (visible < 0 && active > 0) return;
+    const [task] = queue.splice(Math.max(0, visible), 1);
     active += 1;
     runningKeys.add(task.key);
     // The `void` here means we don't await — the caller's `run` resolves on
@@ -90,15 +97,17 @@ function pump(): void {
  * scroll-in interactions from queuing duplicates. If the key is currently
  * running, keep its latest re-request as a follow-up instead of dropping it.
  */
-export function enqueueThumbLoad(key: string, run: () => Promise<void>): void {
+export function enqueueThumbLoad(
+  key: string, run: () => Promise<void>, { prefetch = false, image = false } = {}
+): void {
   if (runningKeys.has(key)) {
-    followUps.set(key, { key, run });
+    followUps.set(key, { key, run, prefetch, image });
     return;
   }
   for (let i = queue.length - 1; i >= 0; i -= 1) {
     if (queue[i].key === key) queue.splice(i, 1);
   }
-  queue.push({ key, run });
+  queue.push({ key, run, prefetch, image });
   pump();
 }
 

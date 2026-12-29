@@ -3,6 +3,7 @@ import type { DirEntry } from '../../shared/ipc-types';
 import type { TagGroup } from '../domain/tag-library';
 import type { FileDragItem } from '../services/dnd';
 import type { FocusIndexStore } from './focus-store';
+import type { SelectionSubscription } from './file-list/useFileListSelection';
 
 /**
  * Build the drag payload at drag-start time, not at render time. FileList
@@ -31,7 +32,7 @@ export function buildFileDragItem(
 
 /**
  * Everything a single file cell needs to render and act — shared by the list
- * `Row` (react-window `List`) and the grid `GridCell` (react-window `Grid`).
+ * `Row` (recycled by VirtualFileList) and the grid `GridCell` (react-window `Grid`).
  * `FileList` owns all the state and handlers and passes this bag down verbatim,
  * so the two views stay behavior-identical (selection, tagging, context menus).
  */
@@ -60,6 +61,7 @@ export interface FileCellData {
   /** Thumbnail data-URL cache (`${path}|${modified}` -> url); see ThumbIcon. */
   thumbCache: Map<string, string>;
   isSelected: (entry: DirEntry) => boolean;
+  subscribeSelection?: SelectionSubscription;
   /**
    * H.23 P0-4: stable Set of currently-selected entry paths. Mutated by the
    * parent (FileList) and forwarded to each row so they don't have to

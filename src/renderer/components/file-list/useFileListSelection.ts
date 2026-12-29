@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import type { MutableRefObject } from 'react';
 
 import type { DirEntry } from '../../../shared/ipc-types';
@@ -9,6 +9,19 @@ import {
 
 /** Tri-state for the list header's select-all checkbox. */
 export type SelectAllState = 'checked' | 'indeterminate' | 'unchecked';
+
+export type SelectionSubscription = (listener: () => void) => () => void;
+const noSubscription: SelectionSubscription = () => () => undefined;
+
+/** React compares one boolean per mounted cell, including recycled grid slots. */
+export function useCellSelected(
+  entry: DirEntry | undefined,
+  isSelected: (entry: DirEntry) => boolean,
+  subscribe: SelectionSubscription = noSubscription
+): boolean {
+  const read = () => !!entry && isSelected(entry);
+  return useSyncExternalStore(subscribe, read, read);
+}
 
 /**
  * Selection + keyboard-focus state extracted from `FileList` (P2 FileList
@@ -26,6 +39,7 @@ export interface FileListSelection {
   /** Back-compat shim used by `useListCommands`: updater over the live ref. */
   setSelected: (updater: (prev: Set<string>) => Set<string>) => void;
   isSelected: (entry: DirEntry) => boolean;
+  subscribeSelection: SelectionSubscription;
   /** Visible entries that are selected (kept in `visible` order). */
   selectedEntries: DirEntry[];
   selectAllState: SelectAllState;
@@ -52,6 +66,10 @@ export interface FileListSelection {
 }
 
 export interface UseFileListSelectionOptions {
+  /** List and grid cells subscribe individually. Other views use the revision. */
+  virtualized?: boolean;
+  /** Reuse the path index already built by useVisibleEntries. */
+  entryIndex?: (path: string) => number;
   /** Current visible (post tag-filter), sorted entries. */
   visible: DirEntry[];
   /** Selection is scoped to the directory it was made in. */
@@ -66,15 +84,22 @@ export interface UseFileListSelectionOptions {
 
 export function useFileListSelection({
   visible,
+  virtualized = false,
+  entryIndex,
   currentDirectoryPath,
   ensureTrayVisible,
 }: UseFileListSelectionOptions): FileListSelection {
   const selectedPathsRef = useRef<Set<string>>(new Set());
   const [selectedTick, setSelectedTick] = useState(0);
-  const bumpSelection = useCallback(
-    () => setSelectedTick((x) => (x + 1) & 0xffff),
-    []
-  );
+  const listeners = useRef(new Set<() => void>());
+  const subscribeSelection = useCallback<SelectionSubscription>((listener) => {
+    listeners.current.add(listener);
+    return () => { listeners.current.delete(listener); };
+  }, []);
+  const bumpSelection = useCallback(() => {
+    setSelectedTick((x) => (x + 1) & 0xffff);
+    for (const listener of [...listeners.current]) listener();
+  }, []);
 
   // H.23 P1-1 keyboard navigation: focusIndex is the row index the user is
   // currently focused on (via ↑↓ / Home / End / click). Row visuals + the
@@ -104,26 +129,24 @@ export function useFileListSelection({
     // counter that tells this memo the Set changed. Read it so the dependency
     // is real (exhaustive-deps otherwise flags it as unnecessary).
     void selectedTick;
-    return visible.filter((e) => selectedPathsRef.current.has(e.path));
-  }, [visible, selectedTick]);
+    const selected = selectedPathsRef.current;
+    if (!selected.size) return [];
+    if (entryIndex && selected.size === 1) {
+      const [path] = selected;
+      const index = entryIndex(path);
+      return index < 0 ? [] : [visible[index]];
+    }
+    return visible.filter((e) => selected.has(e.path));
+  }, [visible, entryIndex, selectedTick]);
 
-  // `isSelected` reads the mutated-in-place selection ref (P0-3), but its
-  // identity is keyed on `selectedTick` deliberately: react-window v2 already
-  // memoizes each row with a shallow-compare, so a selection change must flip
-  // SOME cellData field's identity to make rows re-render and re-evaluate
-  // `isSelected(entry)`. Without `selectedTick` here the callback would be
-  // stable forever and checkboxes would go stale. (This replaces the prior
-  // hand-written `arePropsEqual` + in-body `React.memo` layer, which was both
-  // redundant with react-window's built-in memo and broken — see F1/F4 in the
-  // H.23 review.)
+  // Non-virtualized perspectives still rely on a changed data bag.
+  const revision = virtualized ? 0 : selectedTick;
   const isSelected = useCallback(
     (entry: DirEntry) => {
-      // See `selectedEntries`: `selectedTick` is read to keep this callback's
-      // identity keyed on the selection revision while the Set stays in a ref.
-      void selectedTick;
+      void revision;
       return selectedPathsRef.current.has(entry.path);
     },
-    [selectedTick]
+    [revision]
   );
 
   // Anchor row for Shift range-selection (the last row toggled without Shift).
@@ -160,9 +183,9 @@ export function useFileListSelection({
       let mutated = false;
       const anchorPath = selectAnchorPathRef.current;
       const anchorIndex =
-        anchorPath === null
+        !mods.shift || anchorPath === null
           ? -1
-          : visible.findIndex((e) => e.path === anchorPath);
+          : entryIndex?.(anchorPath) ?? visible.findIndex((e) => e.path === anchorPath);
       if (mods.shift && anchorIndex >= 0) {
         // Both bounds are valid indices of the CURRENT `visible` list.
         const [lo, hi] =
@@ -191,7 +214,7 @@ export function useFileListSelection({
       }
       if (mutated) bumpSelection();
     },
-    [visible, ensureTrayVisible, setFocusIndex, bumpSelection]
+    [visible, entryIndex, ensureTrayVisible, setFocusIndex, bumpSelection]
   );
 
   const clearSelection = useCallback(() => {
@@ -214,17 +237,9 @@ export function useFileListSelection({
   // CURRENT `visible` array so the header always reflects what the user sees
   // (post-filter / post-search). Comparing Set size to visible.length was wrong
   // whenever the previous folder contributed extra selected paths.
-  const selectAllState = useMemo<SelectAllState>(() => {
-    // Selection lives in a mutated ref; the tick is what invalidates this.
-    void selectedTick;
-    if (visible.length === 0) return 'unchecked';
-    let selectedVisible = 0;
-    for (const e of visible) {
-      if (selectedPathsRef.current.has(e.path)) selectedVisible += 1;
-    }
-    if (selectedVisible === 0) return 'unchecked';
-    return selectedVisible === visible.length ? 'checked' : 'indeterminate';
-  }, [visible, selectedTick]);
+  const selectAllState: SelectAllState = selectedEntries.length === 0
+    ? 'unchecked'
+    : selectedEntries.length === visible.length ? 'checked' : 'indeterminate';
 
   const toggleSelectAll = useCallback(() => {
     if (selectAllState === 'checked') {
@@ -253,6 +268,7 @@ export function useFileListSelection({
     bumpSelection,
     setSelected,
     isSelected,
+    subscribeSelection,
     selectedEntries,
     selectAllState,
     toggleSelectAll,

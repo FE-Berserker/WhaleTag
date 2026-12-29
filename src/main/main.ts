@@ -15,6 +15,7 @@ import { registerIpcHandlers } from './ipc';
 // first IPC request and torn down on app quit — graceful `shutdown` op first
 // (WAL checkpoint), then best-effort kill.
 import { killIndexWorker, shutdownIndexWorker, subscribe as subscribeIndexWorker } from './index-worker-host';
+import { stopDirectoryWorker } from './directory-worker-host';
 import { setDirChangedBroadcast, closeAllWatchers } from './dir-watcher';
 // Thumbnail-render utilityProcess (pdf/font pure-JS CPU, docs/06 §8).
 // Lazy-spawned on the first pdf/font thumbnail; torn down here on app
@@ -32,7 +33,7 @@ import { initMcpServer, shutdownMcpServer } from './mcp/mcp-server';
 // The update logic + startup-delayed check + dev-mode short-circuit live in
 // this module; the `app:update-*` IPC bindings are in ipc/app.ts. See
 // docs/18-auto-update.md for the full flow.
-import { initAutoUpdater, scheduleStartupCheck } from './auto-update';
+import { scheduleStartupCheck } from './auto-update';
 import { buildMenu } from './menu';
 import {
   setProtectedDirs,
@@ -414,12 +415,7 @@ function bootstrap(): void {
       if (!win.isDestroyed()) win.webContents.send('fs:dirChanged', ev);
     }
   });
-  // Application auto-update (electron-updater + GitHub Releases). Wire the
-  // `electron-updater` event bus into our local listener Set; the
-  // `app:update-*` IPC handlers (ipc/app.ts, registered with the other
-  // domains above) and the startup-delayed check piggyback on this. See
-  // docs/18-auto-update.md.
-  initAutoUpdater();
+  // Only arm the timer here. The updater loads on the first actual check.
   scheduleStartupCheck();
 
   // Local MCP server for external AI clients (disabled unless the user
@@ -473,6 +469,7 @@ function bootstrap(): void {
     void shutdownIndexWorker().finally(async () => {
       try {
         killIndexWorker();
+        stopDirectoryWorker();
         // Thumbnail-render utilityProcess (pdf/font); best-effort kill.
         killThumbWorker();
         // Folder-sharing PowerShell session host (docs/22 §3.6); best-effort kill.

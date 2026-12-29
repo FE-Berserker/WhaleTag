@@ -80,7 +80,10 @@ after(async () => {
 });
 
 describe('mcp-server lifecycle', () => {
-  it('starts stopped and reports no endpoint', () => {
+  it('boots disabled without loading the SDK or tool registry', async () => {
+    await mod.initMcpServer();
+    assert.equal(require.cache[require.resolve('./mcp-http')], undefined);
+    assert.equal(require.cache[require.resolve('./mcp-tools')], undefined);
     const status = mod.getMcpStatus();
     assert.equal(status.running, false);
     assert.equal(status.port, null);

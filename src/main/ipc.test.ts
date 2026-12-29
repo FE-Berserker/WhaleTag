@@ -666,6 +666,27 @@ describe('read-side allowedRoots guards', () => {
     await assert.rejects(async () => handler({}, os.tmpdir()), /Refused/);
   });
 
+  it('directory snapshots preserve listing details and the allowed-root boundary', async () => {
+    await fsp.writeFile(path.join(root, '测试-é.txt'), 'hello');
+    await fsp.writeFile(path.join(root, '.hidden'), 'private');
+    const snapshot = rig.ipcHandlers.get('fs:directorySnapshot')!;
+    const tags = rig.ipcHandlers.get('sidecar:directorySnapshot')!;
+    await assert.rejects(async () => tags({}, os.tmpdir(), '[]'), /Refused/);
+    await assert.rejects(async () => tags({}, root, '[42]'), /Invalid directory/);
+    assert.deepEqual(JSON.parse(await tags({}, root, '[]') as string), { sidecars: {}, issues: [] });
+    const list = rig.ipcHandlers.get('fs:listDirectory')!;
+    const delta = rig.ipcHandlers.get('fs:directoryChanges')!;
+    await assert.rejects(async () => delta({}, os.tmpdir(), ['test.txt'], false), /Refused/);
+    await assert.rejects(async () => delta({}, root, ['../test.txt'], false), /Invalid/);
+    for (const options of [{ tree: true }, { limit: 10, showHiddenFiles: false }]) {
+      const payload = await snapshot({}, root, options);
+      assert.equal(typeof payload, 'string');
+      assert.deepEqual(JSON.parse(payload as string), await list({}, root, options));
+      await assert.rejects(async () => snapshot({}, os.tmpdir(), options), /Refused/);
+    }
+    await assert.rejects(async () => snapshot({}, root, { limit: NaN }), /Invalid snapshot limit/);
+  });
+
   it('fs:listDirectoryRecursive refuses a root outside the locations', async () => {
     const handler = rig.ipcHandlers.get('fs:listDirectoryRecursive')!;
     await assert.rejects(
@@ -726,6 +747,8 @@ describe('read-side allowedRoots guards', () => {
     setAllowedRoots([]);
     for (const channel of [
       'fs:listDirectory',
+      'fs:directorySnapshot',
+      'fs:directoryChanges',
       'fs:listDirectoryRecursive',
       'folderMeta:read',
     ]) {

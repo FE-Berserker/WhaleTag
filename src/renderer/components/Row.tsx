@@ -1,17 +1,12 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
-import {
-  Checkbox,
-  ListItemButton,
-  ListItemIcon,
-  ListItemText,
-  TextField,
-  Typography,
-} from '@mui/material';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { TextField } from '@mui/material';
+import { FileSelectionBox } from './file-list/VirtualFileViewport';
 import type { RowComponentProps } from 'react-window';
 import { useDrop, useDrag } from 'react-dnd';
 import { usePeriodTagDialog } from './PeriodTagDialog';
 import { isImeComposing } from './ime-guard';
 import { useIsFocused } from './focus-store';
+import { useCellSelected } from './file-list/useFileListSelection';
 
 import type { DirEntry } from '../../shared/ipc-types';
 import {
@@ -42,39 +37,8 @@ const TAG_CHIPS_SX = { flex: 1 } as const;
 const ROW_THUMB_SIZE = 40;
 
 /**
- * Disable MUI ListItemButton's default hover / focus-visible / selected /
- * active backgrounds. Without this, the browser's focus-visible / active
- * state can stick on rows after the user moves to another row (especially
- * with virtual scrolling), leaving multiple rows highlighted. Row renders its
- * explicit focus + zebra states itself; these target MUI's root class to win
- * specificity. Hoisted so a row render does not rebuild six rule objects.
- */
-const LIST_ITEM_BUTTON_RESET_SX = {
-  '&.MuiListItemButton-root:hover': {
-    backgroundColor: 'transparent !important',
-  },
-  '&.MuiListItemButton-root:active': {
-    backgroundColor: 'transparent !important',
-  },
-  '&.MuiListItemButton-root:focus': {
-    backgroundColor: 'transparent !important',
-  },
-  '&.MuiListItemButton-root.Mui-focusVisible': {
-    backgroundColor: 'transparent !important',
-    outline: 'none',
-  },
-  '&.MuiListItemButton-root.Mui-selected': {
-    backgroundColor: 'transparent !important',
-  },
-  '&.MuiListItemButton-root.Mui-selected:hover': {
-    backgroundColor: 'transparent !important',
-  },
-} as const;
-
-/**
  * Renders one file/folder row inside the virtualized list. Receives the entire
- * `FileCellData` bag flattened as props (react-window v2 unpacks `rowProps`
- * into individual fields).
+ * `FileCellData` bag flattened as props from VirtualFileList's recycled slots.
  *
  * Drag: an entry can be dragged to a folder. If it is part of the current
  * selection, the whole selection moves; otherwise only the dragged entry.
@@ -142,13 +106,25 @@ export default function Row(props: RowComponentProps<FileCellData>) {
   );
 
   // H.23 P1-1: render a 2px primary outline + ring when this row is the
-  // keyboard-focused row, and call `.focus()` on its ListItemButton when
+  // keyboard-focused row, and call `.focus()` on the row element when
   // focusIndex changes to match — gives ↑↓ keyboard nav a visible cursor.
   // The ref also includes the drag/drop refs (combined below).
   const listItemRef = useRef<HTMLDivElement | null>(null);
   // Subscribed per row: only the row that loses the outline and the one that
   // gains it render when the cursor moves (see `focus-store.ts`).
   const isFocused = useIsFocused(focusStore, index);
+  const selected = useCellSelected(entry, isSelected, props.subscribeSelection);
+  // React restores the previously focused DOM node after mutation cleanup.
+  // Check it in the layout phase so Space cannot act on a recycled checkbox.
+  const lastPath = useRef(entry.path);
+  useLayoutEffect(() => {
+    if (lastPath.current === entry.path) return;
+    lastPath.current = entry.path;
+    const row = listItemRef.current;
+    if (row?.contains(document.activeElement)) {
+      row.closest<HTMLElement>('[role="list"]')?.focus({ preventScroll: true });
+    }
+  }, [entry.path]);
   useEffect(() => {
     if (isFocused) {
       // DOM `.focus()` moves the actual keyboard cursor. Without it the
@@ -156,7 +132,7 @@ export default function Row(props: RowComponentProps<FileCellData>) {
       // other selected row.
       listItemRef.current?.focus({ preventScroll: true });
     }
-  }, [isFocused]);
+  }, [isFocused, entry.path]);
 
   // Resolve the selection lazily when the drag begins. selectedPaths is mutated
   // in place by FileList; a render-time memo keyed by Set identity is stale.
@@ -164,7 +140,10 @@ export default function Row(props: RowComponentProps<FileCellData>) {
     () => ({
       type: DND_TYPE_FILE,
       item: () => buildFileDragItem(entry, selectedPaths, resolveEntry),
-      collect: (monitor) => ({ isDragging: monitor.isDragging() }),
+      collect: (monitor) => ({
+        // A source slot can now represent another file while dragging.
+        isDragging: monitor.isDragging() && monitor.getItem<FileDragItem>().paths.includes(entry.path),
+      }),
       canDrag: () => !readOnly,
     }),
     [entry, selectedPaths, resolveEntry, readOnly]
@@ -248,10 +227,29 @@ export default function Row(props: RowComponentProps<FileCellData>) {
     [dragRef, dropRef]
   );
 
+  const showSize = entry.isFile && !hiddenColumns.includes('size');
+  const showDate = !hiddenColumns.includes('modified');
+  const size = showSize
+    ? entry.metadataPending ? '…' : formatSize(entry.size)
+    : '';
+  const date = !showDate
+    ? ''
+    : entry.metadataPending ? '…' : formatDate(entry.modified, { mode: listDateFormat, t });
+  // Recycled rows often have identical displayed dates and sizes. Keep
+  // i18n interpolation off the scroll path when these labels don't change.
+  const sizeLabel = useMemo(
+    () => showSize ? t('cellSize', { size }) : undefined, [showSize, size, t]
+  );
+  const dateLabel = useMemo(
+    () => showDate ? t('cellModified', { date }) : undefined, [showDate, date, t]
+  );
   const dropActive = (isOver && canDrop) || (isOverFile && entry.isDirectory);
   return (
-    <ListItemButton
-      disableRipple
+    <div
+      {...props.ariaAttributes}
+      className="file-row"
+      data-zebra={listZebra && index % 2 === 0 ? 'true' : undefined}
+      data-drop={dropActive ? 'true' : undefined}
       ref={attachRowRefs}
       style={{
         ...style,
@@ -280,144 +278,68 @@ export default function Row(props: RowComponentProps<FileCellData>) {
       // name — the name column is noWrap-truncated, so hover is the only way
       // to read a long name (GridCell already does this).
       title={desc ?? entry.name}
-      sx={{
-        pl: 1,
-        py: 0,
-        boxSizing: 'border-box',
-        userSelect: 'none', // stop Shift-click from highlighting row text
-        // H.23 P2-1: even-indexed zebra stripe. `index % 2 === 0` paints the
-        // first, third, fifth, … row with a subtle tint. We deliberately
-        // do NOT paint the focus / drop-active outlines here — those
-        // expressions (below) override `bgcolor` with their own `action.hover`
-        // when active, so the visual hierarchy is drop > focus > zebra.
-        ...(listZebra &&
-          index % 2 === 0 &&
-          !isFocused &&
-          !dropActive && {
-            bgcolor: 'action.hover',
-          }),
-        // H.23 P1-1: keyboard-focus outline. Sized to match the drag-active
-        // outline (also 2px primary). Both can be on at once without
-        // double-rendering because they're mutually-exclusive styling.
-        ...(isFocused && !dropActive && {
-          outline: '2px solid',
-          outlineColor: 'primary.main',
-          outlineOffset: -2,
-          // focus row: outline only — no bgcolor tint. The previous
-          // 'action.hover' background read as a stuck grey shadow on the
-          // focused row; keep just the blue outline to mark keyboard focus.
-        }),
-        ...(dropActive && {
-          bgcolor: 'action.hover',
-        }),
-        ...LIST_ITEM_BUTTON_RESET_SX,
-      }}
     >
-      <Checkbox
-        size="small"
-        checked={isSelected(entry)}
-        // H.23 P2-6: screen-reader announcement for the row's selection box.
-        slotProps={{
-          input: { 'aria-label': t('selectFile', { name: entry.name }) },
-        }}
-        onClick={(e) => {
-          e.stopPropagation();
-          onSelectRow(index, {
-            shift: e.shiftKey,
-            toggle: e.ctrlKey || e.metaKey,
-          });
-        }}
-        sx={{ py: 0, mr: 0.5 }}
+      <FileSelectionBox
+        index={index}
+        selected={selected}
+        label={t('selectFile', { name: entry.name })}
+        onSelectRow={onSelectRow}
       />
-      <ListItemIcon
-        sx={{ minWidth: thumbSize + 8, justifyContent: 'center' }}
+      <div className="file-thumb" style={{ minWidth: thumbSize + 8 }}>
+        <ThumbIcon entry={entry} thumbCache={thumbCache} size={thumbSize} />
+      </div>
+      <div
+        className="file-name"
+        style={{ flex: '0 0 auto', width: hiddenColumns.includes('name') ? 0 : columnWidths.name }}
       >
-        <ThumbIcon
-          entry={entry}
-          thumbCache={thumbCache}
-          size={thumbSize}
-        />
-      </ListItemIcon>
-      <ListItemText
-        primary={
-          // H.23 P1-4: swap the static name for an autoFocus'd TextField when
-          // this row is the one being renamed. Must live in `primary` (not
-          // children) because MUI ListItemText does not render children while
-          // `primary` is set — the input would never mount.
-          inlineRenameEntry?.path === entry.path ? (
-            <InlineRenameInput
-              initial={entry.name}
-              onCommit={(newName) => void commitInlineRename(entry, newName)}
-              onCancel={cancelInlineRename}
-            />
-          ) : (
-            stripTagsFromName(entry.name)
-          )
-        }
-        slotProps={{ primary: { noWrap: true, variant: 'body2' } }}
-        sx={
-          hiddenColumns.includes('name')
-            ? { width: 0, minWidth: 0, overflow: 'hidden', p: 0 }
-            : { flex: '0 1 30%', flexBasis: columnWidths.name, flexShrink: 0, minWidth: 0 }
-        }
-      />
+        {inlineRenameEntry?.path === entry.path ? (
+          <InlineRenameInput
+            key={entry.path}
+            initial={entry.name}
+            onCommit={(newName) => void commitInlineRename(entry, newName)}
+            onCancel={cancelInlineRename}
+          />
+        ) : (
+          stripTagsFromName(entry.name)
+        )}
+      </div>
       {/* inline tag chips */}
-      <EntryTagChips
-        entry={entry}
-        tags={tags}
-        activeTag={activeTag}
-        tagColors={tagColors}
-        groups={groups}
-        max={MAX_TAGS_PER_ROW}
-        t={t}
-        onClickTag={onClickTag}
-        onTagContextMenu={onTagContextMenu}
-        containerSx={TAG_CHIPS_SX}
-      />
+      {tags.length ? (
+        <EntryTagChips
+          key={entry.path}
+          entry={entry}
+          tags={tags}
+          activeTag={activeTag}
+          tagColors={tagColors}
+          groups={groups}
+          max={MAX_TAGS_PER_ROW}
+          t={t}
+          onClickTag={onClickTag}
+          onTagContextMenu={onTagContextMenu}
+          containerSx={TAG_CHIPS_SX}
+        />
+      ) : (
+        <div style={{ flex: 1 }} />
+      )}
       {!hiddenColumns.includes('size') ? (
-        // H.23 P2-6: span wrapper carries an aria-label so screen readers
-        // announce a human-readable size ("8.3 KB") instead of the raw text.
-        <Typography
-          variant="body2"
-          color="text.secondary"
-          component="span"
-          aria-label={
-            entry.isFile ? t('cellSize', { size: formatSize(entry.size) }) : undefined
-          }
-          sx={{
-            flex: '0 0 auto',
-            width: columnWidths.size,
-            minWidth: 0,
-            textAlign: 'right',
-            flexShrink: 0,
-          }}
+        <span
+          className="file-detail"
+          aria-label={sizeLabel}
+          style={{ width: columnWidths.size }}
         >
-          {entry.isFile ? formatSize(entry.size) : ''}
-        </Typography>
+          {size}
+        </span>
       ) : null}
       {!hiddenColumns.includes('modified') ? (
-        <Typography
-          variant="body2"
-          color="text.secondary"
-          component="span"
-          aria-label={t('cellModified', {
-            date: formatDate(entry.modified, {
-              mode: listDateFormat,
-              t,
-            }),
-          })}
-          sx={{
-            flex: '0 0 auto',
-            width: columnWidths.modified,
-            minWidth: 0,
-            textAlign: 'right',
-            flexShrink: 0,
-          }}
+        <span
+          className="file-detail"
+          aria-label={dateLabel}
+          style={{ width: columnWidths.modified }}
         >
-          {formatDate(entry.modified, { mode: listDateFormat, t })}
-        </Typography>
+          {date}
+        </span>
       ) : null}
-    </ListItemButton>
+    </div>
   );
 }
 
@@ -431,7 +353,7 @@ export default function Row(props: RowComponentProps<FileCellData>) {
  *
  * Autofocus + select-on-mount lets the user type to overwrite immediately.
  * `stopPropagation` on click + keydown prevents the underlying
- * `ListItemButton`'s onClick / onKeyDown from interpreting the same events
+ * row and file list handlers from interpreting the same events
  * (e.g. selecting the row, opening the entry on Enter).
  */
 export function InlineRenameInput({

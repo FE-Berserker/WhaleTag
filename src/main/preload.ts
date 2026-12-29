@@ -21,6 +21,7 @@ type AppUpdateEventPayload =
   | string;
 import type { SidecarMeta, FolderMeta } from '../shared/whale-meta';
 import type { SearchQuery } from '../shared/search-query';
+import type { DirectoryEnd } from '../shared/directory-stream';
 import type {
   ShareDeleteRequest,
   ShareIdentityRequest,
@@ -58,9 +59,47 @@ function invokeChannel<C extends keyof IpcChannels>(
  * registers under. Event subscriptions and fire-and-forget calls stay plain
  * `ipcRenderer.on` / `send`.
  */
+let nextPreviewId = 0;
 const whaleApi: WhaleApi = {
   // Read / navigate
   parentDir: (dirPath) => invokeChannel('fs:parentDir', dirPath),
+  directorySnapshot: async (dirPath, options, onPreview) => {
+    if (!onPreview) return invokeChannel('fs:directorySnapshot', dirPath, options);
+    const id = ++nextPreviewId;
+    let received = 0;
+    let expected = 0;
+    let finish: (() => void) | undefined;
+    const receive = (_event: Electron.IpcRendererEvent, token: number, snapshot: string) => {
+      if (token !== id) return;
+      onPreview(snapshot);
+      received++;
+      if (received === expected) finish?.();
+    };
+    ipcRenderer.on('fs:directoryPreview', receive);
+    try {
+      const result = await invokeChannel('fs:directorySnapshot', dirPath, options, id);
+      // The invoke reply can overtake senderFrame.send, especially during
+      // concurrent scans. Only parse the small acknowledgement, never a
+      // full array. On timeout the renderer detects the gap and re-reads.
+      if (result[0] === '{') {
+        expected = (JSON.parse(result) as DirectoryEnd).messages;
+        if (received < expected) {
+          await new Promise<void>((resolve) => {
+            const timeout = setTimeout(resolve, 250);
+            finish = () => {
+              clearTimeout(timeout);
+              resolve();
+            };
+          });
+        }
+      }
+      return result;
+    } finally {
+      ipcRenderer.off('fs:directoryPreview', receive);
+    }
+  },
+  directoryChanges: (dirPath, names, showHiddenFiles) =>
+    invokeChannel('fs:directoryChanges', dirPath, names, showHiddenFiles),
   // `options` is omitted from the wire when the caller sends none, so an
   // uncapped listing keeps the plain `[dirPath]` argument shape.
   listDirectory: (dirPath, options) =>
@@ -178,6 +217,8 @@ const whaleApi: WhaleApi = {
   // Sidecar metadata
   readSidecarsDetailed: (dirPath: string, names: string[]) =>
     invokeChannel('sidecar:readManyDetailed', dirPath, names),
+  directorySidecars: (dirPath, namesJson) =>
+    invokeChannel('sidecar:directorySnapshot', dirPath, namesJson),
   readSidecardsForPathsDetailed: (filePaths: string[]) =>
     invokeChannel('sidecar:readForPathsDetailed', filePaths),
   recoverCorruptSidecar: (request: RecoverCorruptSidecarRequest) =>
@@ -186,6 +227,8 @@ const whaleApi: WhaleApi = {
     invokeChannel('sidecar:write', filePath, meta),
   writeSidecars: (updates: { filePath: string; meta: SidecarMeta }[]) =>
     invokeChannel('sidecar:writeMany', updates),
+  editTags: (edits, workflowValues) =>
+    invokeChannel('sidecar:editTags', edits, workflowValues),
 
   // Folder metadata
   readFolderMeta: (dirPath: string) =>

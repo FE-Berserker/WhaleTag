@@ -17,8 +17,8 @@ import {
  *
  *  - `refreshTree(path)` — re-reads that folder's children. Folders the tree
  *    has not loaded are skipped: they read fresh on first expand anyway.
- *  - `refreshTree()` — re-reads every folder the tree has loaded (manual
- *    refresh, watcher overflow).
+ *  - `refreshTree()` — refreshes expanded branches. Hidden/collapsed ones
+ *    are marked stale and re-read when shown.
  *
  * The tree resolves `path` separator/case tolerantly, so callers pass
  * whatever spelling they hold (entry paths, dialog results, navigation state).

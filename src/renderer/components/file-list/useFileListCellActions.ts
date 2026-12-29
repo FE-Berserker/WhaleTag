@@ -48,10 +48,8 @@ export function useFileListCellActions({
   setCreateWithTag,
 }: UseFileListCellActionsOptions) {
   // P0-2: stable-ify the four set-state arrows so they don't change identity
-  // whenever `cellData` is rebuilt. Together with the commands handlers (which
-  // are reference-stable via `useListCommands` memo) and `isSelected` (keyed
-  // on `selectedTick`), this is what lets react-window v2's built-in per-row
-  // shallow memo short-circuit unrelated parent rerenders. The three setters
+  // whenever `cellData` is rebuilt. This lets react-window v2's built-in
+  // shallow memo short-circuit unrelated parent renders. The three setters
   // arrive as options (they are `useState` setters of the file list, so
   // reference-stable); they are listed in the dependency arrays because the
   // rule cannot see that through a parameter.

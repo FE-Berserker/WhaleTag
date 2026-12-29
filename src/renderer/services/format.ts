@@ -15,6 +15,19 @@ export function formatSize(bytes: number): string {
   return `${value.toFixed(1)} ${units[i]}`;
 }
 
+// Passing an explicit locale to toLocaleDateString constructs a formatter
+// per call. Reuse it across the many cells mounted during a scroll, and
+// invalidate as soon as the user switches languages.
+let dateFormatter: { language: string; formatter: Intl.DateTimeFormat } | undefined;
+
+function absoluteDate(date: Date): string {
+  const language = i18n.language;
+  if (!dateFormatter || dateFormatter.language !== language) {
+    dateFormatter = { language, formatter: new Intl.DateTimeFormat(language) };
+  }
+  return dateFormatter.formatter.format(date);
+}
+
 /**
  * Locale date string for an ISO timestamp; empty string if missing/invalid.
  *
@@ -39,7 +52,7 @@ export function formatDate(
   if (Number.isNaN(d.getTime())) return '';
   const mode = opts?.mode ?? 'absolute';
   if (mode === 'absolute') {
-    return d.toLocaleDateString(i18n.language);
+    return absoluteDate(d);
   }
   // mode === 'relative'
   const t = opts?.t;
@@ -47,7 +60,7 @@ export function formatDate(
     // Without an i18n function we cannot render the relative form — fall
     // back to absolute rather than throw, so callers that forget the `t`
     // still get a sane (date-formatted) string.
-    return d.toLocaleDateString(i18n.language);
+    return absoluteDate(d);
   }
   const now = Date.now();
   const ms = now - d.getTime();
@@ -66,7 +79,7 @@ export function formatDate(
   }
   // > 30 days: still show absolute, the relative form's "31 天前" is
   // less useful than the actual date.
-  return d.toLocaleDateString(i18n.language);
+  return absoluteDate(d);
 }
 
 /** Truncate `s` to at most `max` characters, appending `…` when shortened.

@@ -1,9 +1,5 @@
 import { app, BrowserWindow } from 'electron';
-import {
-  autoUpdater,
-  type ProgressInfo,
-  type UpdateInfo,
-} from 'electron-updater';
+import type { ProgressInfo, UpdateInfo } from 'electron-updater';
 import { getWhaleAppVersion } from './app-version';
 import type {
   AppUpdateCheckResult,
@@ -15,12 +11,12 @@ import type {
  * Application auto-update via `electron-updater` + GitHub Releases.
  *
  * Wiring shape:
- *  - `main.ts` calls `initAutoUpdater()` once on `whenReady`. This wires
+ *  - The first packaged update action calls `initAutoUpdater()`. This wires
  *    `electron-updater`'s internal events into our local listener Set,
  *    which `main.ts`'s IPC handler then broadcasts to all renderer
  *    windows via `webContents.send`.
  *  - `scheduleStartupCheck()` is optional: it fires one silent check
- *    `delayMs` after `initAutoUpdater()` and only if the user has the
+ *    `delayMs` after scheduling and only if the user has the
  *    `autoUpdateCheck` setting enabled (Settings → About). The manual
  *    button in Settings always works regardless of the flag.
  *  - Dev-mode (`!app.isPackaged`): check returns `{ kind: 'unsupported' }`,
@@ -54,7 +50,8 @@ interface AppUpdateProgressPayload {
   total: number;
 }
 
-let _wired = false;
+type Updater = typeof import('electron-updater').autoUpdater;
+let updater: Updater | undefined;
 const _listeners: AppUpdateListener = {
   available: new Set(),
   progress: new Set(),
@@ -75,11 +72,8 @@ let _checkInFlight: Promise<AppUpdateCheckResult> | null = null;
 // toast while the first download was still running fine.
 let _downloadInFlight: Promise<AppUpdateDownloadResult> | null = null;
 
-/** Wire `electron-updater` events into our local subscriber Set. Idempotent. */
-function wireAutoUpdaterEvents(): void {
-  if (_wired) return;
-  _wired = true;
-
+/** Wire events once, including listeners registered before the first check. */
+function wireAutoUpdaterEvents(autoUpdater: Updater): void {
   autoUpdater.on('update-available', (info: UpdateInfo) => {
     emit('available', normalizeInfo(info));
   });
@@ -139,18 +133,15 @@ function normalizeInfo(info: UpdateInfo): AppUpdateInfo {
 }
 
 /**
- * Initialise the auto-updater. Call once on `app.whenReady()`. Idempotent.
+ * Load the updater only on demand, after the first window can start drawing.
  * Disables auto-download + auto-install so the renderer drives the
  * user-visible flow (manual "Restart to install" gate). The feed URL is
  * hardcoded to the public GitHub release channel — overrides (e.g. an
  * internal testing channel) would live here.
  */
-export function initAutoUpdater(): void {
-  if (_wired) {
-    // `init()` is safe to call repeatedly; just don't double-wire events.
-  }
-  wireAutoUpdaterEvents();
-
+export function initAutoUpdater(): Updater {
+  if (updater) return updater;
+  const { autoUpdater } = require('electron-updater') as typeof import('electron-updater');
   autoUpdater.setFeedURL({
     provider: 'github',
     owner: GITHUB_OWNER,
@@ -159,6 +150,9 @@ export function initAutoUpdater(): void {
   // Renderer-driven: no silent download, no background install.
   autoUpdater.autoDownload = false;
   autoUpdater.autoInstallOnAppQuit = false;
+  wireAutoUpdaterEvents(autoUpdater);
+  updater = autoUpdater;
+  return updater;
 }
 
 /**
@@ -177,7 +171,7 @@ export async function checkForUpdates(): Promise<AppUpdateCheckResult> {
 
   _checkInFlight = (async (): Promise<AppUpdateCheckResult> => {
     try {
-      const result = await autoUpdater.checkForUpdates();
+      const result = await initAutoUpdater().checkForUpdates();
       // `checkForUpdates()` resolves with `null` when no newer version is
       // available on the GitHub Releases channel; `updateInfo` is the
       // version we just polled. In both cases, fall back to current version.
@@ -222,7 +216,7 @@ export async function downloadUpdate(): Promise<AppUpdateDownloadResult> {
 
   _downloadInFlight = (async () => {
     try {
-      await autoUpdater.downloadUpdate();
+      await initAutoUpdater().downloadUpdate();
       return { kind: 'downloading' as const };
     } catch (e) {
       return {
@@ -248,7 +242,7 @@ export function quitAndInstall(): void {
     // `isSilent` defaults to `false` so the user sees the OS-level
     // installer progress (e.g. NSIS dialog). Renderer can override
     // later by re-exporting with `{ isSilent: true }` if needed.
-    autoUpdater.quitAndInstall();
+    initAutoUpdater().quitAndInstall();
   } catch (e) {
     // Reached when the renderer asks to install before a download completed
     // (double click / stale state). Electron throws synchronously; without

@@ -174,10 +174,11 @@ before(() => {
   cleanupDom = globalJsdom();
   injectMock('-/services/ipc-api', {
     ipcApi: {
-      listDirectory: (dirPath: string) => {
+      directorySnapshot: async (dirPath: string) => {
         calls.push(dirPath);
-        if (listDirectoryImpl) return listDirectoryImpl(dirPath);
-        return Promise.resolve([...(folders.get(dirPath) ?? [])]);
+        return JSON.stringify(listDirectoryImpl
+          ? await listDirectoryImpl(dirPath)
+          : folders.get(dirPath) ?? []);
       },
       onDirChanged: (cb: (ev: DirChangedEvent) => void) => {
         dirChangedListeners.push(cb);

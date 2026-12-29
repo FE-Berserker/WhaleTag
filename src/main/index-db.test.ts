@@ -973,6 +973,23 @@ describe('index-db (SQLite + FTS5 trigram)', () => {
     }
   });
 
+  it('skips the delete only once when a fresh path occurs twice', async () => {
+    const root = await tmpRoot();
+    try {
+      await setup(root);
+      const rec = { path: 'dup.md', name: 'dup.md', mtime: 1, size: 7, content: 'earlier' };
+      await insertFulltext(root, [
+        rec, { ...rec, mtime: 2, size: 9, content: 'successor' },
+      ], new Set([rec.path]));
+      assert.equal(queryFulltext(root, 'earlier').length, 0);
+      assert.equal(queryFulltext(root, 'successor').length, 1);
+      assert.deepEqual(fulltextPrior(root).get(rec.path), { mtime: 2, size: 9 });
+    } finally {
+      closeDb(root);
+      await fsp.rm(root, { recursive: true, force: true });
+    }
+  });
+
   it('the size signature travels with its fulltext row and is absent for rows that predate it', async () => {
     const root = await tmpRoot();
     try {

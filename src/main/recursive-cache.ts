@@ -3,81 +3,88 @@ import { existsSync, promises as fsp } from 'fs';
 import { META_DIR, INDEX_RECURSIVE_DIR } from '../shared/whale-meta';
 import { atomicWriteJson } from './atomic-write';
 import { metaPathIsReal } from './meta-dir';
+import { foldPath } from './path-fold';
+import { isReadOnlyPath } from './allowed-roots';
 import type { DirEntry } from '../shared/ipc-types';
 
-/**
- * Recursive directory-listing cache for `viewDepth > 1`.
- *
- * `listDirectoryRecursive` stat-walks a whole subtree (up to 10000 entries) —
- * 200–500ms on a deep `node_modules`-style tree. This cache stores the flat
- * `DirEntry[]` result per (folder, depth) at
- * `<dir>/.whale/index-recursive/d<depth>.json`, so repeat visits, depth tweaks,
- * and perspective switches (FolderViz hits the same IPC) are instant.
- *
- * Shape mirrors `office-cache.ts` / `transcode-cache.ts`: path helper +
- * module-level `inflight` dedup + atomic write. The producer (the stat-walk) is
- * dependency-injected because `listDirectoryRecursive` lives in `ipc.ts` and
- * pulls in too much to import here; injecting it also makes the cache testable
- * without touching the real filesystem walker.
- *
- * Invalidation is hybrid (the per-folder twist the per-file caches don't have):
- *  1. **Read-time guard**: a hit requires the stored `dirPath` AND `folderMtime`
- *     to match the live folder. The path check is load-bearing for folder
- *     MOVE/COPY — the cache file follows the folder (it's inside `.whale/`), so
- *     without the path check a moved folder would serve entries whose absolute
- *     `path` fields still point at the old location. The mtime check catches
- *     direct-child add/remove/rename (WhaleTag-mediated or external Explorer).
- *  2. **`invalidateRecursiveScan`** (called from the fs-op handlers in ipc.ts):
- *     clears every ancestor's `index-recursive/` within MAX_VIEW_DEPTH levels,
- *     so a WhaleTag-mediated edit deep in a subtree invalidates the ancestors
- *     whose scan included it. The changed folder's OWN cache is left to the
- *     read-time path/mtime guard (or, for a folder move, the path mismatch).
- *     Over-invalidation is safe (just a re-scan).
- * External deep changes (rare) go stale until the user navigates into the deep
- * folder (its own read-time guard) or refreshes — the same tradeoff the per-file
- * caches make. See docs/15 P1-3.
- */
-
-/** Bounded by the renderer's viewDepth clamp [1, 5] (settings.ts clampViewDepth):
- *  an ancestor more than 5 levels above a change can't have a cached scan that
- *  included it (max depth is 5). */
+/** Cache only the scan. Sidecars are always loaded separately. */
 const MAX_VIEW_DEPTH = 5;
+const MAX_DIRTY_FOLDERS = 4096;
 
-/** The uncached recursive stat-walk (injected — implemented in ipc.ts). */
-export type RecursiveScanner = (
-  dirPath: string,
-  depth: number
-) => Promise<DirEntry[]>;
+export type RecursiveScanner = (dirPath: string, depth: number) => Promise<DirEntry[]>;
 
 interface RecursiveScanCache {
   entries: DirEntry[];
-  /** mtimeMs of the key folder when the cache was built (read-time guard). */
   folderMtime: number;
-  /** Absolute path of the key folder when built — catches a moved cache file
-   *  whose entries still carry the old location's absolute paths. */
   dirPath: string;
+  scannedAt: number;
 }
 
-/** `<dir>/.whale/index-recursive/d<depth>.json`. */
-function recursiveCachePath(dirPath: string, depth: number): string {
-  return path.join(dirPath, META_DIR, INDEX_RECURSIVE_DIR, `d${depth}.json`);
+interface ScanOptions {
+  force?: boolean;
+  showHiddenFiles?: boolean;
 }
 
-// Concurrent calls for the SAME (folder, depth) share one in-flight scan — a
-// depth-slider drag or a perspective switch can race for the same key. Mirrors
-// office-cache.ts's `inflight`.
-const inflight = new Map<string, Promise<DirEntry[]>>();
+// Changes are stamped before broadcasting, even for directories currently
+// off screen. Index 0 means a lost filename anywhere under this root. Bound
+// memory during huge copies: on overflow invalidate all older scans once.
+const changes = new Map<string, number[]>();
+let invalidatedAllAt = 0;
+let clock = 0;
+function nextStamp(): number {
+  clock = Math.max(clock + 1, Date.now());
+  return clock;
+}
 
-/**
- * Returns the recursive listing of `dirPath` (to `depth`) — from the cache when
- * fresh, otherwise scanned via `scan` and cached. `scan` is the uncached
- * `listDirectoryRecursive` (injected from ipc.ts). Returns `DirEntry[]` to match
- * the existing `fs:listDirectoryRecursive` IPC contract (the cache is transparent
- * to the renderer).
- */
+function markChanged(dir: string, minimumDepth: number, stamp: number): void {
+  const key = foldPath(path.resolve(dir));
+  if (!changes.has(key) && changes.size >= MAX_DIRTY_FOLDERS) {
+    changes.clear();
+    invalidatedAllAt = stamp;
+    return;
+  }
+  const depths = changes.get(key) ?? [];
+  for (let d = minimumDepth; d <= MAX_VIEW_DEPTH; d++) depths[d] = stamp;
+  changes.set(key, depths);
+}
+
+function changedAt(dir: string, depth: number): number {
+  let key = foldPath(path.resolve(dir));
+  let stamp = Math.max(invalidatedAllAt, changes.get(key)?.[depth] ?? 0);
+  for (;;) {
+    stamp = Math.max(stamp, changes.get(key)?.[0] ?? 0);
+    const parent = path.dirname(key);
+    if (parent === key) return stamp;
+    key = parent;
+  }
+}
+
+function markAncestors(parentDir: string, stamp: number): void {
+  let dir = parentDir;
+  // A change one level below the last visible directory may alter its mtime.
+  for (let distance = 1; distance <= MAX_VIEW_DEPTH + 1; distance++) {
+    markChanged(dir, Math.max(1, distance - 1), stamp);
+    const parent = path.dirname(dir);
+    if (parent === dir) break;
+    dir = parent;
+  }
+}
+
+/** In-memory only: watcher paths must never direct filesystem writes. */
+export function noteRecursiveChanges(root: string, paths: readonly string[]): void {
+  const stamp = nextStamp();
+  if (!paths.length || paths.includes('')) {
+    markChanged(root, 0, stamp);
+    return;
+  }
+  // A large copy often reports hundreds of files with the same parent.
+  const parents = new Set(paths.map((rel) => path.dirname(path.join(root, rel))));
+  for (const dir of parents) markAncestors(dir, stamp);
+}
+
+const inflight = new Map<string, { started: number; run: Promise<DirEntry[]> }>();
+
 function normalizeDepth(depth: number): number {
-  // IPC input is untrusted at runtime despite the TypeScript signature. Keep
-  // cache paths inside `.whale/` and the scanner workload within UI bounds.
   if (!Number.isFinite(depth)) return 3;
   return Math.min(MAX_VIEW_DEPTH, Math.max(1, Math.trunc(depth)));
 }
@@ -85,68 +92,59 @@ function normalizeDepth(depth: number): number {
 export function loadRecursiveScan(
   dirPath: string,
   depth: number,
-  scan: RecursiveScanner
+  scan: RecursiveScanner,
+  options: ScanOptions = {}
 ): Promise<DirEntry[]> {
-  const normalizedDepth = normalizeDepth(depth);
-  const key = `${dirPath}\u0000${normalizedDepth}`;
+  const d = normalizeDepth(depth);
+  const suffix = options.showHiddenFiles === false ? '-visible' : '';
+  const target = path.join(dirPath, META_DIR, INDEX_RECURSIVE_DIR, `d${d}${suffix}.json`);
+  const key = foldPath(path.resolve(target));
+  const started = nextStamp();
+  // A forced read must neither join the old scan nor let its delayed write
+  // replace the newer cache, even when the forced read itself fails.
+  if (options.force) markChanged(dirPath, d, started);
+  const dirty = changedAt(dirPath, d);
   const existing = inflight.get(key);
-  if (existing) return existing;
-  const run = doLoadRecursiveScan(dirPath, normalizedDepth, scan).finally(() => {
-    inflight.delete(key);
-  });
-  inflight.set(key, run);
-  return run;
-}
+  if (existing && existing.started >= dirty) return existing.run;
 
-async function doLoadRecursiveScan(
-  dirPath: string,
-  depth: number,
-  scan: RecursiveScanner
-): Promise<DirEntry[]> {
-  let srcMtime: number;
-  try {
-    srcMtime = (await fsp.stat(dirPath)).mtimeMs;
-  } catch {
-    // Folder gone/unreadable — bypass the cache and let the scanner throw the
-    // real error (don't write a cache for a missing folder).
-    return scan(dirPath, depth);
-  }
-
-  // Cache hit requires BOTH the path and the folder mtime to be unchanged.
-  // Path check: catches a moved/copied folder whose cache followed it but whose
-  // entries still carry the old absolute paths. Mtime check: catches direct-
-  // child add/remove/rename. Deeper changes are caught by invalidateRecursiveScan.
-  const target = recursiveCachePath(dirPath, depth);
-  // The cache is derived data. One reached through a linked `.whale` (or a
-  // linked `index-recursive`) is somebody else's file: it counts as absent —
-  // neither read nor overwritten (meta-dir.ts).
-  const cacheIsOurs = metaPathIsReal(dirPath, target);
-  if (cacheIsOurs && existsSync(target)) {
+  const current = () => inflight.get(key)?.started === started && changedAt(dirPath, d) <= started;
+  const run = (async () => {
+    let folderMtime: number;
     try {
-      const cached = JSON.parse(
-        await fsp.readFile(target, 'utf8')
-      ) as RecursiveScanCache;
-      if (cached.dirPath === dirPath && cached.folderMtime === srcMtime) {
-        return cached.entries;
-      }
+      folderMtime = (await fsp.stat(dirPath)).mtimeMs;
     } catch {
-      // corrupt/unreadable cache — fall through and regenerate
+      return scan(dirPath, d);
     }
-  }
-
-  const entries = await scan(dirPath, depth);
-  if (!cacheIsOurs) return entries;
-  try {
-    await fsp.mkdir(path.dirname(target), { recursive: true });
-    await atomicWriteJson(target, {
-      entries,
-      folderMtime: srcMtime,
-      dirPath,
-    } satisfies RecursiveScanCache);
-  } catch {
-    // cache write is best-effort — the result is still returned to the caller
-  }
-  return entries;
+    const ours = metaPathIsReal(dirPath, target);
+    if (!options.force && ours && existsSync(target)) {
+      try {
+        const cached = JSON.parse(await fsp.readFile(target, 'utf8')) as RecursiveScanCache;
+        if (
+          cached.dirPath === dirPath && cached.folderMtime === folderMtime &&
+          cached.scannedAt >= dirty && Array.isArray(cached.entries) && current()
+        ) return cached.entries;
+      } catch {
+        // A missing or damaged derived cache is rebuilt from the directory.
+      }
+    }
+    const entries = await scan(dirPath, d);
+    if (!ours || !current() || isReadOnlyPath(dirPath)) return entries;
+    try {
+      await fsp.mkdir(path.dirname(target), { recursive: true });
+      if (current() && metaPathIsReal(dirPath, target)) {
+        await atomicWriteJson(target, {
+          entries, folderMtime, dirPath, scannedAt: started,
+        } satisfies RecursiveScanCache);
+      }
+    } catch (error) {
+      console.warn('[recursive-cache] could not cache listing', target, error);
+    }
+    return entries;
+  })().finally(() => {
+    if (inflight.get(key)?.started === started) inflight.delete(key);
+  });
+  inflight.set(key, { started, run });
+  return run;
 }
 
 /**
@@ -164,6 +162,7 @@ async function doLoadRecursiveScan(
 export async function invalidateRecursiveScan(
   changedPath: string
 ): Promise<void> {
+  markAncestors(path.dirname(changedPath), nextStamp());
   let dir = path.dirname(changedPath);
   for (let i = 0; i < MAX_VIEW_DEPTH; i++) {
     const cacheDir = path.join(dir, META_DIR, INDEX_RECURSIVE_DIR);

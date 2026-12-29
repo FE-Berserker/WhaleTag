@@ -4,20 +4,16 @@
  * React/Electron-free so parsing and formatting can be unit-tested in isolation.
  */
 
+import { GEO_TAG_RE, isGeoTag } from '../../shared/tags';
+
+export { isGeoTag };
+
 export interface GeoPoint {
   lat: number;
   lng: number;
 }
 
 export const GEO_TAG_PREFIX = 'geo:';
-
-/** Matches `geo:` followed by two comma-separated decimal numbers. */
-const GEO_TAG_RE = /^geo:\s*([-+]?\d+(?:\.\d+)?)\s*,\s*([-+]?\d+(?:\.\d+)?)\s*$/;
-
-/** True when `tag` is a `geo:lat,lng` coordinate tag. */
-export function isGeoTag(tag: string): boolean {
-  return GEO_TAG_RE.test(tag);
-}
 
 /** Parse a `geo:lat,lng` tag into a GeoPoint, or null if invalid. */
 export function parseGeoTag(tag: string): GeoPoint | null {

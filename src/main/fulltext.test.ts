@@ -571,14 +571,17 @@ describe('fulltext buildFulltextIndex (SQLite + FTS5)', () => {
     const originalInsert = indexDb.insertFulltext;
     const originalDelete = indexDb.deleteFulltextPaths;
     const insertBatches: string[][] = [];
+    const freshCounts: number[] = [];
     const deleteBatches: string[][] = [];
     try {
       (indexDb as { insertFulltext: unknown }).insertFulltext = async (
         rootPath: string,
-        records: Parameters<typeof indexDb.insertFulltext>[1]
+        records: Parameters<typeof indexDb.insertFulltext>[1],
+        fresh?: Set<string>
       ) => {
         insertBatches.push(records.map((record) => record.path));
-        return originalInsert(rootPath, records);
+        freshCounts.push(fresh?.size ?? -1);
+        return originalInsert(rootPath, records, fresh);
       };
       (indexDb as { deleteFulltextPaths: unknown }).deleteFulltextPaths = async (
         rootPath: string,
@@ -594,6 +597,7 @@ describe('fulltext buildFulltextIndex (SQLite + FTS5)', () => {
       }
       assert.equal((await buildFulltextIndex(root)).count, 205);
       assert.deepEqual(insertBatches.map((batch) => batch.length), [100, 100, 5]);
+      assert.deepEqual(freshCounts, [100, 100, 5]);
       assert.equal(insertBatches.flat().length, 205);
       assert.deepEqual(deleteBatches, [[]]);
 
@@ -604,6 +608,7 @@ describe('fulltext buildFulltextIndex (SQLite + FTS5)', () => {
       assert.equal((await buildFulltextIndex(root)).count, 204);
 
       assert.deepEqual(insertBatches[insertBatches.length - 1], ['f000.txt']);
+      assert.equal(freshCounts.at(-1), 0);
       assert.deepEqual(deleteBatches[deleteBatches.length - 1], ['f001.txt']);
       assert.deepEqual(await searchFulltext(root, 'oldneedle'), []);
       assert.deepEqual(names(await searchFulltext(root, 'precious')), ['f000.txt']);
@@ -632,11 +637,12 @@ describe('fulltext buildFulltextIndex (SQLite + FTS5)', () => {
       try {
         (indexDb as { insertFulltext: unknown }).insertFulltext = async (
           rootPath: string,
-          records: Parameters<typeof indexDb.insertFulltext>[1]
+          records: Parameters<typeof indexDb.insertFulltext>[1],
+          fresh?: Set<string>
         ) => {
           attemptSizes.push(records.length);
           if (attemptSizes.length === 2) throw new Error('injected fulltext batch failure');
-          return originalInsert(rootPath, records);
+          return originalInsert(rootPath, records, fresh);
         };
         (indexDb as { deleteFulltextPaths: unknown }).deleteFulltextPaths = async (
           rootPath: string,

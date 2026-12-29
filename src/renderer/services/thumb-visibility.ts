@@ -1,5 +1,6 @@
 /**
- * One IntersectionObserver for every thumbnail cell.
+ * Visible list/grid rows follow their own scrollport. Other views share
+ * one IntersectionObserver.
  *
  * `ThumbIcon` gates its IPC on visibility: an off-screen cell asks for nothing,
  * and a cell that scrolls into view (plus a 200px lookahead, so the visible
@@ -10,10 +11,12 @@
  * callback and its element.
  */
 
+import { trackThumbnail } from './thumbnail-viewport';
+
 /** How far outside the viewport a cell may be and still count as visible. */
 const LOOKAHEAD_MARGIN = '200px';
 
-type VisibilityCallback = (visible: boolean) => void;
+type VisibilityCallback = (visible: boolean, prefetch?: boolean) => void;
 
 const callbacks = new Map<Element, VisibilityCallback>();
 let observer: IntersectionObserver | null = null;
@@ -44,6 +47,8 @@ export function observeThumbVisibility(
   el: Element,
   onVisibility: VisibilityCallback
 ): () => void {
+  const root = el.closest?.<HTMLElement>('.file-viewport [role="list"], .file-viewport [role="grid"]');
+  if (root && typeof ResizeObserver !== 'undefined') return trackThumbnail(root, el, onVisibility);
   callbacks.set(el, onVisibility);
   ensureObserver().observe(el);
   let attached = true;
@@ -51,6 +56,7 @@ export function observeThumbVisibility(
     if (!attached) return;
     attached = false;
     // Never drop the shared observer: other cells are still using it.
+    if (callbacks.get(el) !== onVisibility) return;
     observer?.unobserve(el);
     callbacks.delete(el);
   };

@@ -96,6 +96,8 @@ npm run package:win > package.log 2>&1
 
 ## 5. `files` 白名单与语言包
 
+- **目录属性加速**由 [构建脚本](../scripts/build-directory-native.cjs) 在 Windows 的 `build:main` 和 `build:main:dev` 之后编译。使用项目的 `node-gyp`、本地 Visual C++ 工具链和 `~/.electron-gyp/<Electron 版本>` 的头文件与导入库，不另行下载。产物 `dist/main/directory_attributes.node` 经 `asarUnpack` 解包，桌面目录工作线程按需加载。缺少编译环境会显示提示，应用仍可走通用属性读取。
+
 - **背景**:electron-builder 默认把根 `package.json` 的整棵生产依赖树打进 `app.asar`(约 500MB:echarts / @mui / @excalidraw / codemirror 等与 webpack bundle 重复,mermaid 链只服务一个懒加载功能),而渲染层与扩展 bundle 运行时根本不读 node_modules。
 - **现状**:`resources/builder.json` 的 `files` 先 `!**/node_modules/**/*` 整体排除,再按**文件**放回运行时真正会加载的那部分(`!**/*.map` 同时把 source map 全部挡在 asar 外)。main webpack externals(`.erb/configs/webpack.config.main.{dev,prod}.ts`)与 `lazy-native.ts` 的 createRequire 清单是唯一依据;`electron-updater` 已由 webpack 打进 `main.js`(本仓库不依赖 electron-log / d3-dsv / ajv),asar 里不留副本。
 

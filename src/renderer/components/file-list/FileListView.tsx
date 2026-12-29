@@ -3,7 +3,6 @@ import type { MutableRefObject, ReactNode } from 'react';
 import { Box, CircularProgress } from '@mui/material';
 import {
   Grid as VirtualGrid,
-  List as VirtualList,
   type GridImperativeAPI,
   type ListImperativeAPI,
 } from 'react-window';
@@ -13,8 +12,9 @@ import type { ViewMode } from '../../../shared/whale-meta';
 import type { MapProvider } from '-/reducers/settings';
 import type { FileCellData } from '-/components/file-cell';
 import type { WorkflowStage } from '../../domain/workflow';
+import { VirtualFileViewport } from './VirtualFileViewport';
 import GridCell from '-/components/GridCell';
-import Row from '-/components/Row';
+import { VirtualFileList } from './VirtualFileList';
 import PerspectiveErrorBoundary from './PerspectiveErrorBoundary';
 // Perspective views are lazy-loaded so the heavy viz libs they transitively
 // pull in (echarts via Calendar/TagCloud/FolderViz/KnowledgeGraph, leaflet via
@@ -63,8 +63,7 @@ const PerspectiveFallback = (
  * This is a pure presentational switch: `FileList` still owns every piece of
  * state and every handler, and passes them down verbatim through the shared
  * `FileCellData` bag. Two invariants worth keeping:
- *  - `Row` / `GridCell` are passed directly (module-scope, stable refs) so
- *    react-window's internal memo is not rebuilt on every render;
+ *  - the list recycles fixed-height rows, the grid uses react-window cells;
  *  - the list/grid branches are wrapped in the SAME `<Suspense>` as the lazy
  *    perspectives, exactly like the pre-extraction JSX.
  *
@@ -207,6 +206,7 @@ export default function FileListView({
         thumbCache={data.thumbCache}
         entrySize={entrySize}
         selected={selectedPaths}
+        subscribeSelection={data.subscribeSelection}
         onSelect={onSelectGallery}
         onOpen={data.onOpen}
         tagsByName={data.tagsByName}
@@ -236,7 +236,7 @@ export default function FileListView({
           {perspective}
         </PerspectiveErrorBoundary>
       ) : viewMode === 'grid' ? (
-        <Box data-testid="view-grid" sx={{ flex: 1, width: '100%', minHeight: 0 }}>
+        <VirtualFileViewport className="file-viewport" data-testid="view-grid">
           <VirtualGrid
             gridRef={gridRef}
             style={{ width: '100%', height: '100%' }}
@@ -255,18 +255,11 @@ export default function FileListView({
               cellWidth: gridColumnWidth,
             }}
           />
-        </Box>
+        </VirtualFileViewport>
       ) : (
-        <Box data-testid="view-list" sx={{ flex: 1, minHeight: 0 }}>
-          <VirtualList
-            listRef={listRef}
-            style={{ height: '100%' }}
-            rowCount={data.entries.length}
-            rowHeight={rowHeight}
-            rowComponent={Row}
-            rowProps={data}
-          />
-        </Box>
+        <VirtualFileViewport className="file-viewport" data-testid="view-list">
+          <VirtualFileList listRef={listRef} rowHeight={rowHeight} data={data} />
+        </VirtualFileViewport>
       )}
     </Suspense>
   );

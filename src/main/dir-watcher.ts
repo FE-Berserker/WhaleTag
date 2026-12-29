@@ -2,6 +2,8 @@ import fs, { promises as fsp } from 'fs';
 import path from 'path';
 import { request } from './index-worker-host';
 import { logInfo } from './log';
+import { noteRecursiveChanges } from './recursive-cache';
+import { invalidateSelection } from './services/directory-selection';
 import { canonicalPathKey, isSameOrDescendantPath } from './path-fold';
 
 /**
@@ -63,10 +65,11 @@ export interface DirChangedEvent {
 }
 
 const META_DIR = '.whale';
-/** Trailing debounce per root: events keep arriving → flush waits. */
-const DEBOUNCE_MS = 500;
-/** Active trailing debounce (the test seam can shrink it). */
-let debounceMs = DEBOUNCE_MS;
+/** A single save / rename should reach the UI quickly. Give bulk transfers
+ * longer to settle so they don't continually invalidate the same directory. */
+const SAVE_DELAY_MS = 80;
+const BULK_DELAY_MS = 250;
+let debounceMs = BULK_DELAY_MS;
 /** Cap on reported paths per flush. A larger burst is drained by follow-up
  *  flushes on the next tick instead of being silently dropped (git checkout
  *  can queue thousands of paths, and a dropped path never reaches the
@@ -75,7 +78,12 @@ const MAX_PATHS_PER_FLUSH = 500;
 /** Hard ceiling on how long a continuous burst may postpone the flush. Without
  *  it the pure trailing debounce never fires under sustained churn (unzip,
  *  checkout, rsync), so the index stays stale for the whole operation. */
-const MAX_FLUSH_WAIT_MS = 5_000;
+const MAX_FLUSH_WAIT_MS = 1_000;
+
+export function watchFlushDelay(pathCount: number, ageMs: number): number {
+  const quiet = pathCount <= 8 ? SAVE_DELAY_MS : BULK_DELAY_MS;
+  return Math.max(0, Math.min(quiet, MAX_FLUSH_WAIT_MS - ageMs));
+}
 /** Directories the per-dir fallback never descends into: our own `.whale`
  *  (self-echo), and the two trees that make inotify's watch budget explode. */
 const WATCH_SKIP_DIRS = new Set(['.whale', 'node_modules', '.git']);
@@ -468,6 +476,7 @@ function flush(rootPath: string, w: RootWatch): void {
   }
   for (const p of paths) w.pending.delete(p);
   for (const p of paths) w.reindexPaths.add(p);
+  noteRecursiveChanges(rootPath, paths);
   broadcast?.({ rootPath, paths });
   scheduleReindex(rootPath, w);
   scheduleFulltextReindex(rootPath, paths);
@@ -687,12 +696,15 @@ async function reindexFulltextIfBuilt(fp: string): Promise<void> {
 function queueChange(rootPath: string, w: RootWatch, rel: string): void {
   if (w.stopped) return;
   if (rel && isMetaPath(rel)) return; // our own `.whale/` churn — self-echo
+  // A Back navigation can arrive before the debounced broadcast.
+  invalidateSelection(rel ? path.dirname(path.join(rootPath, rel)) : rootPath);
   const now = Date.now();
   w.pending.add(rel);
   if (w.pendingSince == null) w.pendingSince = now;
-  // Trailing debounce normally; after a sustained burst, stop postponing so
-  // the flush (and the reindex it schedules) actually runs mid-operation.
-  const wait = now - w.pendingSince >= MAX_FLUSH_WAIT_MS ? 0 : debounceMs;
+  const wait = Math.min(debounceMs, watchFlushDelay(w.pending.size, now - w.pendingSince));
+  // Once due, leave the pending timer alone even if more callbacks are
+  // delivered before the next timer phase.
+  if (wait === 0 && w.flushTimer) return;
   if (w.flushTimer) clearTimeout(w.flushTimer);
   w.flushTimer = setTimeout(() => flush(rootPath, w), wait);
   w.flushTimer.unref?.();
@@ -943,6 +955,7 @@ function startWatch(rootPath: string, forcePerDir = false): RootWatch | null {
 }
 
 function stopWatch(rootPath: string): void {
+  invalidateSelection(rootPath);
   const w = watches.get(rootPath);
   if (!w) return;
   w.stopped = true;
@@ -1065,7 +1078,7 @@ export function _setRetryBaseDelayForTest(ms: number): void {
   retryBaseDelayMs = ms;
 }
 
-/** Test seam: shrink the trailing flush debounce (default 500 ms). */
+/** Test seam: cap both trailing flush intervals. */
 export function _setDebounceForTest(ms: number): void {
   debounceMs = ms;
 }

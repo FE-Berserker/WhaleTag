@@ -2,13 +2,13 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'path';
 import os from 'os';
-import { existsSync, promises as fsp } from 'fs';
-import { loadRecursiveScan, invalidateRecursiveScan } from './recursive-cache';
+import { existsSync, promises as fsp, realpathSync } from 'fs';
+import { loadRecursiveScan, invalidateRecursiveScan, noteRecursiveChanges } from './recursive-cache';
 import { META_DIR, INDEX_RECURSIVE_DIR } from '../shared/whale-meta';
 import type { DirEntry } from '../shared/ipc-types';
 
 async function tmpRoot(): Promise<string> {
-  return fsp.mkdtemp(path.join(os.tmpdir(), 'whale-rc-'));
+  return fsp.mkdtemp(path.join(realpathSync.native(os.tmpdir()), 'whale-rc-'));
 }
 
 /** Every managed folder in the real app already has `.whale/` (sidecars,
@@ -33,6 +33,66 @@ function fakeEntry(dir: string, name: string): DirEntry {
 }
 
 describe('recursive-cache (P1-3)', () => {
+  it('a forced refresh supersedes a slow scan and owns the disk cache', async (t) => {
+    const root = await tmpRoot();
+    t.after(() => fsp.rm(root, { recursive: true, force: true }));
+    await setup(root);
+    let started!: () => void;
+    const running = new Promise<void>((resolve) => { started = resolve; });
+    let release!: (entries: DirEntry[]) => void;
+    const slow = loadRecursiveScan(root, 2, () => {
+      started();
+      return new Promise((resolve) => { release = resolve; });
+    });
+    await running;
+    const fresh = [fakeEntry(root, 'fresh.txt')];
+    const latest = loadRecursiveScan(root, 2, async () => fresh, { force: true });
+    assert.equal(loadRecursiveScan(root, 2, async () => []), latest);
+    assert.deepEqual(await latest, fresh);
+    release([fakeEntry(root, 'stale.txt')]);
+    await slow;
+    assert.deepEqual(await loadRecursiveScan(root, 2, async () => []), fresh);
+  });
+
+  it('invalidates only affected depths, including inactive views, and handles overflow', async (t) => {
+    const root = await tmpRoot();
+    t.after(() => fsp.rm(root, { recursive: true, force: true }));
+    const sub = path.join(root, 'sub');
+    const other = path.join(root, 'other');
+    await Promise.all([setup(root), setup(sub), setup(other)]);
+    let count = 0;
+    const scan = async () => { count++; return []; };
+    const load = async () => {
+      await loadRecursiveScan(root, 2, scan);
+      await loadRecursiveScan(root, 3, scan);
+      await loadRecursiveScan(sub, 2, scan);
+      await loadRecursiveScan(other, 2, scan);
+    };
+    await load();
+    await load();
+    assert.equal(count, 4);
+    noteRecursiveChanges(root, ['sub/one/two/file.txt']);
+    await load();
+    assert.equal(count, 6, 'root depth 3 and sub depth 2 show the parent folder');
+    noteRecursiveChanges(root, ['']);
+    await load();
+    assert.equal(count, 10);
+    await load();
+    assert.equal(count, 10);
+  });
+
+  it('does not reuse a stale scan when a forced read fails', async (t) => {
+    const root = await tmpRoot();
+    t.after(() => fsp.rm(root, { recursive: true, force: true }));
+    await setup(root);
+    await loadRecursiveScan(root, 2, async () => [fakeEntry(root, 'old')]);
+    await assert.rejects(loadRecursiveScan(root, 2, async () => {
+      throw new Error('EIO');
+    }, { force: true }), /EIO/);
+    const recovered = [fakeEntry(root, 'new')];
+    assert.deepEqual(await loadRecursiveScan(root, 2, async () => recovered), recovered);
+  });
+
   it('caches the scan: a second load with unchanged folder mtime does NOT re-scan', async () => {
     const root = await tmpRoot();
     try {

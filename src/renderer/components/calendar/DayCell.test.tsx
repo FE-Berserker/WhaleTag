@@ -11,6 +11,7 @@
  * picks its non-forwardRef wrappers at module-load time).
  */
 
+import { thumbKey } from '-/services/thumb-key';
 import globalJsdom from 'global-jsdom';
 
 import { before, afterEach, describe, it } from 'node:test';
@@ -241,7 +242,7 @@ describe('DayCell memo comparison', () => {
       }),
       false
     );
-    const thumbCache = new Map([[`${a.path}|${a.modified}`, 'data:image/jpeg;base64,x']]);
+    const thumbCache = new Map([[thumbKey(a), 'data:image/jpeg;base64,x']]);
     assert.equal(dayCellPropsEqual(base, { ...base, data: { ...base.data, thumbCache } }), false);
   });
 });

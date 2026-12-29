@@ -208,6 +208,17 @@ describe('createKeyDownHandler — navigation', () => {
     assert.deepEqual(calls.select, []);
   });
 
+  it('Space can select a tab-focused checkbox before there is a list cursor', () => {
+    const { deps, calls } = makeDeps({ focusIndex: null });
+    const target = document.createElement('input');
+    target.type = 'checkbox';
+    target.dataset.fileIndex = '1';
+    fire(createKeyDownHandler(deps), ' ', { target });
+    target.dataset.fileIndex = '99';
+    fire(createKeyDownHandler(deps), ' ', { target });
+    assert.deepEqual(calls.select, [[1, { shift: false, toggle: true }]]);
+  });
+
   it('Escape clears the selection', () => {
     const { deps, calls } = makeDeps({ focusIndex: 1 });
     fire(createKeyDownHandler(deps), 'Escape');

@@ -74,24 +74,28 @@ export function aggregateRecursiveEntries(
   visible: readonly DirEntry[],
   sidecarsByEntry: ReadonlyMap<string, SidecarMeta | undefined>
 ): AggregatedRecursiveEntries {
-  const tagsByName = new Map<string, string[]>();
-  const geoByName = new Map<string, { lat: number; lng: number } | null>();
-
-  for (const entry of visible) {
-    const meta = sidecarsByEntry.get(entry.path);
-    const fileTags = extractTags(entry.name);
-    const sideTags = meta?.tags ?? [];
-    const merged = [...new Set([...fileTags, ...sideTags])];
-    if (merged.length > 0) tagsByName.set(entry.path, merged);
-
-    let point: { lat: number; lng: number } | null = null;
-    // Geo location is read exclusively from the `geo:lat,lng` tag — single
-    // source of truth. No parallel sidecar lat/lng field.
-    if (meta?.tags) {
-      point = geoPointFromTags(meta.tags);
-    }
-    geoByName.set(entry.path, point);
-  }
-
+  const { tagsByName, geoByName } = projectDirectory(visible, sidecarsByEntry);
   return { entries: visible.slice(), tagsByName, geoByName };
+}
+
+/** Projections depend on the ordered names and sidecars only. File
+ * attributes (including pending rows) never enter this cacheable result. */
+export function projectDirectory(
+  entries: readonly DirEntry[],
+  sidecars: ReadonlyMap<string, SidecarMeta | undefined>
+) {
+  const tagsByName = new Map<string, string[]>();
+  const descByName = new Map<string, string>();
+  const geoByName = new Map<string, { lat: number; lng: number } | null>();
+  for (const e of entries) {
+    const sc = sidecars.get(e.path);
+    const sideTags = sc?.tags;
+    const fromName = e.name.includes('[') ? extractTags(e.name) : [];
+    if (sideTags?.length) {
+      tagsByName.set(e.path, [...new Set(fromName.length ? fromName.concat(sideTags) : sideTags)]);
+    } else if (fromName.length) tagsByName.set(e.path, fromName);
+    if (sc?.description) descByName.set(e.path, sc.description);
+    geoByName.set(e.path, sideTags ? geoPointFromTags(sideTags) : null);
+  }
+  return { tagsByName, descByName, geoByName };
 }
