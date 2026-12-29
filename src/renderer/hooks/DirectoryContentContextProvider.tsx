@@ -11,7 +11,7 @@ import {
 import { useSelector } from 'react-redux';
 
 import type { DirEntry, SidecarIssue, SidecarReadResult } from '../../shared/ipc-types';
-import type { DirectoryProgress, DirectoryResult } from '../../shared/directory-stream';
+import { expandDirectory, type DirectoryProgress, type DirectoryResult } from '../../shared/directory-stream';
 import { createDirectoryStream } from '../domain/directory-stream';
 import {
   META_DIR,
@@ -34,6 +34,7 @@ import {
 } from '../domain/recursive-entries';
 import type { RootState } from '-/reducers';
 import { ipcApi } from '-/services/ipc-api';
+import { joinPath } from '-/services/path-util';
 import { waitForAllowedRoots } from '-/services/allowed-roots';
 import { directoryChangeBatch, mergeDirectoryChanges } from '../domain/directory-changes';
 import { isReadOnlyRefusal } from '-/services/errors';
@@ -41,7 +42,31 @@ import { useCurrentLocationContext } from './CurrentLocationContextProvider';
 
 interface DirectoryMetadata {
   byPath: ReadonlyMap<string, SidecarMeta | undefined>;
+  held?: ReadonlySet<string>;
   prepared?: { paths: string[]; value: ReturnType<typeof projectDirectory> };
+}
+
+// Sidecars use exact names even for a case-only rename on Windows. An existing
+// entry under the new spelling must keep its own metadata while under review.
+function sidecarKey(path: string) {
+  return path.replace(/\\/g, '/');
+}
+
+/** A successful write to the old path can arrive after main identified its
+ * new owner. Hide that reply, including patches buffered during this read. */
+function checkedMetadata(
+  byPath: Map<string, SidecarMeta | undefined>,
+  issues: SidecarIssue[]
+): DirectoryMetadata {
+  const held = new Set<string>();
+  for (const issue of issues) {
+    if (issue.kind === 'ownership') held.add(sidecarKey(joinPath(issue.dirPath, issue.sourceName)));
+  }
+  if (!held.size) return { byPath };
+  for (const path of byPath.keys()) {
+    if (held.has(sidecarKey(path))) byPath.delete(path);
+  }
+  return { byPath, held };
 }
 
 function samePaths(paths: string[], entries: DirEntry[]) {
@@ -74,7 +99,7 @@ export interface DirectoryContentMetaValue {
    *  Optional for the same reason as
    *  `sidecarIssues`: lightweight context stubs stay source-compatible. */
   flatTruncated?: boolean;
-  /** Corrupt/unreadable wsd.json files from the latest load. Optional only so
+  /** Unreadable metadata or unresolved ownership from the latest load. Optional only so
    * existing lightweight context stubs remain source-compatible. */
   sidecarIssues?: SidecarIssue[];
 }
@@ -191,7 +216,7 @@ export function DirectoryContentContextProvider({
 }: {
   children: ReactNode;
 }) {
-  const { currentDirectoryPath } = useCurrentLocationContext();
+  const { currentDirectoryPath, reveal } = useCurrentLocationContext();
   const { t } = useTranslation();
   // `t` goes through a ref: it feeds only the failure notice, and putting it in
   // `load`'s deps would rebuild `load` on every render (i18n implementations
@@ -270,6 +295,12 @@ export function DirectoryContentContextProvider({
   // Per-folder view overrides from `.whale/wsm.json`; undefined → use the global
   // default. Reloaded on every directory change.
   const [folderView, setFolderView] = useState<ViewMode | undefined>(undefined);
+  // A reveal needs a selectable file row, even in a folder remembered as
+  // a gallery or graph. This override never changes the folder's wsm.json.
+  const [dismissedReveal, dismissReveal] = useState<typeof reveal>();
+  const savedView = folderView ?? defaultViewMode;
+  const viewMode: ViewMode = reveal && reveal !== dismissedReveal && savedView !== 'grid'
+    ? 'list' : savedView;
   const [folderEntrySize, setFolderEntrySize] = useState<number | undefined>(
     undefined
   );
@@ -304,9 +335,10 @@ export function DirectoryContentContextProvider({
       setMetadata((previous) => {
         const next = new Map(previous.byPath);
         for (const { path, meta } of updates) {
+          if (previous.held?.has(sidecarKey(path))) continue;
           next.set(path, mergeSidecarPatch(next.get(path), meta));
         }
-        return { byPath: next };
+        return { byPath: next, held: previous.held };
       });
     },
     []
@@ -316,10 +348,9 @@ export function DirectoryContentContextProvider({
   const flatRef = useRef<{ dirPath: string; showHiddenFiles: boolean; entries: DirEntry[] } | null>(null);
   const canPreview = useRef(false);
   useEffect(() => {
-    const mode = folderView ?? defaultViewMode;
     canPreview.current = sort.key === 'name' && sort.dir === 'asc' &&
-      (mode === 'list' || mode === 'grid');
-  }, [sort, folderView, defaultViewMode]);
+      (viewMode === 'list' || viewMode === 'grid');
+  }, [sort, viewMode]);
 
   const load = useCallback(
     async (dirPath: string, force = false, changed?: string[]) => {
@@ -388,6 +419,12 @@ export function DirectoryContentContextProvider({
                   flatRef.current = { dirPath, showHiddenFiles, entries: merged.entries };
                   return;
                 }
+                if (detail.issues.some((issue) => issue.kind === 'ownership')) {
+                  // A change to one name can invalidate another row. Withhold
+                  // the old tags immediately, even during a slow full rescan.
+                  setSidecarIssues(detail.issues);
+                  setMetadata((previous) => checkedMetadata(new Map(previous.byPath), detail.issues));
+                }
               }
             } catch (error) {
               if (!isCurrent()) return;
@@ -407,6 +444,7 @@ export function DirectoryContentContextProvider({
             const names = visible.map((e) => e.name);
             let healthy = false;
             let sidecarMap: Record<string, SidecarMeta> = {};
+            let issues: SidecarIssue[] = [];
             let raw: string | undefined;
             try {
               if (names.length >= 512) {
@@ -425,6 +463,7 @@ export function DirectoryContentContextProvider({
                 : await ipcApi.readSidecarsDetailed(dirPath, names);
               if (!isCurrent()) return false;
               sidecarMap = detailed.sidecars;
+              issues = detailed.issues;
               setSidecarIssues(detailed.issues);
               healthy = detailed.issues.length === 0;
             } catch (error) {
@@ -446,7 +485,7 @@ export function DirectoryContentContextProvider({
               if (patch) byPath.set(e.path, mergeSidecarPatch(meta, patch));
               else if (meta) byPath.set(e.path, meta);
             }
-            const next: DirectoryMetadata = { byPath };
+            const next = checkedMetadata(byPath, issues);
             if (healthy && raw && raw.length <= 2 * 1024 * 1024 && !patches.size) {
               next.prepared = {
                 paths: visible.map((e) => e.path),
@@ -487,10 +526,15 @@ export function DirectoryContentContextProvider({
             }
           };
           const options = { limit: MAX_DIRECTORY_ENTRIES + 1, showHiddenFiles };
-          const snapshot = await ipcApi.directorySnapshot(dirPath, options, previewOpen ? preview : undefined);
+          // Refreshes keep the old rows until all attributes and tags are ready.
+          // Compact transport still requests a fresh, non-streaming scan.
+          const snapshot = previewOpen
+            ? await ipcApi.directorySnapshot(dirPath, options, preview)
+            : await ipcApi.directorySnapshot(dirPath, { ...options, compact: true });
           previewOpen = false;
           if (!isCurrent()) return;
-          const result = JSON.parse(snapshot) as DirectoryResult;
+          const reply = JSON.parse(snapshot) as DirectoryResult;
+          const result = 'names' in reply ? expandDirectory(reply) : reply;
           const complete = Array.isArray(result) ? undefined : stream.finish(result.complete);
           let list = Array.isArray(result) ? result : complete;
           if (!list) {
@@ -520,28 +564,26 @@ export function DirectoryContentContextProvider({
             maxDepth: debouncedDepth, showHiddenFiles, force,
           });
           if (!isCurrent()) return;
-          setListedPath(dirPath);
-          setRecursiveTruncated(scan.length > MAX_RECURSIVE_ENTRIES);
           const visibleScan = filterRecursiveEntries(
             scan.slice(0, MAX_RECURSIVE_ENTRIES), dirPath, showHiddenFiles
           );
-          setListing({ rows: visibleScan, identity: visibleScan, ordered: false });
 
           // Batch read sidecars for visible entries in one IPC. Hidden
           // descendants are excluded together with their hidden ancestors.
           const allPaths = visibleScan.map((e) => e.path);
           const byPath = new Map<string, SidecarMeta | undefined>();
+          let issues: SidecarIssue[] = [];
           try {
             if (allPaths.length === 0) {
               // An empty recursive scan has no file whose dirname can select the
               // bulk reader. Still inspect the root's own wsd.json for health.
               const root = await ipcApi.readSidecarsDetailed(dirPath, []);
               if (!isCurrent()) return;
-              setSidecarIssues(root.issues);
+              issues = root.issues;
             } else {
               const detailed = await ipcApi.readSidecardsForPathsDetailed(allPaths);
               if (!isCurrent()) return;
-              setSidecarIssues(detailed.issues);
+              issues = detailed.issues;
               // Filter to existing definitions only (skip undefined).
               for (const [k, v] of Object.entries(detailed.sidecars)) {
                 if (v) byPath.set(k, v);
@@ -550,7 +592,6 @@ export function DirectoryContentContextProvider({
           } catch {
             // Best-effort: an unexpected IPC failure yields no health snapshot.
             if (!isCurrent()) return;
-            setSidecarIssues([]);
           }
           if (patches.size) {
             for (const e of visibleScan) {
@@ -558,7 +599,12 @@ export function DirectoryContentContextProvider({
               if (patch) byPath.set(e.path, mergeSidecarPatch(byPath.get(e.path), patch));
             }
           }
-          setMetadata({ byPath });
+          // Publish together so a reused name never gets the previous listing's tags.
+          setListedPath(dirPath);
+          setRecursiveTruncated(scan.length > MAX_RECURSIVE_ENTRIES);
+          setListing({ rows: visibleScan, identity: visibleScan, ordered: false });
+          setSidecarIssues(issues);
+          setMetadata(checkedMetadata(byPath, issues));
         }
       } catch (e) {
         if (!isCurrent()) return;
@@ -617,18 +663,18 @@ export function DirectoryContentContextProvider({
     };
   }, [currentDirectoryPath]);
 
-  const viewMode: ViewMode = folderView ?? defaultViewMode;
   const entrySize = folderEntrySize ?? defaultEntrySize;
 
   const setViewMode = useCallback(
     (mode: ViewMode) => {
+      dismissReveal(reveal);
       setFolderView(mode); // optimistic, instant switch
       if (!currentDirectoryPath) return;
       void ipcApi
         .writeFolderMeta(currentDirectoryPath, { perspective: mode })
         .catch(reportFolderMetaWriteFailure);
     },
-    [currentDirectoryPath, reportFolderMetaWriteFailure]
+    [currentDirectoryPath, reportFolderMetaWriteFailure, reveal]
   );
 
   // Debounce the entrySize write: dragging the zoom fires many steps, but only

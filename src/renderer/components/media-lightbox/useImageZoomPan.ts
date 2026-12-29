@@ -28,18 +28,12 @@ export interface UseImageZoomPanOptions {
   mediaKey: string | undefined;
   /** Videos never zoom — the native <video controls> own the wheel. */
   isVideo: boolean;
-  /**
-   * The image's object URL. The wheel listener re-binds with it because the
-   * `<img>` element is replaced for each new image.
-   */
-  objectUrl: string | null;
 }
 
 export function useImageZoomPan({
   open,
   mediaKey,
   isVideo,
-  objectUrl,
 }: UseImageZoomPanOptions) {
   const [zoom, setZoom] = useState(1);
   const [pan, setPan] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
@@ -50,22 +44,20 @@ export function useImageZoomPan({
     setPan({ x: 0, y: 0 });
   }, [mediaKey]);
 
-  // Wheel zoom: capped at 0.5x (well below fit) and 8x. The handler is
-  // keyed on `[isVideo, objectUrl]` so it re-binds when the media changes.
-  const imgRef = useRef<HTMLImageElement | null>(null);
-  useEffect(() => {
-    const el = imgRef.current;
-    if (!el) return undefined;
-    const wheel = (e: WheelEvent) => {
-      // Videos don't zoom — the native <video controls> own the wheel.
-      if (isVideo) return;
-      e.preventDefault();
-      const factor = e.deltaY < 0 ? 1.15 : 1 / 1.15;
-      setZoom((z) => Math.max(0.5, Math.min(8, z * factor)));
-    };
-    el.addEventListener('wheel', wheel, { passive: false });
-    return () => el.removeEventListener('wheel', wheel);
-  }, [isVideo, objectUrl]);
+  // The first wheel can arrive as soon as the image is in the DOM, before
+  // passive effects run. Attach during commit and release on ref(null),
+  // including when a new element displays the same URL.
+  const wheel = useCallback((e: WheelEvent) => {
+    e.preventDefault();
+    const factor = e.deltaY < 0 ? 1.15 : 1 / 1.15;
+    setZoom((z) => Math.max(0.5, Math.min(8, z * factor)));
+  }, []);
+  const target = useRef<HTMLImageElement | null>(null);
+  const imgRef = useCallback((node: HTMLImageElement | null) => {
+    target.current?.removeEventListener('wheel', wheel);
+    target.current = open && !isVideo ? node : null;
+    target.current?.addEventListener('wheel', wheel, { passive: false });
+  }, [open, isVideo, wheel]);
 
   const dragStateRef = useRef<{
     startX: number;

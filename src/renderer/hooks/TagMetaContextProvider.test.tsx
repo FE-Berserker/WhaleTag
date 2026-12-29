@@ -201,6 +201,45 @@ describe('TagMetaContextProvider conditional now subscription', () => {
 });
 
 describe('saveManyTagSidecars', () => {
+  it('queues collection edits behind directory saves and mirrors only confirmed sidecars', async () => {
+    const calls: string[] = [];
+    let finish!: (result: TagEditResult[]) => void;
+    const first = new Promise<TagEditResult[]>((resolve) => { finish = resolve; });
+    const a = file('/root/a/image.jpg');
+    const b = file('/root/b/image.jpg');
+    const edits = [a, b].map((entry) => ({
+      filePath: entry.path, add: ['done'], remove: ['review'], mtime: 22, size: 33,
+      isDir: false, tags: ['review'],
+    }));
+    const results = [
+      { filePath: b.path, error: 'busy' },
+      { filePath: a.path, tags: ['done', 'other'], indexError: 'index offline' },
+    ];
+    (ipcModule as { ipcApi: unknown }).ipcApi = {
+      editTags: () => { calls.push('directory'); return first; },
+      editCollectionTags: async (root: string, submitted: TagEdit[], workflow: string[], operation: string) => {
+        assert.equal(operation, 'operation');
+        calls.push('collection');
+        assert.equal(root, '/root');
+        assert.deepEqual(submitted, edits);
+        assert.deepEqual(workflow, ['review']);
+        return results;
+      },
+    };
+    render(tree(makeStore().store));
+    const write = latest!.save(a, { tags: ['review'] });
+    const batch = latest!.saveCollection('/root', edits, 'operation');
+    assert.deepEqual(calls, ['directory']);
+    finish([{ tags: ['review'] }]);
+    await write;
+    assert.deepEqual(await batch, results);
+    assert.deepEqual(calls, ['directory', 'collection']);
+    assert.deepEqual(applied, [
+      [{ path: a.path, meta: { tags: ['review'] } }],
+      [{ path: a.path, meta: { tags: ['done', 'other'] } }],
+    ]);
+  });
+
   const file = (path: string): DirEntry => ({
     path,
     name: path.slice(path.lastIndexOf('/') + 1),

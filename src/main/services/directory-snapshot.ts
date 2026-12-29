@@ -1,7 +1,8 @@
 import type { DirectorySnapshotOptions } from '../../shared/ipc-types';
+import { expandDirectory } from '../../shared/directory-stream';
 import { MAX_DIRECTORY_ENTRIES } from '../../shared/recursive-limits';
 import { invalidateSelection } from './directory-selection';
-import { listDirectoryLimited, treeSnapshot, type ReadAttributes } from './fs-read';
+import { readDirectoryPage, treeSnapshot, type ReadAttributes } from './fs-read';
 
 export interface DirectoryRequest {
   id: number;
@@ -25,13 +26,15 @@ export async function readDirectorySnapshot(
   if ('tree' in options) return JSON.stringify(await treeSnapshot(dir));
   if (!progress) invalidateSelection(dir);
   let messages = 0;
-  const { entries, streamed } = await listDirectoryLimited(
+  const { entries, bulk, streamed } = await readDirectoryPage(
     dir, Math.min(MAX_DIRECTORY_ENTRIES + 1, options.limit), options.showHiddenFiles === true,
     progress ? (message) => {
       progress(JSON.stringify(message));
       messages++;
     } : undefined,
-    readAttributes
+    readAttributes, !progress
   );
-  return JSON.stringify(streamed ? { complete: entries.length, messages } : entries);
+  if (streamed) return JSON.stringify({ complete: entries.length + (bulk?.names.length ?? 0), messages });
+  if (!bulk) return JSON.stringify(entries);
+  return JSON.stringify(!progress && options.compact ? bulk : expandDirectory(bulk));
 }

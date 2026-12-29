@@ -98,6 +98,8 @@ export interface ExtensionContextValue {
    *  CustomEvent (FileList → MediaLightbox); other files open in a tab, or
    *  the OS default app if no extension matches. */
   openEntryInTab: (entry: DirEntry) => Promise<void>;
+  /** Reveal the directory without closing any editor or discarding its buffer. */
+  showFileBrowser: () => void;
   activateTab: (tabId: string) => void;
   closeTab: (tabId: string) => Promise<'closed' | 'cancelled'>;
   /** Re-read the active tab's file and make its editor take the disk content
@@ -144,6 +146,7 @@ export type ExtensionActions = Pick<
   | 'openFile'
   | 'openWithExtension'
   | 'openEntryInTab'
+  | 'showFileBrowser'
   | 'activateTab'
   | 'registerSaveCurrent'
   | 'markTabSavedContent'
@@ -175,13 +178,20 @@ export function useExtensionActions(): ExtensionActions {
   return useContextValue(ExtensionActionsContext, 'useExtensionActions');
 }
 
+// Search controls can also run outside the editor shell. In that case there
+// is no editor to move out of the way before dispatching a navigation.
+const noEditor = () => undefined;
+export function useShowFileBrowser(): () => void {
+  return useContext(ExtensionActionsContext)?.showFileBrowser ?? noEditor;
+}
+
 /** Tab list, active tab and the callbacks bound to it. */
 export function useExtensionTabs(): ExtensionTabs {
   return useContextValue(ExtensionTabsContext, 'useExtensionTabs');
 }
 
-/** Whether any extension tab is active. Changes only when the editor opens
- *  or closes completely, so layout shells can toggle the panel without
+/** Whether any extension tab is active. Changes only when the editor becomes
+ *  visible or hidden, so layout shells can toggle the panel without
  *  re-rendering on every tab switch. */
 export function useExtensionHasActiveView(): boolean {
   const hasActiveView = useContext(ExtensionHasActiveViewContext);
@@ -393,6 +403,13 @@ export function ExtensionContextProvider({
     };
   }, [activeTab]);
 
+  const showFileBrowser = useCallback(() => {
+    // A pending read can settle before effects run. Its failure handler must
+    // not resurrect the last editor after a result has already been picked.
+    activeTabIdRef.current = null;
+    setActiveTabId(null);
+  }, []);
+
   const activateTab = useCallback((tabId: string) => {
     activeTabIdRef.current = tabId;
     setActiveTabId(tabId);
@@ -416,15 +433,18 @@ export function ExtensionContextProvider({
       );
       if (dirty) {
         closeInProgressRef.current = true;
+        // A user may reveal a search result while the save is in flight.
+        // Restore the temporary focus only if they haven't moved elsewhere.
+        const restoreFocus = () => {
+          setActiveTabId((id) => (id === tabId ? previousActiveTabId : id));
+        };
         try {
           // Focus the tab being closed so the user sees which document
           // they're being asked to save.
           setActiveTabId(tabId);
           const choice = await confirmDiscard(basename(tab.filePath));
           if (choice === 'cancel') {
-            // Confirmation temporarily focused the dirty tab. Cancelling must
-            // return the user to the document they were actually viewing.
-            setActiveTabId(previousActiveTabId);
+            restoreFocus();
             return 'cancelled';
           }
           if (choice === 'save') {
@@ -451,7 +471,7 @@ export function ExtensionContextProvider({
             if (!ok) {
               // Restoring focus is independent from notification ownership:
               // registered failures already notified in ExtensionHost.
-              setActiveTabId(previousActiveTabId);
+              restoreFocus();
               return 'cancelled';
             }
           }
@@ -485,7 +505,7 @@ export function ExtensionContextProvider({
       });
       setActiveTabId((prev) => {
         if (prev !== tabId) return prev; // closed a background tab — keep focus
-        if (remaining.length === 0) return null;
+        if (remaining.length === 0 || previousActiveTabId === null) return null;
         // A dirty background tab was focused only for its confirmation. After
         // a successful Save/Discard, return to the document the user had been
         // viewing instead of unexpectedly selecting the closed tab's neighbor.
@@ -591,11 +611,10 @@ export function ExtensionContextProvider({
           const restored = previousActiveTabId
             ? remaining.find((t) => t.id === previousActiveTabId)
             : undefined;
-          const nextActive = restored
-            ? restored.id
-            : remaining.length > 0
-              ? remaining[remaining.length - 1].id
-              : null;
+          const nextActive =
+            previousActiveTabId === null
+              ? null
+              : restored?.id ?? remaining[remaining.length - 1]?.id ?? null;
           activeTabIdRef.current = nextActive;
           setActiveTabId(nextActive);
         }
@@ -781,6 +800,7 @@ export function ExtensionContextProvider({
       openFile,
       openWithExtension,
       openEntryInTab,
+      showFileBrowser,
       activateTab,
       registerSaveCurrent,
       markTabSavedContent,
@@ -792,6 +812,7 @@ export function ExtensionContextProvider({
       openFile,
       openWithExtension,
       openEntryInTab,
+      showFileBrowser,
       activateTab,
       registerSaveCurrent,
       markTabSavedContent,

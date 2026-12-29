@@ -1,5 +1,6 @@
 import path from 'path';
-import { existsSync } from 'fs';
+import { existsSync, mkdirSync } from 'fs';
+import { createHash, randomUUID } from 'node:crypto';
 import Database from 'better-sqlite3';
 
 /** A better-sqlite3 db instance (the default export is class+namespace merged,
@@ -32,8 +33,9 @@ if (
 }
 import { META_DIR } from '../shared/whale-meta';
 import { assertRealMetaPath, metaDirRedirect, metaPathIsReal } from './meta-dir';
-import type { IndexEntry, FulltextHit } from '../shared/ipc-types';
-import type { SearchQuery } from '../shared/search-query';
+import type { CollectionReport } from './indexer';
+import type { AdvancedSearchCursor, AdvancedSearchPage, IndexEntry, FulltextHit } from '../shared/ipc-types';
+import { checkedAdvancedSearchSort, type AdvancedSearchSort, type SearchQuery } from '../shared/search-query';
 
 /**
  * Per-root SQLite search index at `<root>/.whale/index.db`. Replaces the old
@@ -86,7 +88,8 @@ const SCHEMA = `
     size INTEGER NOT NULL,
     mtime INTEGER NOT NULL,
     ext TEXT NOT NULL,
-    tags TEXT NOT NULL DEFAULT ''
+    tags TEXT NOT NULL DEFAULT '',
+    identity TEXT
   );
   -- Both ordered searches (the 1-2 char LIKE branch and advancedQuery) end in
   -- ORDER BY is_dir DESC, name LIMIT ?, which without an index is a full scan
@@ -161,6 +164,7 @@ interface FileRow {
   mtime: number;
   ext: string;
   tags: string;
+  identity?: string | null;
 }
 
 interface FulltextRecord {
@@ -183,6 +187,32 @@ export interface FulltextSignature {
 }
 
 const openDbs = new Map<string, DB>();
+
+// PRAGMA data_version only detects commits by *other* connections. Retire this
+// connection's token after each files commit, before yielding between batches.
+// Metadata, EXIF and full-text writes do not change the advanced-search order.
+const filesRevision = new WeakMap<DB, string>();
+
+// Old indexes remain searchable without a schema write. The first ingest
+// adds a nullable column only; untouched rows have no verifiable identity
+// until the walker actually visits them. Recheck under the writer lock in
+// case another process upgraded this location concurrently.
+const identityEnabled = new WeakSet<DB>();
+function hasIdentityColumn(db: DB): boolean {
+  if (identityEnabled.has(db)) return true;
+  const columns = db.pragma('table_info(files)') as { name: string }[];
+  if (!columns.some((column) => column.name === 'identity')) return false;
+  identityEnabled.add(db);
+  return true;
+}
+
+function ensureIdentityColumn(db: DB): void {
+  if (hasIdentityColumn(db)) return;
+  db.transaction(() => {
+    if (!hasIdentityColumn(db)) db.exec('ALTER TABLE files ADD COLUMN identity TEXT');
+  }).immediate();
+  identityEnabled.add(db);
+}
 
 /** Opens (creating if needed) and caches the index db for `rootPath`.
  *  Throws `MetaDirRedirectedError` when `.whale` (or the db file) is a link. */
@@ -313,18 +343,24 @@ function yieldToEventLoop(): Promise<void> {
   return new Promise((resolve) => setImmediate(resolve));
 }
 
-/** Signature capturing every field of a files row that can change between
- *  walks. `mtime` + `size` cover file modifications; `tags` come from sidecars
- *  and can change WITHOUT an mtime bump (indexer.ts relies on exactly this), so
- *  tags MUST be in the signature or a tag edit wouldn't re-index. `name`/`ext`
- *  are derived from the path (stable per path); `is_dir` is stable per path.
- *  See docs/15 P0-1. */
+type PriorRow = Pick<FileRow, 'path' | 'mtime' | 'size' | 'tags' | 'identity'>;
+
+/** An atomic replacement can preserve mtime, size and tags. Prefix the
+ * identity ahead of the free-form tags so the two cannot alias. */
+function signature(mtime: number, size: number, tags: string, identity?: string | null): string {
+  return `${identity ? '@' + identity + '|' : ''}${mtime}|${size}|${tags}`;
+}
+
 function filesSignature(e: IndexEntry): string {
   // An unreadable sidecar gives us a partial tag view; it can never match a
   // stored signature, so the row is always visited (and its stored tags kept
   // by the upsert below) instead of being skipped as "unchanged".
-  if (e.tagsUnreadable) return `${e.mtime}|${e.size}|?unreadable`;
-  return `${e.mtime}|${e.size}|${(e.tags ?? []).join(' ')}`;
+  if (e.tagsUnreadable) return 'unreadable';
+  return signature(e.mtime, e.size, (e.tags ?? []).join(' '), e.identity);
+}
+
+function priorSql(db: DB): string {
+  return `SELECT path, mtime, size, tags${hasIdentityColumn(db) ? ', identity' : ''} FROM files`;
 }
 
 /** Existing files rows as Map<path, signature> — the "prior" state ingestFiles
@@ -332,11 +368,10 @@ function filesSignature(e: IndexEntry): string {
  *  an empty map when the db doesn't exist yet (first index of this root). */
 export function filesPrior(rootPath: string): Map<string, string> {
   if (!existsSync(dbPath(rootPath))) return new Map();
-  const rows = getDb(rootPath).prepare(
-    'SELECT path, mtime, size, tags FROM files'
-  ).all() as { path: string; mtime: number; size: number; tags: string }[];
+  const db = getDb(rootPath);
+  const rows = db.prepare(priorSql(db)).all() as PriorRow[];
   const m = new Map<string, string>();
-  for (const r of rows) m.set(r.path, `${r.mtime}|${r.size}|${r.tags}`);
+  for (const r of rows) m.set(r.path, signature(r.mtime, r.size, r.tags, r.identity));
   return m;
 }
 
@@ -354,13 +389,13 @@ export function filesPriorForPaths(
   for (let offset = 0; offset < uniquePaths.length; offset += 900) {
     const batch = uniquePaths.slice(offset, offset + 900);
     const placeholders = batch.map(() => '?').join(',');
-    const sql = `SELECT path, mtime, size, tags FROM files WHERE path IN (${placeholders})`;
+    const sql = `${priorSql(db)} WHERE path IN (${placeholders})`;
     // Cache only the fixed full-width statement. Caching every variable-width
     // tail would retain up to 900 SQL shapes per open DB; a one-off tail is
     // cheaper to prepare and release, matching the old filesPrior behaviour.
     const statement = batch.length === 900 ? prepareCached(db, sql) : db.prepare(sql);
-    const rows = statement.all(...batch) as { path: string; mtime: number; size: number; tags: string }[];
-    for (const r of rows) m.set(r.path, `${r.mtime}|${r.size}|${r.tags}`);
+    const rows = statement.all(...batch) as PriorRow[];
+    for (const r of rows) m.set(r.path, signature(r.mtime, r.size, r.tags, r.identity));
   }
   return m;
 }
@@ -370,7 +405,7 @@ export function filesPriorForPaths(
  * files index, and deletes any file no longer present. FTS stays in sync via
  * the triggers.
  *
- * Incremental (docs/15 P0-1): rows whose signature (`mtime|size|tags`) is
+ * Incremental (docs/15 P0-1): rows whose identity, mtime, size and tags are
  * unchanged since the last build are skipped entirely. `ON CONFLICT DO UPDATE`
  * always runs the UPDATE branch — which fires the `files_au` trigger (an FTS
  * delete+insert) — even for byte-identical rows, so a no-op re-index of a
@@ -411,11 +446,11 @@ async function upsertEntries(
 ): Promise<void> {
   const upsert = prepareCached(
     db,
-    `INSERT INTO files (path, name, is_dir, size, mtime, ext, tags)
-     VALUES (@path, @name, @is_dir, @size, @mtime, @ext, @tags)
+    `INSERT INTO files (path, name, is_dir, size, mtime, ext, tags, identity)
+     VALUES (@path, @name, @is_dir, @size, @mtime, @ext, @tags, @identity)
      ON CONFLICT(path) DO UPDATE SET
        name=excluded.name, is_dir=excluded.is_dir, size=excluded.size,
-       mtime=excluded.mtime, ext=excluded.ext,
+       mtime=excluded.mtime, ext=excluded.ext, identity=excluded.identity,
        tags=CASE WHEN @keep_tags THEN files.tags ELSE excluded.tags END`
   );
   const upsertBatch = db.transaction((rows: readonly IndexEntry[]) => {
@@ -428,12 +463,16 @@ async function upsertEntries(
         mtime: e.mtime,
         ext: e.ext,
         tags: (e.tags ?? []).join(' '),
+        // Kept tags may belong to a previous occupant. Do not associate
+        // them with the current object for editing until a complete read.
+        identity: e.tagsUnreadable ? null : e.identity ?? null,
         keep_tags: e.tagsUnreadable ? 1 : 0,
       });
     }
   });
   for (let i = 0; i < changed.length; i += INGEST_BATCH) {
     upsertBatch(changed.slice(i, i + INGEST_BATCH));
+    filesRevision.delete(db);
     onProgress?.(Math.min(INGEST_BATCH, changed.length - i), changed.length);
     await yieldToEventLoop();
   }
@@ -450,8 +489,21 @@ export async function ingestFiles(
   // still exist on disk, so dropping their rows would erase a whole subtree
   // from the index on a transient error — keep them until a complete walk.
   const complete = options.complete !== false;
+  // On a new location the first build may precede any sidecar or thumbnail.
+  // Only create this one child, never the location itself if it went offline.
+  // getDb rechecks the metadata path after a competing creator wins.
+  const meta = path.join(rootPath, META_DIR);
+  if (!openDbs.has(rootPath) && !existsSync(meta)) {
+    assertIndexIsReal(rootPath);
+    try {
+      mkdirSync(meta);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+    }
+  }
   const db = getDb(rootPath);
 
+  ensureIdentityColumn(db);
   const prior = filesPrior(rootPath);
   const seen = new Set<string>();
   const changed: IndexEntry[] = [];
@@ -495,10 +547,12 @@ export async function ingestFiles(
 
   const delStmt = db.prepare('DELETE FROM files WHERE path = ?');
   const delBatch = db.transaction((paths: string[]) => {
-    for (const p of paths) delStmt.run(p);
+    let deleted = 0;
+    for (const p of paths) deleted += delStmt.run(p).changes;
+    return deleted;
   });
   for (let i = 0; i < toDelete.length; i += INGEST_BATCH) {
-    delBatch(toDelete.slice(i, i + INGEST_BATCH));
+    if (delBatch(toDelete.slice(i, i + INGEST_BATCH))) filesRevision.delete(db);
     done += Math.min(INGEST_BATCH, toDelete.length - i);
     onProgress?.(done, total);
     await yieldToEventLoop();
@@ -553,25 +607,28 @@ export async function ingestTouchedPaths(
   report: TouchedPaths
 ): Promise<void> {
   const db = getDb(rootPath);
+  ensureIdentityColumn(db);
   const unreadable = report.unreadable.map((p) => path.resolve(p));
   const delStmt = db.prepare('DELETE FROM files WHERE path = ?');
   const selectAtOrUnder = db.prepare(
     "SELECT path FROM files WHERE path = ? OR path LIKE ? ESCAPE '\\'"
   );
   const purge = db.transaction((prefixes: readonly string[]) => {
+    let deleted = 0;
     for (const prefix of prefixes) {
       const rows = selectAtOrUnder.all(prefix, `${escapeLike(prefix)}/%`) as {
         path: string;
       }[];
       for (const { path: stale } of rows) {
         if (isUnderAnyUnreadable(path.resolve(rootPath, stale), unreadable)) continue;
-        delStmt.run(stale);
+        deleted += delStmt.run(stale).changes;
       }
     }
+    return deleted;
   });
   // The watcher caps a targeted burst, so the stale set is small: one
   // transaction keeps "drop stale, insert fresh" from being seen half-way.
-  purge([...report.removed, ...report.replaced]);
+  if (purge([...report.removed, ...report.replaced])) filesRevision.delete(db);
 
   // Read AFTER the purge: the rows of a replaced subtree are gone, so every
   // entry under it is new; touched files keep their signature skip.
@@ -595,6 +652,61 @@ export async function ingestTouchedPaths(
     `INSERT INTO meta(key, value) VALUES('files_count', ?)
      ON CONFLICT(key) DO UPDATE SET value = excluded.value`
   ).run(row.c);
+}
+
+const UNIDENTIFIED = "(identity IS NULL OR identity = '')";
+
+/** Only inspect existing, unidentified rows of one collection page. The
+ * ordinary refresh operation accepts a blanket marker and recursive paths,
+ * neither of which is meaningful here. Do not create or migrate a database
+ * merely to discover that there is nothing to refresh. */
+export function collectionCandidates(rootPath: string, paths: readonly string[]): string[] {
+  if (paths.length > ADV_LIMIT || paths.includes('')) throw new Error('Invalid collection page');
+  if (!paths.length || !existsSync(dbPath(rootPath))) return [];
+  assertIndexIsReal(rootPath);
+  const db = getDb(rootPath);
+  const pending = hasIdentityColumn(db) ? ` AND ${UNIDENTIFIED}` : '';
+  const rows = db.prepare(`SELECT path FROM files WHERE path IN (${paths.map(() => '?').join(',')})${pending}`)
+    .all(...paths) as { path: string }[];
+  return rows.map(({ path }) => path);
+}
+
+/** Never patch the identity onto a stale snapshot. Replace all searchable
+ * fields atomically, conditional on the row still having no identity. This
+ * protects a newer walk in another process during the filesystem reads.
+ * A vanished directory invalidates only its own row in this bounded pass. */
+export function ingestCollectionPaths(
+  rootPath: string,
+  { entries, removed, unreadable, conflicts }: CollectionReport
+): { count: number; changed: boolean; incomplete?: boolean; conflicts?: string[] } {
+  let count = 0;
+  let deleted = 0;
+  if (entries.length || removed.length) {
+    if (!existsSync(dbPath(rootPath))) return { count, changed: false, incomplete: true };
+    assertIndexIsReal(rootPath);
+    const db = getDb(rootPath);
+    ensureIdentityColumn(db);
+    const update = prepareCached(db, `UPDATE files SET name=?, is_dir=?, size=?, mtime=?, ext=?, tags=?, identity=?
+      WHERE path=? AND ${UNIDENTIFIED}`);
+    const remove = prepareCached(db, `DELETE FROM files WHERE path=? AND ${UNIDENTIFIED}`);
+    db.transaction(() => {
+      for (const e of entries) {
+        if (!e.identity || e.tagsUnreadable) continue;
+        count += update.run(e.name, e.isDir ? 1 : 0, e.size, e.mtime, e.ext,
+          e.tags.join(' '), e.identity, e.path).changes;
+      }
+      for (const rel of removed) deleted += remove.run(rel).changes;
+      if (deleted) {
+        prepareCached(db, "UPDATE meta SET value = MAX(0, value - ?) WHERE key = 'files_count'").run(deleted);
+      }
+    })();
+    if (count || deleted) filesRevision.delete(db);
+  }
+  return {
+    count, changed: count > 0 || deleted > 0,
+    ...(unreadable.length || conflicts.length ? { incomplete: true } : {}),
+    ...(conflicts.length ? { conflicts } : {}),
+  };
 }
 
 /**
@@ -879,15 +991,42 @@ export function _lastTagDriveForTest(): string[] | null {
   return lastTagDriveForTest;
 }
 
+type AdvancedRow = FileRow & { rowid: number };
+type SearchAnchor = Pick<AdvancedRow, 'rowid' | 'is_dir' | 'name' | 'size' | 'mtime' | 'ext'>;
+const DEFAULT_SEARCH_SORT: AdvancedSearchSort = { key: 'name', dir: 'asc' };
+const SEARCH_COLUMNS = { name: 'name', extension: 'ext', size: 'size', modified: 'mtime' } as const;
+
 /** Structured (advanced) search — the SearchQuery compiled to SQL WHERE. */
-function advancedQueryWithDb(db: DB, q: SearchQuery, pathPrefix = ''): IndexEntry[] {
+function advancedQueryRows(
+  db: DB,
+  q: SearchQuery,
+  scope: PathScope | null,
+  limit: number,
+  after?: SearchAnchor,
+  sort = DEFAULT_SEARCH_SORT
+): AdvancedRow[] {
   const where: string[] = [];
   const params: unknown[] = [];
+  const column = SEARCH_COLUMNS[sort.key];
+  const direction = sort.dir === 'desc' ? 'DESC' : 'ASC';
+  // Folders first. Only the chosen column reverses: ties always ascend by
+  // name, then rowid (also when the tag-driven plan visits files out of order).
+  const ties = column === 'name' ? 'rowid' : 'name, rowid';
 
-  const scope = pathScope('path', pathPrefix);
   if (scope) {
     where.push(scope.clause);
     params.push(...scope.params);
+  }
+  if (after) {
+    const slots = column === 'name' ? '?' : '?, ?';
+    const next = direction === 'ASC'
+      ? `(${column}, ${ties}) > (?, ${slots})`
+      : `(${column} < ? OR (${column} = ? AND (${ties}) > (${slots})))`;
+    where.push(after.is_dir ? `(is_dir = 0 OR ${next})` : `is_dir = 0 AND ${next}`);
+    params.push(after[column]);
+    if (direction === 'DESC') params.push(after[column]);
+    if (column !== 'name') params.push(after.name);
+    params.push(after.rowid);
   }
 
   const text = q.text.trim();
@@ -936,20 +1075,16 @@ function advancedQueryWithDb(db: DB, q: SearchQuery, pathPrefix = ''): IndexEntr
     where.push(`NOT (${cond.join(' OR ')})`);
   }
 
-  // `rowid` last: same-named entries (a file name repeated across folders)
-  // come in insertion order whichever plan below runs. The plans visit `files`
-  // in different orders, so without it the ADV_LIMIT cut could fall on
-  // different rows of a tie group. It costs nothing: the ordering index sorts
-  // equal keys by rowid, so no plan gains a temp B-tree.
-  const tail = `${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY is_dir DESC, name, rowid LIMIT ?`;
-  params.push(ADV_LIMIT);
+  const order = `is_dir DESC, ${column} ${direction}, ${ties}`;
+  const tail = `${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY ${order} LIMIT ?`;
+  params.push(limit);
 
   const drive = q.tags.length > 0 ? tagDrive(db, q) : null;
   lastTagDriveForTest = drive;
   // P2-3: cache by the assembled SQL string. The same filter shape (same set
   // of active filters) produces identical SQL across keystrokes → cache hit;
   // only the param values differ, and those bind at .all() time.
-  let rows: FileRow[];
+  let rows: AdvancedRow[];
   if (drive) {
     // CROSS JOIN pins the loop order: the candidate paths drive and each looks
     // its row up by primary key. Spelled `path IN (subquery)`, the planner
@@ -957,16 +1092,16 @@ function advancedQueryWithDb(db: DB, q: SearchQuery, pathPrefix = ''): IndexEntr
     // The subquery sits in FROM, so its parameters come before the WHERE's.
     rows = prepareCached(
       db,
-      `SELECT files.* FROM (
+      `SELECT files.rowid, files.* FROM (
          SELECT DISTINCT path AS tagged_path FROM file_tags WHERE tag ${
            drive.length === 1 ? '= ?' : `IN (${drive.map(() => '?').join(',')})`
          }
        ) AS tagged CROSS JOIN files ON files.path = tagged.tagged_path ${tail}`
-    ).all(...drive, ...params) as FileRow[];
+    ).all(...drive, ...params) as AdvancedRow[];
   } else {
-    rows = prepareCached(db, `SELECT * FROM files ${tail}`).all(...params) as FileRow[];
+    rows = prepareCached(db, `SELECT rowid, * FROM files ${tail}`).all(...params) as AdvancedRow[];
   }
-  return rows.map(rowToEntry);
+  return rows;
 }
 
 /** Advanced query over the writable application connection. */
@@ -975,8 +1110,71 @@ export function advancedQuery(
   q: SearchQuery,
   pathPrefix = ''
 ): IndexEntry[] {
-  normalizePathPrefix(pathPrefix);
-  return advancedQueryWithDb(getDb(rootPath), q, pathPrefix);
+  const scope = pathScope('path', pathPrefix);
+  return advancedQueryRows(getDb(rootPath), q, scope, ADV_LIMIT).map(rowToEntry);
+}
+
+/** Bind the anchor to one connection, files snapshot and search. Object key
+ *  order may differ after an IPC round trip; use the normalized SQL scope. */
+function pageCursor(
+  db: DB,
+  q: SearchQuery,
+  scope: PathScope | null,
+  sort: AdvancedSearchSort,
+  rowid: number
+): AdvancedSearchCursor {
+  let revision = filesRevision.get(db);
+  if (!revision) {
+    revision = randomUUID();
+    filesRevision.set(db, revision);
+  }
+  const { data_version } = prepareCached(db, 'PRAGMA data_version').get() as { data_version: number };
+  const query = JSON.stringify(q, Object.keys(q).sort());
+  const version = createHash('sha256')
+    .update(JSON.stringify([revision, data_version, scope?.params, query, sort.key, sort.dir, rowid]))
+    .digest('hex');
+  return { rowid, version };
+}
+
+/** Read the anchor, version and one extra match under a single snapshot.
+ *  No transaction or per-search state survives the call. */
+export function advancedQueryPage(
+  rootPath: string,
+  q: SearchQuery,
+  pathPrefix = '',
+  cursor?: AdvancedSearchCursor,
+  requestedSort?: AdvancedSearchSort
+): AdvancedSearchPage {
+  const sort = requestedSort === undefined ? DEFAULT_SEARCH_SORT : checkedAdvancedSearchSort(requestedSort);
+  const scope = pathScope('path', pathPrefix);
+  const db = getDb(rootPath);
+  // Its first use can install triggers and backfill rows. Keep those writes
+  // out of the short read transaction below.
+  if (q.tags.length) ensureTagIndex(db);
+  return db.transaction((): AdvancedSearchPage => {
+    let after: SearchAnchor | undefined;
+    if (cursor) {
+      after = prepareCached(db, 'SELECT rowid, name, is_dir, size, mtime, ext FROM files WHERE rowid = ?')
+        .get(cursor.rowid) as SearchAnchor | undefined;
+      if (!after || pageCursor(db, q, scope, sort, after.rowid).version !== cursor.version) {
+        return { entries: [], hasMore: false, nextCursor: null, indexChanged: true };
+      }
+    }
+    const rows = advancedQueryRows(db, q, scope, ADV_LIMIT + 1, after, sort);
+    const hasMore = rows.length > ADV_LIMIT;
+    if (hasMore) rows.pop();
+    const nextCursor = hasMore ? pageCursor(db, q, scope, sort, rows[ADV_LIMIT - 1].rowid) : null;
+    // Only the app's paged results carry write snapshots. Leave quick
+    // search and MCP's non-paged query free of filesystem identifiers.
+    const entries = rows.map((row) => {
+      const entry = rowToEntry(row);
+      if (typeof row.identity === 'string' && /^[a-f0-9]{64}$/.test(row.identity)) {
+        entry.identity = row.identity;
+      }
+      return entry;
+    });
+    return { entries, hasMore, nextCursor, indexChanged: false };
+  })();
 }
 
 function distinctTagsWithDb(db: DB): string[] {

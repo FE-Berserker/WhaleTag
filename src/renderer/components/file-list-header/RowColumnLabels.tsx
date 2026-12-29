@@ -1,4 +1,4 @@
-import { memo, useState } from 'react';
+import { memo, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   Box,
@@ -30,6 +30,9 @@ export interface RowColumnLabelsProps {
   // H.23 P1-5 column plumbing.
   columnWidths: { name: number; size: number; modified: number };
   hiddenColumns: readonly string[];
+  /** Preserve checked preferences for columns omitted only to fit this width. */
+  preferredHidden?: readonly string[];
+  endAction?: ReactNode;
   setColumnWidth: (
     columnId: 'name' | 'size' | 'modified',
     widthPx: number
@@ -67,6 +70,8 @@ export const RowColumnLabels = memo(function RowColumnLabels(
     setSort,
     columnWidths,
     hiddenColumns,
+    preferredHidden = hiddenColumns,
+    endAction,
     setColumnWidth,
     toggleColumn,
   } = props;
@@ -172,6 +177,7 @@ export const RowColumnLabels = memo(function RowColumnLabels(
   return (
     <Stack
       direction="row"
+      data-testid="list-column-labels"
       onContextMenu={onHeaderContextMenu}
       sx={{
         alignItems: 'center',
@@ -201,6 +207,7 @@ export const RowColumnLabels = memo(function RowColumnLabels(
         onMouseEnter={() => setHoveredColumnKey('name')}
         onMouseLeave={() => setHoveredColumnKey(null)}
         sx={{
+          display: hiddenColumns.includes('name') ? 'none' : 'flex',
           position: 'relative',
           flex: '0 1 30%',
           flexBasis: renderedColumnWidths.name,
@@ -222,7 +229,8 @@ export const RowColumnLabels = memo(function RowColumnLabels(
       <Typography
         role="columnheader"
         variant="caption"
-        sx={{ flex: 1, fontWeight: 600, pl: 0.5 }}
+        noWrap
+        sx={{ flex: 1, minWidth: 0, fontWeight: 600, pl: 0.5 }}
       >
         {labels.tags}
       </Typography>
@@ -278,6 +286,7 @@ export const RowColumnLabels = memo(function RowColumnLabels(
           {renderResizeHandle('modified')}
         </Box>
       ) : null}
+      {endAction}
       {/* H.23 P1-5: column-visibility menu (right-click anywhere on the
           header strip opens this). Items are checkboxes — clicking toggles
           `hiddenColumns` via `toggleColumn`. The `tags` column is the only
@@ -294,7 +303,7 @@ export const RowColumnLabels = memo(function RowColumnLabels(
       >
         {(['name', 'tags', 'size', 'modified'] as const).map((cid) => {
           const isTags = cid === 'tags';
-          const hidden = hiddenColumns.includes(cid);
+          const hidden = preferredHidden.includes(cid);
           return (
             <MenuItem
               key={cid}

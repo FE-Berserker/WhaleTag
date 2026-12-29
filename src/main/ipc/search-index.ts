@@ -1,9 +1,10 @@
 import { typedHandle } from './typed';
 import { extractGps } from '../exif';
 import { request } from '../index-worker-host';
+import { collectionPage } from '../collection-page';
 import { noteManualFulltextRebuild, noteManualRebuild, setFulltextRoots } from '../dir-watcher';
 import { assertWithinAllowedRoot } from '../allowed-roots';
-import type { SearchQuery } from '../../shared/search-query';
+import { checkedAdvancedSearchSort, type SearchQuery } from '../../shared/search-query';
 import type { ExifProcessedRecord } from '../../shared/ipc-types';
 
 /**
@@ -72,6 +73,26 @@ export function registerSearchIndexHandlers(): void {
   typedHandle('index:advanced', (_event, rootPath: string, q: SearchQuery) => {
     assertWithinAllowedRoot(rootPath);
     return request('index:advanced', { rootPath, q });
+  });
+
+  typedHandle('index:advancedPage', (_event, rootPath, q, cursor, sort, collection) => {
+    assertWithinAllowedRoot(rootPath);
+    const args = sort === undefined
+      ? { rootPath, q }
+      : { rootPath, q, sort: checkedAdvancedSearchSort(sort) };
+    // Only the worker can determine whether a well-formed cursor is still current.
+    if (cursor !== undefined && (
+      !cursor || typeof cursor !== 'object' || Array.isArray(cursor) ||
+      !Number.isSafeInteger(cursor.rowid) || cursor.rowid < 1 ||
+      typeof cursor.version !== 'string' || !/^[0-9a-f]{64}$/.test(cursor.version)
+    )) {
+      throw new Error('Refused: invalid advanced search cursor');
+    }
+    const payload = cursor === undefined ? args : {
+      ...args, cursor: { rowid: cursor.rowid, version: cursor.version },
+    };
+    const query = () => request('index:advancedPage', payload);
+    return collection === true ? collectionPage(rootPath, !!cursor, query) : query();
   });
 
   typedHandle('index:tags', (_event, rootPath: string) => {

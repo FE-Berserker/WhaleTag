@@ -27,6 +27,7 @@ import {
   setDeleteToTrash,
   setDefaultViewMode,
   setShowHiddenFiles,
+  setSmartCollectionsEnabled,
   setShowLunar,
   setTaskReminderEnabled,
   setTaskReminderLocationId,
@@ -107,6 +108,7 @@ export function GeneralSection() {
     (s: RootState) => s.settings?.showHiddenFiles ?? false
   );
   const showLunar = useSelector((s: RootState) => s.settings?.showLunar ?? false);
+  const collectionsEnabled = useSelector((s: RootState) => s.settings?.smartCollectionsEnabled !== false);
 
   const handleThemeModeChange = (value: ThemeMode) => {
     dispatch(setThemeMode(value));
@@ -218,6 +220,17 @@ export function GeneralSection() {
             checked={showHiddenFiles}
             onChange={(e) => dispatch(setShowHiddenFiles(e.target.checked))}
             slotProps={{ input: { 'aria-label': t('showHiddenFiles') } }}
+          />
+        </SettingsRow>
+        <SettingsRow
+          id="settings-anchor-smart-collections"
+          label={t('smartCollections')}
+          hint={t('smartCollectionsHint')}
+        >
+          <Switch
+            checked={collectionsEnabled}
+            onChange={(e) => dispatch(setSmartCollectionsEnabled(e.target.checked))}
+            slotProps={{ input: { 'aria-label': t('smartCollections') } }}
           />
         </SettingsRow>
       </SettingsGroup>

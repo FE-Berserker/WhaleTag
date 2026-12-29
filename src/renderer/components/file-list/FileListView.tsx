@@ -11,6 +11,7 @@ import type { DirEntry } from '../../../shared/ipc-types';
 import type { ViewMode } from '../../../shared/whale-meta';
 import type { MapProvider } from '-/reducers/settings';
 import type { FileCellData } from '-/components/file-cell';
+import type { FocusIndexSetter } from '../focus-store';
 import type { WorkflowStage } from '../../domain/workflow';
 import { VirtualFileViewport } from './VirtualFileViewport';
 import GridCell from '-/components/GridCell';
@@ -96,6 +97,7 @@ export interface FileListViewProps {
     entry: DirEntry,
     mods: { shift: boolean; toggle: boolean }
   ) => void;
+  setFocusIndex: FocusIndexSetter;
   onDeleteSelected: () => void;
   /** Path → coordinates map used by the Mapique perspective. */
   geoByName: Map<string, { lat: number; lng: number } | null>;
@@ -127,6 +129,7 @@ export default function FileListView({
   stages,
   onMoveToColumn,
   onSelectGallery,
+  setFocusIndex,
   onDeleteSelected,
   geoByName,
   mapProvider,
@@ -202,7 +205,9 @@ export default function FileListView({
   } else if (viewMode === 'gallery') {
     perspective = (
       <GalleryView
-        entries={data.entries}
+        mediaEntries={data.entries}
+        focusStore={data.focusStore}
+        setFocusIndex={setFocusIndex}
         thumbCache={data.thumbCache}
         entrySize={entrySize}
         selected={selectedPaths}

@@ -23,7 +23,7 @@
  *    evaluated the import.
  *  - Writes are **atomic + durable**: delegated to the shared
  *    `atomicWriteText` helper (the same one used by sidecar / index /
- *    thumbnail), which writes a pid+counter-unique temp, `datasync`s the
+ *    thumbnail), which exclusively creates a random temp, `datasync`s the
  *    bytes to stable storage, and only then `rename`s over the final file.
  *    The `datasync` before rename is what prevents a post-rename crash from
  *    exposing a partially-flushed temp as the target — the exact failure
@@ -42,8 +42,12 @@ import { app } from 'electron';
 import path from 'path';
 import { promises as fsp } from 'fs';
 import { atomicWriteText } from './atomic-write';
+import { cleanupCollectionReceiptTemps } from './collection-receipt-cleanup';
+import { recoverCollectionReceiptMoves } from './collection-receipt-review';
 
 let _persistDir: string | null = null;
+const rootKey = 'persist:whale-root';
+let receiptCleanup: Promise<void> | undefined;
 
 /** Paths whose pre-session backup has already been taken in this process. */
 const backedUpPaths = new Set<string>();
@@ -88,7 +92,7 @@ async function backupOnce(filePath: string): Promise<void> {
   }
 }
 
-export async function persistRead(key: string): Promise<string | null> {
+async function readValue(key: string): Promise<string | null> {
   try {
     return await fsp.readFile(filePathForKey(key), 'utf8');
   } catch (e) {
@@ -102,6 +106,48 @@ export async function persistRead(key: string): Promise<string | null> {
   }
 }
 
+/** The first root read and an early review share one startup task, including
+ * the read itself. Keep the initial profile for cleanup even if redux-persist
+ * acknowledges the operation before a slow move recovery finishes. */
+function startReceiptCleanup(profile: Promise<string | null>): Promise<void> {
+  return profile.then(async (value) => {
+    const ownsProfile = () => app.hasSingleInstanceLock?.() &&
+      path.join(app.getPath('userData'), 'persist') === persistDir();
+    if (!ownsProfile()) return;
+    // A slow recovery must not authorize cleanup in a replacement profile
+    // directory, even if the replacement has the same absolute path.
+    const base = value?.includes('collectionRecovery')
+      ? await fsp.lstat(persistDir(), { bigint: true }) : undefined;
+    // An interrupted move can outlive the pending record or even the profile.
+    const protectedNames = await recoverCollectionReceiptMoves();
+    if (protectedNames !== null && value && base && ownsProfile()) {
+      await cleanupCollectionReceiptTemps(app, value, undefined, protectedNames, base);
+    }
+  }).catch((error: unknown) => {
+    console.warn('[persist-storage] collection receipt maintenance failed', error);
+  });
+}
+
+/** Only manual operations wait. Publish the barrier before any read resolves
+ * and return the original, independently rejecting read to the renderer. */
+export function persistRead(key: string): Promise<string | null> {
+  const value = readValue(key);
+  if (key === rootKey) receiptCleanup ??= startReceiptCleanup(value);
+  return value;
+}
+
+export function waitForReceiptCleanup(): Promise<void> {
+  return receiptCleanup ??= startReceiptCleanup(readValue(rootKey));
+}
+
+/** Short-lived per-operation receipts must not leave a pre-session .bak
+ * containing old file names and tag snapshots after acknowledgement. */
+export async function writeCollectionReceipt(key: string, value: string): Promise<void> {
+  if (!/^collection-[a-f0-9]{32}$/.test(key)) throw new Error('Invalid receipt key');
+  await fsp.mkdir(persistDir(), { recursive: true });
+  await atomicWriteText(filePathForKey(key), value, { mode: 0o600, collectionReceipt: true });
+}
+
 export async function persistWrite(key: string, value: string): Promise<void> {
   const filePath = filePathForKey(key);
   try {
@@ -111,7 +157,7 @@ export async function persistWrite(key: string, value: string): Promise<void> {
     // every keystroke flush.
     await backupOnce(filePath);
     // Atomic + durable write via the shared helper (same one used by sidecar
-    // / index / thumbnail): write a pid+counter-unique temp, `datasync` the
+    // / index / thumbnail): exclusively create a random temp, `datasync` the
     // bytes to stable storage, then rename over the final file. The
     // `datasync` before rename is what prevents a post-rename crash from
     // exposing a partially-flushed temp as the target — the exact failure

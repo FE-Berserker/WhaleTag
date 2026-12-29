@@ -4,10 +4,13 @@ import { existsSync, promises as fsp, realpathSync } from 'fs';
 import { createRequire } from 'module';
 import os from 'os';
 import path from 'path';
+import type { AdvancedSearchCursor, SidecarReadResult } from '../../shared/ipc-types';
+import { emptyQuery } from '../../shared/search-query';
 import { getAllowedRoots, setAllowedRoots, setReadOnlyRoots } from '../allowed-roots';
 import { clearPickedFiles, rememberPickedFile } from '../picked-sources';
 
 const require_ = createRequire(__filename);
+const searchCursor: AdvancedSearchCursor = { rowid: 300, version: 'a'.repeat(64) };
 // `./typed` binds `ipcMain` at load: forget it too, or the handlers register
 // into a previous rig's stub.
 const MODULE_SPECS = [
@@ -109,6 +112,14 @@ function buildRig(): TestRig {
   injectMock('../index-worker-host', {
     request: (channel: string, payload: unknown) => {
       workerCalls.push({ channel, payload });
+      if (channel === 'index:advancedPage') {
+        if ((payload as { cursor?: AdvancedSearchCursor }).cursor) {
+          return Promise.resolve({ entries: [], hasMore: false, nextCursor: null, indexChanged: true });
+        }
+        return Promise.resolve({
+          entries: [{ path: 'report.pdf' }], hasMore: true, nextCursor: searchCursor, indexChanged: false,
+        });
+      }
       return Promise.resolve([]);
     },
   });
@@ -293,6 +304,62 @@ describe('IPC boundary guards', () => {
     await read(many);
   });
 
+  it('sidecar:resolveOwnership rejects invalid evidence, path components and protected endpoints', async () => {
+    const resolve = rig.handlers.get('sidecar:resolveOwnership')!;
+    const request = {
+      dirPath: root, sourceName: 'old.txt', targetName: 'new.txt',
+      token: 'a'.repeat(64), workflowValues: ['pending', 'approved'],
+    };
+    await assert.rejects(async () => resolve({}, null), /Refused/);
+    for (const change of [
+      { token: 'bad' }, { token: ['a'.repeat(64)] }, { workflowValues: [42] },
+      { dirPath: '.' }, { dirPath: outside }, { dirPath: path.join(root, '.whale') },
+      { targetName: request.sourceName },
+    ]) {
+      await assert.rejects(async () => resolve({}, { ...request, ...change }), /Refused/);
+    }
+    const linked = path.join(root, 'link');
+    await fsp.symlink(outside, linked, 'junction');
+    const protectedFolder = path.join(root, 'protected');
+    await fsp.mkdir(protectedFolder);
+    setReadOnlyRoots([protectedFolder]);
+    for (const key of ['sourceName', 'targetName']) {
+      for (const name of ['.', '..', '.whale', 'a/b', 'a\\b', 'link', 42]) {
+        await assert.rejects(async () => resolve({}, { ...request, [key]: name }), /Refused/);
+      }
+      await assert.rejects(async () => resolve({}, { ...request, [key]: 'protected' }), /read-only/);
+    }
+    setReadOnlyRoots([root]);
+    await assert.rejects(async () => resolve({}, request), /read-only/);
+    assert.ok(!existsSync(path.join(root, '.whale')));
+    assert.ok(!existsSync(path.join(outside, '.whale')));
+    assert.deepEqual(rig.workerCalls, []);
+  });
+
+  it('sidecar:resolveOwnership refreshes both names only after a confirmed merge', async () => {
+    const sourceName = '02.txt';
+    const targetName = 'renamed.txt';
+    const source = path.join(root, sourceName);
+    await fsp.writeFile(source, 'reviewed');
+    await rig.handlers.get('sidecar:write')!({}, source, { tags: ['approved'] });
+    await fsp.rename(source, path.join(root, targetName));
+    await fsp.writeFile(source, 'new file');
+    await fsp.writeFile(path.join(root, '.whale', 'index.db'), 'existing');
+    const read = rig.handlers.get('sidecar:readManyDetailed')!;
+    const detail = await read({}, root, [sourceName, targetName]) as SidecarReadResult;
+    const issue = detail.issues.find((item) => item.kind === 'ownership');
+    assert.ok(issue && !issue.blocked);
+    const resolve = rig.handlers.get('sidecar:resolveOwnership')!;
+    const request = { dirPath: root, sourceName, targetName, token: issue.token, workflowValues: [] };
+    assert.deepEqual(await resolve({}, { ...request, token: '0'.repeat(64) }), { status: 'conflict' });
+    assert.deepEqual(rig.workerCalls, []);
+    assert.equal((await resolve({}, request) as { status: string }).status, 'resolved');
+    assert.deepEqual(await resolve({}, request), { status: 'conflict' });
+    assert.deepEqual(rig.workerCalls, [
+      { channel: 'index:refreshPaths', payload: { rootPath: root, paths: [sourceName, targetName] } },
+    ]);
+  });
+
   it('sidecar:writeMany validates every path before writing any entry', async () => {
     const write = rig.handlers.get('sidecar:writeMany')!;
     const insideFile = path.join(root, 'a.txt');
@@ -393,7 +460,9 @@ describe('IPC boundary guards', () => {
     assert.ok(result[1].error);
     assert.deepEqual(result.map((r) => r.tags), [['0'], undefined, ['2'], ['0', '3']]);
     assert.equal(await fsp.readFile(corrupt, 'utf8'), '{');
-    assert.equal(renames.mock.callCount(), 1);
+    // The lock directory is also published by rename. Count data commits only.
+    const commits = renames.mock.calls.filter(({ arguments: [, to] }) => path.basename(String(to)) === 'wsd.json');
+    assert.equal(commits.length, 1);
     assert.deepEqual(rig.workerCalls, [
       { channel: 'index:refreshPaths', payload: { rootPath: root, paths: ['a.txt', 'b.txt'] } },
     ]);
@@ -439,6 +508,7 @@ describe('IPC boundary guards', () => {
   const searchCases = [
     ['index:query', ['query']],
     ['index:advanced', [{}]],
+    ['index:advancedPage', [{}]],
     ['index:tags', []],
     ['index:status', []],
     ['fulltext:search', ['query']],
@@ -463,6 +533,76 @@ describe('IPC boundary guards', () => {
     for (const call of rig.workerCalls) {
       assert.equal((call.payload as { rootPath: string }).rootPath, root);
     }
+  });
+
+  it('index:advancedPage keeps the first request cursor-free and returns the continuation', async () => {
+    const q = { ...emptyQuery(), tags: ['work'], extensions: ['pdf'] };
+    const page = await rig.handlers.get('index:advancedPage')!({}, root, q);
+    assert.deepEqual(rig.workerCalls, [
+      { channel: 'index:advancedPage', payload: { rootPath: root, q } },
+    ]);
+    assert.deepEqual(page, {
+      entries: [{ path: 'report.pdf' }], hasMore: true, nextCursor: searchCursor, indexChanged: false,
+    });
+  });
+
+  it('index:advancedPage forwards only cursor fields and preserves an index change', async () => {
+    const q = { ...emptyQuery(), tags: ['work'] };
+    const cursor = { ...searchCursor, pathPrefix: 'prefix', limit: 9999, rootPath: outside };
+    const page = await rig.handlers.get('index:advancedPage')!({}, root, q, cursor, undefined, 'prefix', 9999);
+    assert.deepEqual(rig.workerCalls, [
+      { channel: 'index:advancedPage', payload: { rootPath: root, q, cursor: searchCursor } },
+    ]);
+    assert.deepEqual(page, { entries: [], hasMore: false, nextCursor: null, indexChanged: true });
+  });
+
+  it('index:advancedPage passes only the sort key and direction for both initial and continued searches', async () => {
+    const search = rig.handlers.get('index:advancedPage')!;
+    const q = emptyQuery();
+    for (const key of ['name', 'size', 'modified', 'extension']) {
+      for (const dir of ['asc', 'desc']) {
+        const sort = { key, dir, limit: 999, rootPath: outside };
+        await search({}, root, q, undefined, sort);
+        await search({}, root, q, searchCursor, sort);
+        const payload = { rootPath: root, q, sort: { key, dir } };
+        assert.deepEqual(rig.workerCalls.slice(-2), [
+          { channel: 'index:advancedPage', payload },
+          { channel: 'index:advancedPage', payload: { ...payload, cursor: searchCursor } },
+        ]);
+      }
+    }
+  });
+
+  it('index:advancedPage refuses unsupported sorts before worker dispatch', async () => {
+    const search = rig.handlers.get('index:advancedPage')!;
+    const q = emptyQuery();
+    await assert.rejects(async () => search({}, outside, q, undefined, null), /outside any configured location/);
+    const invalid = [
+      null, false, 'prefix', {}, Object.assign([], { key: 'name', dir: 'asc' }),
+      ...['', null, 1, ['name'], 'constructor', 'path', 'mtime', 'name DESC'].map((key) => ({ key, dir: 'asc' })),
+      ...['', null, 1, 'ASC', 'desc, rowid'].map((dir) => ({ key: 'name', dir })),
+    ];
+    for (const sort of invalid) {
+      await assert.rejects(async () => search({}, root, q, searchCursor, sort), /Refused: invalid advanced search sort/);
+    }
+    assert.equal(rig.workerCalls.length, 0);
+  });
+
+  it('index:advancedPage checks the root first and rejects malformed cursors before worker dispatch', async () => {
+    const search = rig.handlers.get('index:advancedPage')!;
+    const q = emptyQuery();
+    await assert.rejects(async () => search({}, outside, q, null), /outside any configured location/);
+    const invalid = [
+      null, [], false, 'prefix', {}, Object.assign([], searchCursor),
+      ...[undefined, '1', 0, -1, 1.5, NaN, Infinity, Number.MAX_SAFE_INTEGER + 1]
+        .map((rowid) => ({ ...searchCursor, rowid })),
+      ...[undefined, null, 1, '', ' ', 'a'.repeat(63), 'a'.repeat(65), 'X'.repeat(64)]
+        .map((version) => ({ ...searchCursor, version })),
+    ];
+    for (const cursor of invalid) {
+      await assert.rejects(async () => search({}, root, q, cursor), /Refused: invalid advanced search cursor/);
+    }
+    assert.equal(rig.workerCalls.length, 0);
   });
 
   it('ext:listRevisions rejects an outside filePath without calling the revision service', async () => {

@@ -24,35 +24,24 @@ import { useTranslation } from 'react-i18next';
 
 import type { ViewMode } from '../../../shared/whale-meta';
 
-/**
- * The perspective switcher: list / grid / gallery always inline, the
- * specialized perspectives inline while there is room (`foldViews === false`)
- * and in an overflow menu otherwise. `FileListHeader` owns the width
- * measurement that decides `foldViews`.
- */
+/** The header measures its own content box and picks how many views fit. */
 export function ViewSwitcher({
   viewMode,
   setViewMode,
   workbench,
-  foldViews,
+  layout,
 }: {
   viewMode: ViewMode;
   setViewMode: (m: ViewMode) => void;
   workbench: boolean;
-  /** True once the header is narrower than the fold threshold; the
-   *  specialized perspectives then move into the overflow menu. */
-  foldViews: boolean;
+  layout: 'all' | 'primary' | 'menu';
 }) {
   const { t } = useTranslation();
 
-  // The specialized perspectives fold into an overflow menu so the view
-  // switcher never overflows the header at narrow window widths — list / grid
-  // / gallery stay inline (the common file-browsing views). When a specialized
-  // view is active, its icon shows on the overflow trigger (highlighted) so the
-  // active perspective is always visible instead of buried in the menu. The
-  // workbench is a perspective like the others; it only exists for a location
-  // that takes part in folder sharing.
-  const specializedViews: { value: ViewMode; Icon: ElementType; label: string }[] = [
+  const views: { value: ViewMode; Icon: ElementType; label: string }[] = [
+    { value: 'list', Icon: ViewListIcon, label: t('viewList') },
+    { value: 'grid', Icon: GridViewIcon, label: t('viewGrid') },
+    { value: 'gallery', Icon: PhotoLibraryIcon, label: t('viewGallery') },
     { value: 'task', Icon: AssignmentIcon, label: t('viewTask') },
     { value: 'calendar', Icon: CalendarMonthIcon, label: t('viewCalendar') },
     { value: 'folderviz', Icon: AccountTreeIcon, label: t('viewFolderViz') },
@@ -61,71 +50,48 @@ export function ViewSwitcher({
     { value: 'knowledge-graph', Icon: HubIcon, label: t('viewKnowledgeGraph') },
   ];
   if (workbench) {
-    specializedViews.push({ value: 'workbench', Icon: DashboardIcon, label: t('viewWorkbench') });
+    views.push({ value: 'workbench', Icon: DashboardIcon, label: t('viewWorkbench') });
   }
-  const activeSpecialized = specializedViews.find((v) => v.value === viewMode);
-  const ActiveSpecializedIcon = activeSpecialized?.Icon;
+  const inlineCount = layout === 'all' ? views.length : layout === 'primary' ? 3 : 0;
+  const overflow = views.slice(inlineCount);
+  const active = overflow.find((v) => v.value === viewMode);
+  const OverflowIcon = active?.Icon ?? MoreHorizIcon;
+  const triggerLabel = layout === 'menu' ? t('actionSwitchView') : active?.label ?? t('more');
   const [viewMenuAnchor, setViewMenuAnchor] = useState<HTMLElement | null>(null);
 
   return (
     <>
-      {/* View toggle. Wide (workspace ≥720): every perspective inline.
-          Narrow: list / grid / gallery inline + the specialized ones in the
-          overflow menu so the switcher never overflows the header. */}
-      <ToggleButtonGroup
-        size="small"
-        exclusive
-        value={viewMode}
-        onChange={(_e, mode: ViewMode | null) => {
-          if (mode) setViewMode(mode);
-        }}
-      >
-        <ToggleButton value="list" aria-label={t('viewList')} sx={{ px: 1, py: 0.25 }}>
-          <Tooltip title={t('viewList')}>
-            <ViewListIcon fontSize="small" />
-          </Tooltip>
-        </ToggleButton>
-        <ToggleButton value="grid" aria-label={t('viewGrid')} sx={{ px: 1, py: 0.25 }}>
-          <Tooltip title={t('viewGrid')}>
-            <GridViewIcon fontSize="small" />
-          </Tooltip>
-        </ToggleButton>
-        <ToggleButton value="gallery" aria-label={t('viewGallery')} sx={{ px: 1, py: 0.25 }}>
-          <Tooltip title={t('viewGallery')}>
-            <PhotoLibraryIcon fontSize="small" />
-          </Tooltip>
-        </ToggleButton>
-        {!foldViews
-          ? specializedViews.map((v) => {
-              const Icon = v.Icon;
-              return (
-                <ToggleButton key={v.value} value={v.value} aria-label={v.label} sx={{ px: 1, py: 0.25 }}>
-                  <Tooltip title={v.label}>
-                    <Icon fontSize="small" />
-                  </Tooltip>
-                </ToggleButton>
-              );
-            })
-          : null}
-      </ToggleButtonGroup>
-      {foldViews ? (
+      {inlineCount > 0 ? (
+        <ToggleButtonGroup
+          size="small"
+          exclusive
+          value={viewMode}
+          onChange={(_e, mode: ViewMode | null) => {
+            if (mode) setViewMode(mode);
+          }}
+        >
+          {views.slice(0, inlineCount).map(({ value, label, Icon }) => (
+            <ToggleButton key={value} value={value} aria-label={label} sx={{ px: 1, py: 0.25 }}>
+              <Tooltip title={label}>
+                <Icon fontSize="small" />
+              </Tooltip>
+            </ToggleButton>
+          ))}
+        </ToggleButtonGroup>
+      ) : null}
+      {overflow.length > 0 ? (
         <>
-          {/* Overflow for the specialized perspectives. Shows the active one's
-              icon (highlighted) so it's never hidden, else a "more" glyph. */}
-          <Tooltip title={activeSpecialized ? activeSpecialized.label : t('more')}>
+          <Tooltip title={active?.label ?? triggerLabel}>
             <IconButton
               size="small"
               data-testid="view-overflow"
-              color={activeSpecialized ? 'primary' : 'default'}
-              aria-label={activeSpecialized ? activeSpecialized.label : t('more')}
+              color={active ? 'primary' : 'default'}
+              aria-label={triggerLabel}
               aria-haspopup="menu"
+              aria-expanded={Boolean(viewMenuAnchor)}
               onClick={(e) => setViewMenuAnchor(e.currentTarget)}
             >
-              {ActiveSpecializedIcon ? (
-                <ActiveSpecializedIcon fontSize="small" />
-              ) : (
-                <MoreHorizIcon fontSize="small" />
-              )}
+              <OverflowIcon fontSize="small" />
             </IconButton>
           </Tooltip>
           <Menu
@@ -134,7 +100,7 @@ export function ViewSwitcher({
             onClose={() => setViewMenuAnchor(null)}
             slotProps={{ list: { dense: true } }}
           >
-            {specializedViews.map((v) => {
+            {overflow.map((v) => {
               const Icon = v.Icon;
               return (
                 <MenuItem

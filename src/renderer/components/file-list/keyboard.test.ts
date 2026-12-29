@@ -81,6 +81,7 @@ function makeDeps(overrides: Partial<FileListKeyDownDeps> = {}): {
     focusIndex: null,
     setFocusIndex: (index) => calls.focus.push(index),
     selectRow: (index, mods) => calls.select.push([index, mods]),
+    selectAll: () => undefined,
     clearSelection: () => {
       calls.clear += 1;
     },
@@ -108,13 +109,17 @@ function fire(
   key: string,
   {
     shiftKey = false,
+    ctrlKey = false,
+    metaKey = false,
     target = null,
-  }: { shiftKey?: boolean; target?: EventTarget | null } = {}
+  }: { shiftKey?: boolean; ctrlKey?: boolean; metaKey?: boolean; target?: EventTarget | null } = {}
 ): { prevented: boolean } {
   let prevented = false;
   const event = {
     key,
     shiftKey,
+    ctrlKey,
+    metaKey,
     target,
     preventDefault: () => {
       prevented = true;
@@ -123,6 +128,21 @@ function fire(
   handler(event);
   return { prevented };
 }
+
+describe('gallery shortcuts', () => {
+  it('reserves Ctrl/Cmd+A for media only and leaves text selection and dialogs alone', () => {
+    let calls = 0;
+    const { deps } = makeDeps({ viewMode: 'gallery', selectAll: () => { calls++; } });
+    const handle = createKeyDownHandler(deps);
+    assert.equal(fire(handle, 'a', { ctrlKey: true }).prevented, true);
+    assert.equal(fire(handle, 'a', { metaKey: true }).prevented, true);
+    const target = document.createElement('input');
+    assert.equal(fire(handle, 'a', { ctrlKey: true, target }).prevented, false);
+    const modal = createKeyDownHandler({ ...deps, modalOpen: true });
+    assert.equal(fire(modal, 'a', { ctrlKey: true }).prevented, false);
+    assert.equal(calls, 2);
+  });
+});
 
 describe('isInputLike', () => {
   it('treats text inputs, textareas and contenteditables as input-like', () => {

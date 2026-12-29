@@ -21,6 +21,7 @@ import { describe, it, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'module';
 import type { McpApprovalSettlement } from '../shared/mcp-types';
+import { emptyQuery } from '../shared/search-query';
 
 const require_ = createRequire(__filename);
 
@@ -150,6 +151,7 @@ describe('preload bridge — exposed shape', () => {
       'directorySnapshot',
       'directoryChanges',
       'setAllowedRoots',
+      'checkLocationRoot',
       'importExternalFiles',
       'writeClipboardFiles',
       'hasClipboardFiles',
@@ -161,8 +163,14 @@ describe('preload bridge — exposed shape', () => {
       'writeSidecar',
       'writeSidecars',
       'editTags',
+      'canEditCollection',
+      'editCollectionTags',
+      'refreshCollectionIndex',
+      'verifyCollectionTags',
+      'reviewCollectionTags',
       'readSidecarsDetailed',
       'directorySidecars',
+      'resolveSidecarOwnership',
       'getThumbnail',
       'loadFolderBackground',
       'buildLocationIndex',
@@ -183,6 +191,8 @@ describe('preload bridge — exposed shape', () => {
       'deleteShareMessage',
       'setShareMessageIdentity',
       'persistRead',
+      'listCollectionReceiptTemps',
+      'manageCollectionReceiptTemp',
       'persistWrite',
       'flushComplete',
       'onBeforeUnloadFlush',
@@ -234,6 +244,12 @@ describe('preload bridge — invoke channels', () => {
     assert.deepEqual(invokes[2], { channel: 'fs:directoryChanges', args: ['/b', ['a'], false] });
   });
 
+  it('probes only the supplied location via the typed bridge', async () => {
+    const { api } = loadBridge();
+    await api.checkLocationRoot('/tmp/root');
+    assert.deepEqual(invokes, [{ channel: 'fs:checkLocationRoot', args: ['/tmp/root'] }]);
+  });
+
   it('keeps the listener for batches overtaken by the invoke reply', async () => {
     const ack = JSON.stringify({ complete: 600, messages: 2 });
     const { api } = loadBridge(ack);
@@ -268,6 +284,72 @@ describe('preload bridge — invoke channels', () => {
       { channel: 'fs:directorySnapshot', args: ['/dir', options] },
       { channel: 'fs:directorySnapshot', args: ['/dir', { tree: true }] },
       { channel: 'sidecar:directorySnapshot', args: ['/dir', '["file"]'] },
+    ]);
+  });
+
+  it('keeps the advanced search page and legacy array on distinct channels', async () => {
+    const { api } = loadBridge();
+    const q = { ...emptyQuery(), text: 'report', tags: ['work'] };
+    const cursor = { rowid: 300, version: 'a'.repeat(64) };
+    await api.advancedIndex('/root', q);
+    await api.advancedIndexPage('/root', q);
+    await api.advancedIndexPage('/root', q, cursor);
+    const sort = { key: 'modified', dir: 'desc' } as const;
+    await api.advancedIndexPage('/root', q, undefined, sort);
+    await api.advancedIndexPage('/root', q, cursor, sort);
+    assert.deepEqual(invokes, [
+      { channel: 'index:advanced', args: ['/root', q] },
+      { channel: 'index:advancedPage', args: ['/root', q] },
+      { channel: 'index:advancedPage', args: ['/root', q, cursor] },
+      { channel: 'index:advancedPage', args: ['/root', q, undefined, sort] },
+      { channel: 'index:advancedPage', args: ['/root', q, cursor, sort] },
+    ]);
+  });
+
+  it('forwards the ownership confirmation and its original evidence token together', async () => {
+    const { api } = loadBridge();
+    const request = {
+      dirPath: '/dir', sourceName: 'old.txt', targetName: 'new.txt',
+      token: 'a'.repeat(64), workflowValues: ['pending', 'approved'],
+    };
+    await api.resolveSidecarOwnership(request);
+    assert.deepEqual(invokes, [{ channel: 'sidecar:resolveOwnership', args: [request] }]);
+  });
+
+  it('binds collection edits and refresh-only retries to their location', async () => {
+    const { api } = loadBridge();
+    const edits = [{ filePath: '/dir/a', isDir: false, size: 0, mtime: 100,
+      tags: ['todo'], add: ['done'], remove: ['todo'] }];
+    await api.canEditCollection('/dir');
+    await api.editCollectionTags('/dir', edits, ['todo', 'done'], 'op');
+    await api.refreshCollectionIndex('/dir', ['/dir/a']);
+    const proofs = [{ filePath: '/dir/b', identity: 'a'.repeat(64), operationId: 'b'.repeat(32) }];
+    await api.verifyCollectionTags('/dir', proofs, ['/dir/a']);
+    await api.reviewCollectionTags('/dir', ['/dir/b']);
+    assert.deepEqual(invokes.map(({ channel, args }) => [channel, args]), [
+      ['collection:canEdit', ['/dir']],
+      ['collection:editTags', ['/dir', edits, ['todo', 'done'], 'op']],
+      ['collection:refreshIndex', ['/dir', ['/dir/a']]],
+      ['collection:verifyTags', ['/dir', proofs, ['/dir/a']]],
+      ['collection:reviewTags', ['/dir', ['/dir/b']]],
+    ]);
+  });
+
+  it('reviews receipt temps through opaque tokens without exposing a path-based mutation', async () => {
+    const { api } = loadBridge();
+    await api.listCollectionReceiptTemps();
+    await api.manageCollectionReceiptTemp('handle', 'isolate');
+    await api.manageCollectionReceiptTemp('handle2', 'restore');
+    await api.manageCollectionReceiptTemp('handle3', 'trash');
+    await api.manageCollectionReceiptTemp('handle4', 'keepOriginal');
+    await api.manageCollectionReceiptTemp('handle5', 'keepIsolated');
+    assert.deepEqual(invokes.map(({ channel, args }) => [channel, args]), [
+      ['persist:listReceiptTemps', []],
+      ['persist:manageReceiptTemp', ['handle', 'isolate']],
+      ['persist:manageReceiptTemp', ['handle2', 'restore']],
+      ['persist:manageReceiptTemp', ['handle3', 'trash']],
+      ['persist:manageReceiptTemp', ['handle4', 'keepOriginal']],
+      ['persist:manageReceiptTemp', ['handle5', 'keepIsolated']],
     ]);
   });
 

@@ -10,7 +10,9 @@ import {
 } from 'react';
 import { useDispatch, useSelector } from 'react-redux';
 
-import type { DirEntry, TagEdit, TagEditResult } from '../../shared/ipc-types';
+import type {
+  CollectionTagEdit, CollectionTagResult, DirEntry, TagEdit, TagEditResult,
+} from '../../shared/ipc-types';
 import type { SidecarMeta } from '../../shared/whale-meta';
 import { ipcApi } from '-/services/ipc-api';
 import {
@@ -110,6 +112,7 @@ export interface TagMetaContextValue {
    * accompanying tag edits are ignored.
    */
   saveMany: (updates: { entry: DirEntry; meta: SidecarMeta }[]) => Promise<void>;
+  saveCollection: (rootPath: string, edits: CollectionTagEdit[], operationId: string) => Promise<CollectionTagResult[]>;
 }
 
 const TagMetaContext = createContext<TagMetaContextValue | null>(null);
@@ -232,16 +235,31 @@ export function TagMetaContextProvider({ children }: { children: ReactNode }) {
   );
   // A slower batch can finish indexing after a later edit. Order responses
   // for overlapping paths only, including single-file writes.
-  const pendingWrites = useRef(new Map<string, Promise<void>>());
-  const saveMany = useCallback(
-    async (updates: { entry: DirEntry; meta: SidecarMeta }[]) => {
+  const pendingWrites = useRef(new Map<string, Promise<unknown>>());
+  const enqueue = useCallback(
+    async <T,>(paths: string[], write: () => Promise<T>) => {
       const pending = pendingWrites.current;
-      const waiting = new Set<Promise<void>>();
-      for (const { entry } of updates) {
-        const previous = pending.get(entry.path);
+      const waiting = new Set<Promise<unknown>>();
+      for (const path of paths) {
+        const previous = pending.get(path);
         if (previous) waiting.add(previous);
       }
-      const write = () => saveManyTagSidecars(
+      const task = waiting.size ? Promise.allSettled(waiting).then(write) : write();
+      for (const path of paths) pending.set(path, task);
+      try {
+        return await task;
+      } finally {
+        for (const path of paths) {
+          if (pending.get(path) === task) pending.delete(path);
+        }
+      }
+    },
+    []
+  );
+
+  const saveMany = useCallback(
+    (updates: { entry: DirEntry; meta: SidecarMeta }[]) =>
+      enqueue(updates.map(({ entry }) => entry.path), () => saveManyTagSidecars(
         updates,
         tagsByName,
         (edits) => ipcApi.editTags(edits, workflowValues),
@@ -250,18 +268,27 @@ export function TagMetaContextProvider({ children }: { children: ReactNode }) {
             successful.map(({ entry, meta }) => ({ path: entry.path, meta }))
           );
         }
-      );
-      const task = waiting.size ? Promise.allSettled(waiting).then(write) : write();
-      for (const { entry } of updates) pending.set(entry.path, task);
-      try {
-        await task;
-      } finally {
-        for (const { entry } of updates) {
-          if (pending.get(entry.path) === task) pending.delete(entry.path);
-        }
-      }
+      )),
+    [enqueue, tagsByName, workflowValues, applySidecarUpdates]
+  );
+
+  // Collections span directories. Use their index snapshots, never the
+  // current folder's tag map, and share the queue with ordinary edits.
+  const saveCollection = useCallback(
+    (rootPath: string, edits: CollectionTagEdit[], operationId: string) => {
+      const paths = edits.map((edit) => edit.filePath);
+      return enqueue(paths, async () => {
+        const results = await ipcApi.editCollectionTags(rootPath, edits, workflowValues, operationId);
+        const expected = new Set(paths);
+        const updates = results.flatMap((result) =>
+          expected.has(result.filePath) && 'tags' in result
+            ? [{ path: result.filePath, meta: { tags: result.tags } }] : []
+        );
+        if (updates.length) applySidecarUpdates(updates);
+        return results;
+      });
     },
-    [tagsByName, workflowValues, applySidecarUpdates]
+    [enqueue, workflowValues, applySidecarUpdates]
   );
 
   const save = useCallback(
@@ -280,8 +307,9 @@ export function TagMetaContextProvider({ children }: { children: ReactNode }) {
       setActiveTag,
       save,
       saveMany,
+      saveCollection,
     }),
-    [allTags, activeTag, save, saveMany]
+    [allTags, activeTag, save, saveMany, saveCollection]
   );
 
   return (

@@ -53,7 +53,6 @@ const PHOTO = entry('photo.jpg');
 const CLIP = entry('clip.mp4');
 const DOC = entry('doc.pdf');
 const NOTE = entry('note.txt');
-const VISIBLE = [FOLDER, PHOTO, CLIP, DOC, NOTE];
 
 const navigated: string[] = [];
 const dispatches: Array<[DirEntry, ExtensionManifest]> = [];
@@ -76,7 +75,6 @@ function Probe({
   seen,
 }: ProbeProps) {
   seen.current = useFileListOpenEntry({
-    visible: VISIBLE,
     navigateTo: (dir) => navigated.push(dir),
     extension: {
       openWithExtension: async (opened, manifest) => {
@@ -163,9 +161,8 @@ describe('useFileListOpenEntry', () => {
     assert.deepEqual(notices, [['no handler', undefined]]);
   });
 
-  it('builds the playlist from the media files of the visible list only', () => {
+  it('provides a single-entry fallback only when the lightbox is open', () => {
     const { current } = mount();
-    assert.deepEqual(current().lightboxPlaylist, [PHOTO, CLIP]);
     assert.deepEqual(current().lightboxFallbackPlaylist, []);
     // Only images open in the lightbox from `handleOpen`; a video takes the
     // same road as every other file (extension, then the OS default app).

@@ -81,6 +81,39 @@ describe('file read and listing IPC', () => {
     ]);
   });
 
+  it('only probes registered roots, including when they go offline or become files', async () => {
+    const check = handlers.get('fs:checkLocationRoot')!;
+    assert.equal(await check({}, root), true);
+    const nested = path.join(root, 'nested');
+    await fsp.mkdir(nested);
+    await assert.rejects(async () => check({}, nested), /Refused/);
+    await assert.rejects(async () => check({}, outside), /Refused/);
+    setAllowedRoots([nested]);
+    await fsp.rmdir(nested);
+    assert.equal(await check({}, nested), false);
+    await fsp.writeFile(nested, 'file');
+    assert.equal(await check({}, nested), false);
+    await fsp.unlink(nested);
+    await fsp.mkdir(nested);
+    assert.equal(await check({}, nested), true);
+    const pending = check({}, nested);
+    setAllowedRoots([]);
+    assert.equal(await pending, false);
+  });
+
+  it('refuses a root alias redirected to another registered location', async () => {
+    const check = handlers.get('fs:checkLocationRoot')!;
+    const alias = path.join(root, 'alias');
+    const target = path.join(root, 'original');
+    await fsp.mkdir(target);
+    await fsp.symlink(target, alias, 'junction');
+    setAllowedRoots([alias, outside]);
+    assert.equal(await check({}, alias), true);
+    await fsp.unlink(alias);
+    await fsp.symlink(outside, alias, 'junction');
+    assert.equal(await check({}, alias), false);
+  });
+
   it('forces a fresh recursive scan after a nested edit without a root mtime change', async () => {
     await fsp.mkdir(path.join(root, '.whale'));
     await fsp.mkdir(path.join(root, '.hidden'));

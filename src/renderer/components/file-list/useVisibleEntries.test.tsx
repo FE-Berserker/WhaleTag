@@ -79,6 +79,23 @@ afterEach(() => cleanup());
 after(() => cleanupDom?.());
 
 describe('useVisibleEntries', () => {
+  it('shares the ordered media playlist with the lightbox across view changes', () => {
+    const entries = [entry('01.png'), entry('02.txt'), entry('03.mp4')];
+    let value!: VisibleEntries;
+    function Scope({ gallery }: { gallery: boolean }) {
+      value = useVisibleEntries({ entries, tagsByName: TAGS, activeTag: null, gallery });
+      return null;
+    }
+    const view = render(<Scope gallery={false} />);
+    const playlist = value.mediaEntries;
+    assert.deepEqual(playlist, [entries[0], entries[2]]);
+    assert.equal(value.visible, entries);
+    view.rerender(<Scope gallery />);
+    assert.equal(value.visible, playlist);
+    assert.equal(value.entryIndex(entries[2].path), 1);
+    assert.equal(value.entryIndex(entries[1].path), -1);
+  });
+
   it('shows every entry — the same array — while no filter is active', () => {
     const { current } = mount();
     assert.equal(current().visible, ENTRIES);

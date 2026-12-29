@@ -592,9 +592,9 @@ pinUserDataToProductName();
  * Single-instance guard.
  *
  * Two instances on the same userData directory would write the same locations
- * concurrently: two SQLite writers over `index.db` (WAL from two processes),
- * two sidecar writers racing on `<dir>/.whale/wsd.json` (last write wins, and
- * tags silently disappear), and two MCP listeners fighting for one port. The
+ * concurrently: two SQLite writers over `index.db` (WAL from two processes)
+ * and two MCP listeners fighting for one port. The separate wsd.json write
+ * lock also coordinates writers using different userData directories. The
  * lock file lives inside userData, so it lines up with the directory pinned
  * just above.
  *

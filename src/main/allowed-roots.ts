@@ -1,5 +1,5 @@
 import path from 'path';
-import { lstatSync, realpathSync, statSync } from 'fs';
+import { lstatSync, promises as fsp, realpathSync, statSync } from 'fs';
 import { foldPath, isSameOrDescendantPath } from './path-fold';
 
 /**
@@ -20,7 +20,8 @@ import { foldPath, isSameOrDescendantPath } from './path-fold';
  * guard entirely.
  */
 const allowedRoots = new Set<string>();
-let rawAllowedRoots: string[] = [];
+// Keep each registered spelling tied to its own target, including aliases.
+const configuredTargets = new Map<string, string>();
 
 /**
  * Realpath of one directory, keyed on the directory's own identity.
@@ -149,7 +150,7 @@ function isLexicallyInsideRoots(
     // Non-string / malformed payload: nothing may be touched for it.
     return false;
   }
-  for (const root of rawAllowedRoots) {
+  for (const root of configuredTargets.keys()) {
     if (isSameOrDescendantPath(root, resolved)) return true;
   }
   for (const root of allowedRoots) {
@@ -543,16 +544,19 @@ export function assertWritableResolved(target: string): void {
 
 /** Replace the configured location roots with a new list. */
 export function setAllowedRoots(roots: string[]): void {
-  rawAllowedRoots = [...(roots ?? [])];
+  configuredTargets.clear();
   allowedRoots.clear();
   dirRealCache.clear();
   for (const r of roots ?? []) {
+    let target: string;
     try {
-      allowedRoots.add(foldForRootCompare(realpathSync(r)));
+      target = foldForRootCompare(realpathSync(r));
     } catch {
       // Fall back to resolved path if the location is temporarily unreachable.
-      allowedRoots.add(foldForRootCompare(r));
+      target = foldForRootCompare(r);
     }
+    configuredTargets.set(r, target);
+    allowedRoots.add(target);
   }
   for (const l of rootsListeners) {
     try {
@@ -570,7 +574,27 @@ export function getAllowedRoots(): string[] {
 
 /** Display-correct paths from the latest renderer push, including for late subscribers. */
 export function getRawAllowedRoots(): string[] {
-  return [...rawAllowedRoots];
+  return Array.from(configuredTargets.keys());
+}
+
+/** Probe only an exact registered location. No arbitrary path lookups and no
+ * synchronous filesystem calls while a disconnected share is being checked. */
+export async function checkLocationRoot(rootPath: string): Promise<boolean> {
+  const expected = configuredTargets.get(rootPath);
+  if (!expected) throw new Error('Refused: not a registered location');
+  assertLexicallyWithinAllowedRoot(rootPath);
+  try {
+    const real = await fsp.realpath(rootPath);
+    if (foldForRootCompare(real) !== expected || configuredTargets.get(rootPath) !== expected) return false;
+    if (isUnderOneOf(expected, protectedDirs)) throw new Error(refusedProtected(rootPath));
+    const dir = await fsp.opendir(real);
+    await dir.close();
+    return configuredTargets.get(rootPath) === expected;
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === 'ENOENT' || code === 'ENOTDIR') return false;
+    throw error;
+  }
 }
 
 type RootsListener = (rawRoots: string[]) => void;

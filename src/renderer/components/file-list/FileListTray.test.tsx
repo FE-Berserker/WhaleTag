@@ -15,7 +15,7 @@ import { combineReducers, createStore } from 'redux';
 import { Provider } from 'react-redux';
 import type { TFunction } from 'i18next';
 
-import settingsReducer, { initialState } from '-/reducers/settings';
+import settingsReducer, { initialState, setTrayVisible } from '-/reducers/settings';
 import type { DirEntry } from '../../../shared/ipc-types';
 import type { ViewMode } from '../../../shared/whale-meta';
 import { createModuleInjector } from '../../test-support/module-cache';
@@ -27,11 +27,13 @@ let act: TestingLibrary['act'];
 let cleanup: TestingLibrary['cleanup'];
 let fireEvent: TestingLibrary['fireEvent'];
 let render: TestingLibrary['render'];
+let waitFor: TestingLibrary['waitFor'];
 let cleanupDom: (() => void) | undefined;
 
 const require_ = createRequire(__filename);
 const { inject, restore } = createModuleInjector(require_);
 let FileListTray: TrayModule['default'];
+let CompactFileListTray: TrayModule['CompactFileListTray'];
 let FileListTrayRevealButton: TrayModule['FileListTrayRevealButton'];
 let trayAppliesToView: TrayModule['trayAppliesToView'];
 
@@ -41,6 +43,7 @@ interface TrayProps {
   thumbCache: Map<string, string>;
   readOnly: boolean;
   width: number;
+  maxWidth?: number;
   onClose: () => void;
   onWidthChange: (width: number) => void;
   onOpen: (entry: DirEntry) => void;
@@ -79,18 +82,19 @@ function mountStore(overrides: Partial<typeof initialState> = {}) {
 
 before(async () => {
   cleanupDom = globalJsdom();
-  ({ act, cleanup, fireEvent, render } = await import(
+  ({ act, cleanup, fireEvent, render, waitFor } = await import(
     '@testing-library/react'
   ));
   inject('-/components/PropertiesTray', {
     __esModule: true,
     default: PropertiesTrayProbe,
   });
+  inject('react-i18next', { useTranslation: () => ({ t }) });
   // Load the tray against the probe, even if another test file already
   // required it with the real component.
   delete require_.cache[require_.resolve('./FileListTray')];
   const trayModule = require_('./FileListTray') as TrayModule;
-  ({ FileListTrayRevealButton, trayAppliesToView } = trayModule);
+  ({ FileListTrayRevealButton, CompactFileListTray, trayAppliesToView } = trayModule);
   FileListTray = trayModule.default;
 });
 afterEach(() => {
@@ -153,6 +157,7 @@ describe('FileListTray', () => {
           thumbCache={thumbCache}
           readOnly
           width={300}
+          maxWidth={430}
           handleOpen={(openedEntry) => opened.push(openedEntry)}
           onDelete={onDelete}
           showNotice={(text) => notices.push(text)}
@@ -166,6 +171,7 @@ describe('FileListTray', () => {
     assert.equal(props.thumbCache, thumbCache);
     assert.equal(props.readOnly, true);
     assert.equal(props.width, 300);
+    assert.equal(props.maxWidth, 430);
     assert.equal(props.onDelete, onDelete);
 
     act(() => props.onWidthChange(420));
@@ -177,5 +183,48 @@ describe('FileListTray', () => {
     assert.deepEqual(opened, [A]);
     props.onError('msg');
     assert.deepEqual(notices, ['msg']);
+  });
+});
+
+describe('CompactFileListTray', () => {
+  it('opens on demand and keeps shortcuts and visibility changes local to the drawer', async () => {
+    const store = mountStore({ trayVisible: true, trayWidth: 410 });
+    const parentKeys: string[] = [];
+    const selected = [A, B];
+    const view = render(
+      <Provider store={store}>
+        <div onKeyDown={(event) => parentKeys.push(event.key)}>
+          <CompactFileListTray
+            selectedEntries={selected}
+            thumbCache={new Map()}
+            readOnly
+            width={410}
+            handleOpen={() => undefined}
+            onDelete={async () => undefined}
+            showNotice={() => undefined}
+          />
+        </div>
+      </Provider>
+    );
+    assert.ok(view.queryByRole('dialog') === null);
+    const reveal = view.getByRole('button', { name: 'showProperties' });
+    fireEvent.keyDown(reveal, { key: 'Enter' });
+    fireEvent.click(reveal);
+    const dialog = await view.findByRole('dialog', { name: 'fileProperties' });
+    assert.equal(trayProps?.entries, selected);
+    for (const key of ['Delete', 'F2', 'ArrowDown', 'Escape']) {
+      fireEvent.keyDown(dialog, { key });
+    }
+    await waitFor(() => assert.ok(view.queryByTestId('properties-tray') === null));
+    assert.deepEqual(parentKeys, []);
+    assert.equal(store.getState().settings.trayVisible, true);
+    act(() => { store.dispatch(setTrayVisible(false)); });
+    fireEvent.click(reveal);
+    await view.findByRole('dialog');
+    assert.equal(store.getState().settings.trayVisible, false);
+    act(() => trayProps?.onClose());
+    await waitFor(() => assert.ok(view.queryByTestId('properties-tray') === null));
+    assert.equal(store.getState().settings.trayVisible, false);
+    assert.equal(store.getState().settings.trayWidth, 410);
   });
 });

@@ -302,6 +302,64 @@ describe('runMigration — integration over a tmp directory', () => {
     assert.equal(r.totalMigrated, 0);
   });
 
+  it('A3 — still backs up the original on retry after a busy first migration', async (t) => {
+    const location = await fsp.mkdtemp(path.join(root, 'busy-'));
+    t.after(() => fsp.rm(location, { recursive: true, force: true }));
+    const meta = path.join(location, META_DIR);
+    const lock = path.join(meta, 'wsd.lock');
+    const marker = path.join(lock, 'unknown-owner');
+    await fsp.mkdir(marker, { recursive: true });
+    const target = path.join(meta, FOLDER_SIDECAR_FILE);
+    const original = JSON.stringify({ version: 1, files: { a: { tags: ['today-20260704'] } } });
+    await fsp.writeFile(target, original);
+    const busy = await runMigration([location]);
+    assert.equal(busy.totalErrors, 1);
+    assert.match(busy.errors[0].message, /busy.*retry/i);
+    assert.deepEqual((await fsp.readdir(meta)).sort(), [FOLDER_SIDECAR_FILE, 'wsd.lock']);
+    assert.equal(await fsp.readFile(target, 'utf8'), original);
+
+    await fsp.rmdir(marker);
+    await fsp.rmdir(lock);
+    const retry = await runMigration([location]);
+    assert.equal(retry.totalErrors, 0);
+    assert.equal(retry.totalBackups, 1);
+    assert.equal(await fsp.readFile(target + '.bak-dateprefix', 'utf8'), original);
+    assert.deepEqual(JSON.parse(await fsp.readFile(target, 'utf8')).files.a.tags, ['20260704']);
+  });
+
+  it('refuses to read, back up or rewrite wsd.json when its write lock is redirected', async (t) => {
+    const fixture = await fsp.mkdtemp(path.join(root, 'lock-'));
+    t.after(() => fsp.rm(fixture, { recursive: true, force: true }));
+    const location = path.join(fixture, 'location');
+    const meta = path.join(location, 'docs', META_DIR);
+    const foreign = path.join(fixture, 'foreign');
+    await fsp.mkdir(meta, { recursive: true });
+    await fsp.mkdir(foreign);
+    const wsdPath = path.join(meta, FOLDER_SIDECAR_FILE);
+    const original = JSON.stringify({
+      version: 1,
+      files: { 'a.txt': { tags: ['today-20260704', 'idea'] } },
+    });
+    await fsp.writeFile(wsdPath, original);
+    // Only the lock is redirected. The aggregate itself is a writable file.
+    await fsp.symlink(
+      foreign,
+      path.join(meta, 'wsd.lock'),
+      process.platform === 'win32' ? 'junction' : 'dir'
+    );
+
+    const result = await runMigration([location]);
+    assert.equal(result.totalErrors, 1, JSON.stringify(result.errors));
+    assert.equal(result.errors[0].path, wsdPath);
+    assert.match(result.errors[0].message, /symbolic link or junction/);
+    assert.equal(result.totalScanned, 0);
+    assert.equal(result.totalMigrated, 0);
+    assert.equal(result.totalBackups, 0);
+    assert.equal(await fsp.readFile(wsdPath, 'utf8'), original);
+    assert.deepEqual((await fsp.readdir(meta)).sort(), [FOLDER_SIDECAR_FILE, 'wsd.lock']);
+    assert.deepEqual(await fsp.readdir(foreign), []);
+  });
+
   it('never writes to a read-only location, not even the migration flag', async () => {
     const roRoot = await fsp.mkdtemp(path.join(tmpdir(), 'migrate-readonly-'));
     try {
@@ -424,8 +482,8 @@ describe('runMigration — a `.whale` that is a link', () => {
       );
 
       const r = await runMigration([root]);
-      assert.equal(r.totalScanned, 1, 'the file behind the link was read');
-      assert.equal(r.totalMigrated, 0, 'but not rewritten');
+      assert.equal(r.totalScanned, 0, 'the write lock rejects the link before reading tags');
+      assert.equal(r.totalMigrated, 0);
       assert.equal(r.totalErrors, 1, JSON.stringify(r.errors));
       assert.equal(r.errors[0].path, path.join(root, 'docs', META_DIR, FOLDER_SIDECAR_FILE));
       assert.match(r.errors[0].message, /symbolic link or junction/);

@@ -5,6 +5,7 @@ import os from 'os';
 import { promises as fsp } from 'fs';
 import Database from 'better-sqlite3';
 import { META_DIR } from '../shared/whale-meta';
+import { buildIndex, buildTouchReport } from './indexer';
 import {
   ingestFiles,
   ingestTouchedPaths,
@@ -12,6 +13,7 @@ import {
   filesPriorForPaths,
   queryFiles,
   advancedQuery,
+  advancedQueryPage,
   distinctTags,
   insertFulltext,
   deleteFulltextPaths,
@@ -27,7 +29,7 @@ import {
   clearExifProcessed,
   _lastTagDriveForTest,
 } from './index-db';
-import type { IndexEntry } from '../shared/ipc-types';
+import type { AdvancedSearchCursor, AdvancedSearchSort, IndexEntry } from '../shared/ipc-types';
 import type { SearchQuery } from '../shared/search-query';
 
 async function tmpRoot(): Promise<string> {
@@ -66,7 +68,113 @@ function emptyQ(): SearchQuery {
   };
 }
 
+function firstCursor(root: string, q = emptyQ(), scope = ''): AdvancedSearchCursor {
+  const { nextCursor } = advancedQueryPage(root, q, scope);
+  assert.ok(nextCursor, 'fixture should have more than one page');
+  return nextCursor;
+}
+
+const stalePage = { entries: [], hasMore: false, nextCursor: null, indexChanged: true };
+
 describe('index-db (SQLite + FTS5 trigram)', () => {
+  it('keeps the indexed identity until a fresh walk, including a same-size, same-mtime replacement', async () => {
+    const root = await fsp.mkdtemp(path.join(await fsp.realpath(os.tmpdir()), 'whale-index-identity-'));
+    const file = path.join(root, 'review.txt');
+    const stamp = new Date(1_700_000_000_000);
+    const page = () => advancedQueryPage(root, { ...emptyQ(), text: 'review' }).entries[0];
+    async function replace(content: string) {
+      const temporary = path.join(root, 'next.txt');
+      await fsp.writeFile(temporary, content);
+      await fsp.utimes(temporary, stamp, stamp);
+      await fsp.rename(temporary, file);
+    }
+    try {
+      await replace('one');
+      await ingestFiles(root, await buildIndex(root));
+      const original = page();
+      assert.match(original.identity ?? '', /^[a-f0-9]{64}$/);
+      assert.ok(!('identity' in queryFiles(root, 'review')[0]));
+      assert.ok(!('identity' in advancedQuery(root, emptyQ())[0]));
+
+      await replace('two');
+      closeDb(root);
+      assert.deepEqual(page(), original, 'a query must not attach the replacement file ID to an old row');
+      await ingestTouchedPaths(root, await buildTouchReport(root, ['review.txt']));
+      const touched = page();
+      assert.notEqual(touched.identity, original.identity);
+      assert.deepEqual(touched, { ...original, identity: touched.identity });
+
+      await replace('new');
+      await ingestFiles(root, await buildIndex(root));
+      const rebuilt = page();
+      assert.ok(rebuilt.identity && rebuilt.identity !== touched.identity);
+      assert.deepEqual(rebuilt, { ...original, identity: rebuilt.identity });
+      const writes: number[] = [];
+      await ingestFiles(root, await buildIndex(root), (count) => writes.push(count));
+      assert.deepEqual(writes, [], 'same object, size, mtime and tags still skip the upsert');
+    } finally {
+      closeDb(root);
+      await fsp.rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('upgrades an old index on ingest only, preserving untouched rows without invented identities', async () => {
+    const root = await tmpRoot();
+    const database = path.join(root, META_DIR, 'index.db');
+    const q = { ...emptyQ(), tags: ['review'] };
+    const files = ['a.txt', 'b.txt'].map((name) => entry({ path: name, tags: ['review'] }));
+    try {
+      await ingestFiles(root, files);
+      assert.equal(advancedQueryPage(root, q).entries.length, 2);
+      closeDb(root);
+      const old = new Database(database);
+      try {
+        old.exec('ALTER TABLE files DROP COLUMN identity');
+      } finally {
+        old.close();
+      }
+      assert.deepEqual(advancedQueryPage(root, q).entries, files);
+      assert.equal(filesPrior(root).size, 2);
+      const inspect = new Database(database, { readonly: true });
+      try {
+        const columns = inspect.pragma('table_info(files)') as { name: string }[];
+        assert.ok(!columns.some((column) => column.name === 'identity'));
+      } finally {
+        inspect.close();
+      }
+      const fresh = { ...files[0], identity: 'e'.repeat(64) };
+      const changes = { entries: [fresh], replaced: [], removed: [], unreadable: [] };
+      await ingestTouchedPaths(root, changes);
+      assert.deepEqual(advancedQueryPage(root, q).entries, [fresh, files[1]]);
+      assert.deepEqual(queryFiles(root, 'review').map((row) => row.path).sort(), ['a.txt', 'b.txt']);
+      await ingestTouchedPaths(root, { ...changes, entries: [{ ...fresh, tags: [], tagsUnreadable: true }] });
+      assert.deepEqual(advancedQueryPage(root, q).entries, files, 'retained tags cannot authorize a write');
+      await ingestFiles(root, [fresh, { ...files[1], identity: 'f'.repeat(64) }]);
+      assert.deepEqual(advancedQueryPage(root, q).entries.map((row) => row.identity), [fresh.identity, 'f'.repeat(64)]);
+    } finally {
+      closeDb(root);
+      await fsp.rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('builds a first index without relying on thumbnails and never recreates a missing location', async () => {
+    const root = await fsp.mkdtemp(path.join(await fsp.realpath(os.tmpdir()), 'whale-fresh-index-'));
+    const missing = path.join(root, 'offline');
+    try {
+      assert.equal(indexStatus(root).exists, false);
+      assert.deepEqual(await fsp.readdir(root), []);
+      await ingestFiles(root, [entry({ path: 'alpha.png' })]);
+      assert.equal(indexStatus(root).count, 1);
+      assert.equal(advancedQueryPage(root, { ...emptyQ(), text: 'alpha' }).entries[0].path, 'alpha.png');
+      await assert.rejects(ingestFiles(missing, []), /ENOENT/);
+      await assert.rejects(fsp.stat(missing), /ENOENT/);
+    } finally {
+      closeDb(root);
+      closeDb(missing);
+      await fsp.rm(root, { recursive: true, force: true });
+    }
+  });
+
   it('ingests and fuzzy-queries by filename substring', async () => {
     const root = await tmpRoot();
     try {
@@ -246,6 +354,7 @@ describe('index-db (SQLite + FTS5 trigram)', () => {
         assert.throws(() => queryFiles(root, ' ', prefix), /pathPrefix/);
         assert.throws(() => queryFulltext(root, 'x', prefix), /pathPrefix/);
         assert.throws(() => advancedQuery(root, emptyQ(), prefix), /pathPrefix/);
+        assert.throws(() => advancedQueryPage(root, emptyQ(), prefix), /pathPrefix/);
       }
     } finally {
       closeDb(root);
@@ -691,6 +800,289 @@ describe('index-db (SQLite + FTS5 trigram)', () => {
         1
       );
       assert.deepEqual(distinctTags(root).sort(), ['x', 'y', 'z']);
+    } finally {
+      closeDb(root);
+      await fsp.rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('advancedQueryPage reports overflow only beyond 300 filtered matches', async () => {
+    const root = await tmpRoot();
+    try {
+      await setup(root);
+      const files = Array.from({ length: 315 }, (_, i) =>
+        entry({ path: `review-${String(i + 1).padStart(3, '0')}.txt`, size: i + 1 })
+      );
+      await ingestFiles(root, [...files].reverse());
+      for (const count of [0, 299, 300, 301, 315]) {
+        const q = { ...emptyQ(), text: 'review', sizeMaxBytes: count };
+        const page = advancedQueryPage(root, q);
+        assert.equal(page.indexChanged, false);
+        assert.equal(page.hasMore, count > 300, `${count} matching files`);
+        assert.equal(page.nextCursor !== null, count > 300);
+        assert.deepEqual(
+          page.entries.map((file) => file.path),
+          files.slice(0, Math.min(count, 300)).map((file) => file.path)
+        );
+        assert.deepEqual(page.entries, advancedQuery(root, q));
+        if (page.nextCursor) {
+          const last = advancedQueryPage(root, q, '', page.nextCursor);
+          assert.equal(last.indexChanged, false);
+          assert.equal(last.hasMore, false);
+          assert.equal(last.nextCursor, null);
+          assert.deepEqual(last.entries.map((file) => file.path), files.slice(300, count).map((file) => file.path));
+        }
+      }
+    } finally {
+      closeDb(root);
+      await fsp.rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('advancedQueryPage applies scope and tag filters before the directory/name/rowid cutoff', async () => {
+    const root = await tmpRoot();
+    try {
+      await setup(root);
+      const files = Array.from({ length: 300 }, (_, i) =>
+        entry({ path: `project/${300 - i}/same.txt`, tags: ['review'] })
+      );
+      const folder = entry({ path: 'project/z', isDir: true, tags: ['review'] });
+      await ingestFiles(root, [
+        entry({ path: 'project-old/a.txt', tags: ['review'] }),
+        entry({ path: 'project/b.txt', tags: ['review', 'blocked'] }),
+        ...files,
+        folder,
+      ]);
+      const q = { ...emptyQ(), tags: ['review'], excludeTags: ['blocked'] };
+      const page = advancedQueryPage(root, q, 'project');
+      assert.deepEqual(_lastTagDriveForTest(), ['review']);
+      assert.equal(page.hasMore, true);
+      assert.deepEqual(
+        page.entries.map((file) => file.path),
+        [folder, ...files.slice(0, 299)].map((file) => file.path)
+      );
+      const filesOnly = advancedQueryPage(root, { ...q, type: 'files' }, 'project');
+      assert.equal(filesOnly.hasMore, false);
+      assert.deepEqual(filesOnly.entries.map((file) => file.path), files.map((file) => file.path));
+    } finally {
+      closeDb(root);
+      await fsp.rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('advancedQueryPage walks same-name ties across folder and file pages without gaps or duplicates', async () => {
+    const root = await tmpRoot();
+    try {
+      await setup(root);
+      const group = (name: string, isDir: boolean) => Array.from({ length: 301 }, (_, i) =>
+        entry({ path: `project/${301 - i}/${name}`, isDir, tags: ['review'] })
+      );
+      const folders = group('z', true);
+      const files = group('a.txt', false);
+      const last = entry({ path: 'project/zzz.txt', tags: ['review'] });
+      const expected = [...folders, ...files, last];
+      for (const file of expected.slice(600)) file.tags.push('extra');
+      await ingestFiles(root, [
+        last, ...files, ...folders,
+        entry({ path: 'project-old/a.txt', tags: ['review'] }),
+        entry({ path: 'project/b.txt', tags: ['review', 'blocked'] }),
+      ]);
+      for (const count of [600, 603]) {
+        const excludeTags = count === 600 ? ['blocked', 'extra'] : ['blocked'];
+        const query = { ...emptyQ(), tags: ['review'], excludeTags };
+        let cursor: AdvancedSearchCursor | undefined;
+        const paths: string[] = [];
+        for (let offset = 0; offset < count; offset += 300) {
+          const page = advancedQueryPage(root, query, 'project', cursor);
+          assert.equal(page.indexChanged, false);
+          assert.equal(page.entries.length, Math.min(300, count - offset));
+          assert.equal(page.hasMore, offset + 300 < count);
+          assert.equal(page.nextCursor !== null, page.hasMore);
+          assert.deepEqual(_lastTagDriveForTest(), ['review']);
+          paths.push(...page.entries.map((file) => file.path));
+          cursor = page.nextCursor ?? undefined;
+        }
+        assert.deepEqual(paths, expected.slice(0, count).map((file) => file.path));
+      }
+    } finally {
+      closeDb(root);
+      await fsp.rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('orders all matches before paging for every collection sort, including ties across pages', async () => {
+    const root = await tmpRoot();
+    try {
+      const files = Array.from({ length: 940 }, (_, i) => {
+        const isDir = i >= 637;
+        const n = isDir || i < 320 ? 0 : i;
+        const ext = isDir ? '' : ['png', 'jpg', 'txt', ''][n % 4];
+        const name = ['same', 'alpha', 'écho', '图片', 'Ωmega'][n % 5] + (ext ? '.' + ext : '');
+        return entry({
+          path: `project/${940 - i}/${name}`, isDir, ext, size: (n % 9) * 2 ** 32,
+          mtime: 1700000000000 + (n % 11), tags: ['review'],
+        });
+      });
+      await ingestFiles(root, [
+        entry({ path: 'project-old/first', tags: ['review'] }),
+        entry({ path: 'project/blocked', tags: ['review', 'hidden'] }),
+        ...files,
+      ]);
+
+      // JS stable sort retains the original insert order for equal keys,
+      // even though the tag index visits these paths in a different order.
+      const cmp = (a: string | number, b: string | number) => a < b ? -1 : a > b ? 1 : 0;
+      const columns = { name: 'name', extension: 'ext', size: 'size', modified: 'mtime' } as const;
+      for (const key of ['name', 'extension', 'size', 'modified'] as const) {
+        for (const dir of ['asc', 'desc'] as const) {
+          const col = columns[key];
+          const expected = [...files].sort((a, b) =>
+            Number(b.isDir) - Number(a.isDir) ||
+            cmp(a[col], b[col]) * (dir === 'asc' ? 1 : -1) ||
+            cmp(a.name, b.name)
+          );
+          for (const tags of [[], ['review']]) {
+            const q = { ...emptyQ(), tags, excludeTags: ['hidden'] };
+            let cursor: AdvancedSearchCursor | undefined;
+            for (let offset = 0; offset < expected.length; offset += 300) {
+              const page = advancedQueryPage(root, q, 'project', cursor, { key, dir });
+              assert.equal(page.indexChanged, false);
+              assert.equal(page.hasMore, offset + 300 < expected.length);
+              assert.equal(page.nextCursor !== null, page.hasMore);
+              assert.deepEqual(_lastTagDriveForTest(), tags.length ? tags : null);
+              assert.deepEqual(
+                page.entries.map((file) => file.path),
+                expected.slice(offset, offset + 300).map((file) => file.path),
+                `${key} ${dir}, offset ${offset}, tags ${tags.join(',')}`
+              );
+              cursor = page.nextCursor ?? undefined;
+            }
+          }
+        }
+      }
+    } finally {
+      closeDb(root);
+      await fsp.rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('invalidates cursors when the sort changes or an updated value moves to another page', async () => {
+    const root = await tmpRoot();
+    try {
+      const files = Array.from({ length: 315 }, (_, i) =>
+        entry({ path: `project/${i}/match.txt`, size: i, mtime: i })
+      );
+      await ingestFiles(root, files);
+      const q = { ...emptyQ(), text: 'match' };
+      const sort = { key: 'size', dir: 'desc' } as const;
+      const start = () => advancedQueryPage(root, q, '', undefined, sort);
+      const { entries, nextCursor } = start();
+      assert.equal(entries[0].path, files[314].path);
+      assert.ok(nextCursor);
+      assert.deepEqual(advancedQueryPage(root, q, '', nextCursor), stalePage);
+      assert.deepEqual(advancedQueryPage(root, q, '', nextCursor, { ...sort, dir: 'asc' }), stalePage);
+      assert.deepEqual(advancedQueryPage(root, q, '', nextCursor, { ...sort, key: 'modified' }), stalePage);
+      const last = advancedQueryPage(root, q, '', nextCursor, { dir: 'desc', key: 'size' });
+      assert.deepEqual(last.entries.map((e) => e.size), Array.from({ length: 15 }, (_, i) => 14 - i));
+      const original = firstCursor(root, q);
+      assert.equal(advancedQueryPage(root, q, '', original, { key: 'name', dir: 'asc' }).entries.length, 15);
+      await ingestTouchedPaths(root, {
+        entries: [{ ...files[0], size: 999 }], removed: [], replaced: [], unreadable: [],
+      });
+      assert.deepEqual(advancedQueryPage(root, q, '', nextCursor, sort), stalePage);
+      assert.equal(start().entries[0].path, files[0].path);
+      for (const invalid of [null, { key: 'path', dir: 'asc' }, { key: 'size', dir: 'DESC' }]) {
+        assert.throws(() => advancedQueryPage(root, q, '', undefined, invalid as AdvancedSearchSort), /invalid advanced search sort/);
+      }
+    } finally {
+      closeDb(root);
+      await fsp.rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('advancedQueryPage binds cursors to the query, scope, anchor and open location', async () => {
+    const root = await tmpRoot();
+    const other = await tmpRoot();
+    try {
+      const files = Array.from({ length: 301 }, (_, i) => entry({ path: `project/${i}.txt` }));
+      for (const dir of [root, other]) {
+        await setup(dir);
+        await ingestFiles(dir, files);
+      }
+      const q = emptyQ();
+      const cursor = firstCursor(root, q, 'project');
+      assert.match(cursor.version, /^[a-f0-9]{64}$/);
+      const { type, ...rest } = q;
+      const resumed = advancedQueryPage(root, { type, ...rest }, 'project\\', cursor);
+      assert.equal(resumed.entries.length, 1);
+      assert.deepEqual(advancedQueryPage(root, { ...q, type: 'files' }, 'project', cursor), stalePage);
+      assert.deepEqual(advancedQueryPage(root, q, '', cursor), stalePage);
+      for (const rowid of [cursor.rowid - 1, 9999]) {
+        assert.deepEqual(advancedQueryPage(root, q, 'project', { ...cursor, rowid }), stalePage);
+      }
+      assert.deepEqual(advancedQueryPage(other, q, 'project', cursor), stalePage);
+      closeDb(root);
+      assert.deepEqual(advancedQueryPage(root, q, 'project', cursor), stalePage);
+    } finally {
+      for (const dir of [root, other]) {
+        closeDb(dir);
+        await fsp.rm(dir, { recursive: true, force: true });
+      }
+    }
+  });
+
+  it('advancedQueryPage expires a cursor on each committed upsert and deletion batch', async () => {
+    const root = await tmpRoot();
+    try {
+      await setup(root);
+      const files = Array.from({ length: 2301 }, (_, i) => entry({ path: `${i}.txt` }));
+      let cursor: AdvancedSearchCursor | undefined;
+      let batches = 0;
+      const afterCommit = () => {
+        if (cursor) assert.deepEqual(advancedQueryPage(root, emptyQ(), '', cursor), stalePage);
+        cursor = firstCursor(root);
+        batches++;
+      };
+      await ingestFiles(root, files, afterCommit);
+      assert.ok(batches > 1, 'multiple insertion batches');
+      batches = 0;
+      await ingestFiles(root, files.slice(0, 301), afterCommit);
+      assert.ok(batches > 1, 'multiple deletion batches');
+      assert.equal(advancedQueryPage(root, emptyQ(), '', cursor).entries.length, 1);
+    } finally {
+      closeDb(root);
+      await fsp.rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('advancedQueryPage detects watcher and external writes, ignoring unchanged walks and local metadata', async () => {
+    const root = await tmpRoot();
+    try {
+      await setup(root);
+      const files = Array.from({ length: 315 }, (_, i) => entry({ path: `${i}.txt` }));
+      await ingestFiles(root, files);
+      let cursor = firstCursor(root);
+      const touch = { entries: [], removed: [], replaced: [], unreadable: [] };
+      await ingestFiles(root, files);
+      await ingestTouchedPaths(root, { ...touch, entries: [files[0]], removed: ['missing'] });
+      markExifProcessed(root, { path: '0.txt', status: 'none', lat: null, lng: null, triedAt: 1 });
+      markFulltextInitialized(root);
+      assert.equal(advancedQueryPage(root, emptyQ(), '', cursor).entries.length, 15);
+
+      await ingestTouchedPaths(root, { ...touch, entries: [{ ...files[0], tags: ['added'] }] });
+      assert.deepEqual(advancedQueryPage(root, emptyQ(), '', cursor), stalePage);
+      cursor = firstCursor(root);
+      await ingestTouchedPaths(root, { ...touch, removed: ['0.txt'] });
+      assert.deepEqual(advancedQueryPage(root, emptyQ(), '', cursor), stalePage);
+
+      cursor = firstCursor(root);
+      const writer = new Database(path.join(root, META_DIR, 'index.db'));
+      try {
+        writer.prepare('UPDATE files SET size = size + 1 WHERE path = ?').run('1.txt');
+      } finally {
+        writer.close();
+      }
+      assert.deepEqual(advancedQueryPage(root, emptyQ(), '', cursor), stalePage);
     } finally {
       closeDb(root);
       await fsp.rm(root, { recursive: true, force: true });

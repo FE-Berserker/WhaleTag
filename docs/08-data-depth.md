@@ -21,7 +21,7 @@ interface DirectoryContentMetaValue {
   geoByName: Map<string, { lat: number; lng: number } | null>; // path → geo
   recursiveTruncated: boolean;            // 递归扫描被 MAX_RECURSIVE_ENTRIES 截断
   flatTruncated?: boolean;                // 平铺列表实际超过 MAX_DIRECTORY_ENTRIES
-  sidecarIssues?: SidecarIssue[];        // 最近一次加载里损坏 / 读不出的 wsd.json
+  sidecarIssues?: SidecarIssue[];        // 损坏、读不出的 wsd.json 或待核对的标签归属
 }
 interface DirectoryUIValue {
   loading: boolean;
@@ -64,8 +64,10 @@ type DirectoryContentContextValue = DirectoryContentMetaValue & DirectoryUIValue
 **视图消费**:
 
 - 深度为 1 时，主列表通过 `directorySnapshot` 按 `limit: MAX_DIRECTORY_ENTRIES + 1` 和 `showHiddenFiles` 请求当前目录。主进程按 `Dirent` 类型和名称筛出前 10,001 项，短时间返回目录可复用经校验的名称顺序，重新读取属性和侧车。符合条件的大目录先发布[渐进快照](./02-file-io.md)，渲染层按下标替换待补属性的条目，复用已完成的条目和标签、描述、地理位置映射。预览与各批次共用一次侧车读取，达到 512 项时走 [JSON 快照](./03-tagging.md)，小目录使用 `readSidecarsDetailed`，回退完整读取时若名称不一致再重读。中途更新至少间隔 150 ms，到达末批后直接提交。按名称升序时沿用主进程顺序，增量刷新和其他排序仍按当前列排序。链接需要查明实际类型，整批读取后按需重排。
+- 手动刷新会强制重新枚举目录，保留已有行直到新属性和侧车都就绪。平铺主列表在无预览时请求[紧凑完整快照](./02-file-io.md)，同时兼容完整条目数组。渐进读取丢批时仍用默认的完整数组恢复。
 - 文件属性先完成时，主列表仍等待对应的侧车读取再显示新目录。渲染层只保留最近一次健康的大目录映射，条件为 JSON 不超过 2,097,152 个 UTF-16 码元，没有待合并的本地修改。返回时重新请求侧车，逐字比较响应并核对目录、路径和顺序。完全相同才复用标签、描述和坐标，文件大小和修改时间均来自新一轮扫描。
 - 深度为 2 至 5 时，`listDirectoryRecursive` 接收 `maxDepth`、`showHiddenFiles` 和 `force`。主进程先列出本层条目，再依次扫描排好序的子树。每次扫描共用一份剩余条数，最多同时查 16 项文件属性，额度用完就停止进入新分支。界面按完整路径批量调用 `readSidecardsForPathsDetailed`。
+- 深度大于 1 时，[列表行](../src/renderer/components/Row.tsx)在文件名下标明相对**当前浏览目录**的父目录，直属项显示 `.`。长路径优先显示末端，悬停和读屏均能获取完整路径。只为已挂载行计算来源，沿用 32 / 56 / 72 px 固定行高。返回深度 1 后恢复单行名称。[搜索结果](./04-search-index.md)以索引根为基准，两处共用 [relativeParentPath](../src/renderer/services/path-util.ts)。
 
 **性能护栏**:
 
@@ -79,11 +81,13 @@ type DirectoryContentContextValue = DirectoryContentMetaValue & DirectoryUIValue
 
 ## 3. 批量 sidecar 读取 IPC
 
+发现[改名与旧名复用](./03-tagging.md#改名与标签归属)时，增量刷新立即撤下冲突旧名的元数据并完整复查。平铺和递归读取都保留同目录健康条目。已发出的本地写入稍后返回时，不得将原标签重新覆盖到待核对路径上。
+
 [src/main/ipc/meta.ts](../src/main/ipc/meta.ts) 注册 `sidecar:readForPathsDetailed` handler；入参逐个过 `assertWithinAllowedRoot`，任一路径在已配置位置之外整批拒绝。主进程 [src/main/sidecar.ts](../src/main/sidecar.ts) 的 `readSidecardsForPathsDetailed(paths)` 采用**单趟按目录读取**：
 
 1. 按 `path.dirname` 分组，记录每个目录要查询的 basename。
 2. 通过 `Promise.allSettled` 对每个目录调用一次 `readSidecarsDetailed(dir, names)`；单目录失败不影响其他目录，错误进入 `issues`。
-3. 目录没有 `wsd.json` 时，由 `withLock(dirPath, () => loadFilesOrMigrate(dirPath))` 慢路径读取并折叠 legacy per-file sidecar；可写位置可迁移到 `wsd.json`，只读位置只合并到内存。
+3. 目录没有 `wsd.json` 时，[readAfterMiss](../src/main/sidecar.ts) 先检查旧版逐文件 sidecar。只有存在待迁移文件且位置可写、路径未重定向时，才取得跨进程目录锁，重读后按需合并到 `wsd.json`。只读位置或链接目录只在内存中读取，空目录不会创建 `.whale`。
 
 整个批量只走一次 IPC，并保留目录级 `wsd.json` 读取的摊销与 legacy 兼容。
 

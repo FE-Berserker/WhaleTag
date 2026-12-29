@@ -69,6 +69,7 @@ export interface FileListKeyDownDeps {
     mods: { shift: boolean; toggle: boolean }
   ) => void;
   clearSelection: () => void;
+  selectAll: () => void;
   /** Selection lives in a mutated-in-place ref; F2's fallback reads it. */
   selectedPathsRef: MutableRefObject<Set<string>>;
   onOpen: (entry: DirEntry) => void;
@@ -146,6 +147,15 @@ export function createKeyDownHandler(deps: FileListKeyDownDeps) {
     // shortcuts must not run behind it: Delete would still delete a selection
     // the user cannot see, F2 would rename the first row.
     if (viewMode === 'workbench') return;
+
+    // Select all media (including virtualized tiles), never toggle off on a
+    // repeated shortcut. Text fields and modal dialogs keep native shortcuts.
+    if (viewMode === 'gallery' && (e.ctrlKey || e.metaKey) &&
+        !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'a') {
+      e.preventDefault();
+      deps.selectAll();
+      return;
+    }
 
     const action = resolveAction(keybindings, e);
 

@@ -1,7 +1,10 @@
 import path from 'path';
 import { promises as fsp, stat, type Dirent, type Stats } from 'fs';
 import { DirEntry } from '../../shared/ipc-types';
-import { entryFromName, expandTree, type DirectoryProgress, type TreeNames } from '../../shared/directory-stream';
+import {
+  entryFromName, expandDirectory, expandTree,
+  type CompactDirectory, type DirectoryNames, type DirectoryProgress, type TreeNames,
+} from '../../shared/directory-stream';
 import { compareNames } from '../../shared/name-collator';
 import { MAX_DIRECTORY_CHANGES, MAX_RECURSIVE_ENTRIES } from '../../shared/recursive-limits';
 import { compactTree, directorySelection, invalidateSelection, takeTree, visibleChild } from './directory-selection';
@@ -68,27 +71,30 @@ async function buildEntry(prefix: string, name: string): Promise<DirEntry | null
 
 const STAT_CONCURRENCY = 16;
 
-/** Worker-only optional bulk reader. A directory is represented by size -1.
- * Reject the whole batch on a missing name, an unsupported entry or a race
- * that changes a type. The ordinary stat/lstat reader is authoritative. */
+/** Worker-only optional bulk reader. A directory is represented by size -1. */
 export type ReadAttributes = (prefix: string, names: string[]) => Float64Array | null;
 
-function batchEntries(prefix: string, children: Dirent[], read?: ReadAttributes): DirEntry[] | null {
-  if (!read || children.length < 256 || !children.every((d) => d.isFile() || d.isDirectory())) return null;
-  const pairs = read(prefix, children.map((d) => d.name));
-  if (!pairs || pairs.length !== children.length * 2) return null;
-  const entries: DirEntry[] = [];
-  for (let i = 0; i < children.length; i++) {
+function ordinaryNames(prefix: string, children: Dirent[]): DirectoryNames {
+  const firstFile = children.findIndex((d) => d.isFile());
+  return { prefix, names: children.map((d) => d.name), directoryCount: firstFile < 0 ? children.length : firstFile };
+}
+
+/** Reject the whole batch on a missing name, unsupported entry or type
+ * change. The ordinary stat/lstat reader is authoritative. */
+function batchAttributes(listing: DirectoryNames, read: ReadAttributes): CompactDirectory | null {
+  const pairs = read(listing.prefix, listing.names);
+  if (!pairs || pairs.length !== listing.names.length * 2) return null;
+  const sizes: number[] = [];
+  const modified: string[] = [];
+  for (let i = 0; i < listing.names.length; i++) {
     const size = pairs[2 * i];
-    const modified = new Date(pairs[2 * i + 1]);
-    if (!Number.isSafeInteger(size) || size < -1 || (size === -1) !== children[i].isDirectory() ||
-        !Number.isFinite(modified.getTime())) return null;
-    const entry = fromDirent(prefix, children[i]);
-    entry.size = size === -1 ? 0 : size;
-    entry.modified = modified.toISOString();
-    entries.push(entry);
+    const date = new Date(pairs[2 * i + 1]);
+    if (!Number.isSafeInteger(size) || size < -1 || (size === -1) !== (i < listing.directoryCount) ||
+        !Number.isFinite(date.getTime())) return null;
+    sizes.push(size === -1 ? 0 : size);
+    modified.push(date.toISOString());
   }
-  return entries;
+  return { ...listing, sizes, modified };
 }
 
 // A large flat scan would otherwise allocate a Promise chain (and resume
@@ -221,6 +227,21 @@ export async function listDirectoryLimited(
   progress?: (message: DirectoryProgress) => void,
   readAttributes?: ReadAttributes
 ): Promise<{ entries: DirEntry[]; total: number; streamed?: boolean }> {
+  const { entries, bulk, total, streamed } = await readDirectoryPage(
+    dirPath, rawLimit, showHiddenFiles, progress, readAttributes
+  );
+  // The progress subscriber may still hold the first screen by reference.
+  const rows = bulk ? entries.concat(expandDirectory(bulk)) : entries;
+  return streamed ? { entries: rows, total, streamed } : { entries: rows, total };
+}
+
+/** The desktop transport can forward a validated bulk suffix directly.
+ * Only callers that need full rows have to build paths and extensions. */
+export async function readDirectoryPage(
+  dirPath: string, rawLimit: number, showHiddenFiles?: boolean,
+  progress?: (message: DirectoryProgress) => void, readAttributes?: ReadAttributes,
+  refresh = false
+): Promise<{ entries: DirEntry[]; bulk?: CompactDirectory; total: number; streamed?: boolean }> {
   // `limit` arrives over IPC from the renderer (or from an MCP caller), so
   // it is untrusted: a NaN / negative / fractional value would make `slice`
   // return nothing or an odd count and silently hide the whole directory.
@@ -228,34 +249,41 @@ export async function listDirectoryLimited(
     throw new Error(`listDirectoryLimited: invalid limit ${String(rawLimit)}`);
   }
   const limit = Math.max(1, Math.floor(rawLimit));
-  const { selected, total } = await directorySelection(dirPath, limit, showHiddenFiles, !!progress);
+  const { selected, total } = await directorySelection(
+    dirPath, limit, showHiddenFiles, progress ? true : refresh ? 'refresh' : false
+  );
   const prefix = childPrefix(dirPath);
   // Publish all names so the scrollbar and select-all already cover the
   // directory. Read the first screens once, then spend the same bounded
   // stat budget on the rest. Links need real types before we can order them.
   let built: (DirEntry | null)[];
   let streamed = false;
-  if (progress && selected.length >= 512 && selected.every((d) => d.isFile() || d.isDirectory())) {
+  const ordinary = selected.length >= 256 && selected.every((d) => d.isFile() || d.isDirectory());
+  if (progress && selected.length >= 512 && ordinary) {
     built = await statChildren(prefix, selected.slice(0, 96));
     const head = built.filter((e): e is DirEntry => !!e);
     const tail = selected.slice(built.length);
     streamed = head.length === built.length &&
       head.every((e, i) => e.isDirectory === selected[i].isDirectory() && e.isFile === selected[i].isFile());
-    if (streamed) {
-      const firstFile = tail.findIndex((d) => d.isFile());
-      progress({ head, prefix, names: tail.map((d) => d.name),
-        directoryCount: firstFile < 0 ? tail.length : firstFile });
-    }
-    // Try one bulk lookup for the remaining positions. The portable path
-    // keeps the original concurrency. Both use the same bounded messages.
     const batchSize = 2048;
-    const attributes = batchEntries(prefix, tail, readAttributes);
-    const tailOffset = built.length;
-    for (let offset = tailOffset; offset < selected.length; offset += batchSize) {
-      const start = offset - tailOffset;
-      const batch = attributes
-        ? attributes.slice(start, start + batchSize)
-        : await statChildren(prefix, selected.slice(offset, offset + batchSize));
+    if (streamed) {
+      const listing = ordinaryNames(prefix, tail);
+      progress({ head, ...listing });
+      const bulk = readAttributes && batchAttributes(listing, readAttributes);
+      if (bulk) {
+        // Validate the entire native result before emitting any tail batch.
+        for (let start = 0; start < tail.length; start += batchSize) {
+          progress({
+            offset: head.length + start,
+            sizes: bulk.sizes.slice(start, start + batchSize),
+            modified: bulk.modified.slice(start, start + batchSize),
+          });
+        }
+        return { entries: head, bulk, total, streamed };
+      }
+    }
+    for (let offset = built.length; offset < selected.length; offset += batchSize) {
+      const batch = await statChildren(prefix, selected.slice(offset, offset + batchSize));
       built.push(...batch);
       if (!streamed) continue;
       const sizes: number[] = [];
@@ -272,11 +300,18 @@ export async function listDirectoryLimited(
       if (streamed) progress({ offset, sizes, modified });
     }
   } else {
-    built = batchEntries(prefix, selected, readAttributes) ?? await statChildren(prefix, selected);
+    const bulk = ordinary && readAttributes && batchAttributes(ordinaryNames(prefix, selected), readAttributes);
+    if (bulk) return { entries: [], bulk, total };
+    built = await statChildren(prefix, selected);
   }
-  if (progress && selected.length >= 512 && !streamed) invalidateSelection(dirPath);
+  const typeChanged = built.some((e, i) => e && e.isDirectory !== selected[i].isDirectory());
   const entries = built.filter((e): e is DirEntry => e !== null);
-  if (built.some((e, i) => e && e.isDirectory !== selected[i].isDirectory())) {
+  if (selected.length >= 512 && (progress || refresh) && !streamed) {
+    // A refresh may have seeded the next preview before stat discovered a race.
+    if (progress || typeChanged || entries.length !== selected.length ||
+        entries.some((e, i) => e.isFile !== selected[i].isFile())) invalidateSelection(dirPath);
+  }
+  if (typeChanged) {
     entries.sort((a, b) => {
       if (a.isDirectory !== b.isDirectory) return a.isDirectory ? -1 : 1;
       return compareNames(a.name, b.name);

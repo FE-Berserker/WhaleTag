@@ -31,6 +31,8 @@ import { HTML5Backend } from 'react-dnd-html5-backend';
 import i18next from 'i18next';
 
 import GalleryView from './GalleryView';
+import { useVisibleEntries } from './file-list/useVisibleEntries';
+import { useFocusIndexStore } from './focus-store';
 import type { DirEntry } from '../../shared/ipc-types';
 import { PeriodTagDialogProvider } from './PeriodTagDialog';
 
@@ -95,12 +97,22 @@ function renderGallery(
   },
   onParentKeyDown?: (e: KeyboardEvent<HTMLDivElement>) => void
 ) {
+  function Gallery() {
+    const { entries, ...rest } = props;
+    const { visible } = useVisibleEntries({
+      entries, tagsByName: props.tagsByName, gallery: true, activeTag: null,
+    });
+    const { store, setFocusIndex } = useFocusIndexStore();
+    return (
+      <GalleryView {...rest} mediaEntries={visible} focusStore={store} setFocusIndex={setFocusIndex} />
+    );
+  }
   const tree = (
     <I18nextProvider i18n={i18next} defaultNS="common">
       <Provider store={STUB_STORE}>
         <DndProvider backend={HTML5Backend}>
           <PeriodTagDialogProvider>
-            <GalleryView {...props} />
+            <Gallery />
           </PeriodTagDialogProvider>
         </DndProvider>
       </Provider>
@@ -254,6 +266,20 @@ describe('GalleryView #1: smoke render', () => {
 // the P1-1 multi-select contract FileList relies on.
 // ---------------------------------------------------------------------
 describe('GalleryView #2: click → onSelect mods shape', () => {
+  it('toggles a checkbox without Ctrl and honors Shift on the next checkbox', () => {
+    cleanup();
+    const entries = [entry('01.png'), entry('02.txt'), entry('03.png')];
+    const spies: Spies = {};
+    const view = renderGallery(makeProps(entries, new Set(), spies));
+    const checks = view.getAllByRole('checkbox');
+    fireEvent.click(checks[0]);
+    assert.deepEqual(spies.selectEntry?.last?.mods, { shift: false, toggle: true });
+    fireEvent.click(checks[1], { shiftKey: true });
+    assert.deepEqual(spies.selectEntry?.last, {
+      entry: entries[2], mods: { shift: true, toggle: false },
+    });
+  });
+
   it('plain click sends {shift:false, toggle:false}', () => {
     cleanup();
     const entries = [entry('a.png')];
@@ -376,6 +402,28 @@ describe('GalleryView #5: showTags toggle', () => {
 // list selection, lightbox + list open, double selection toggle).
 // ---------------------------------------------------------------------
 describe('GalleryView #6: keyboard handled keys do not double-consume (P1-1)', () => {
+  it('the cursor, keyboard and Shift-click address the same two media tiles', () => {
+    cleanup();
+    const entries = [entry('01.png'), entry('02.txt'), entry('03.png')];
+    const spies: Spies = {};
+    const view = renderGallery(makeProps(entries, new Set(), spies));
+    const tiles = view.getAllByTestId('gallery-tile');
+    assert.equal(tiles.length, 2);
+    fireEvent.click(tiles[0]);
+    fireEvent.click(tiles[1], { shiftKey: true });
+    assert.deepEqual(spies.selectEntry?.last, {
+      entry: entries[2], mods: { shift: true, toggle: false },
+    });
+    const gallery = view.getByTestId('gallery-view');
+    fireEvent.keyDown(gallery, { key: 'Enter' });
+    assert.equal(spies.openEntry?.last, entries[2]);
+    fireEvent.keyDown(gallery, { key: 'ArrowLeft' });
+    fireEvent.keyDown(gallery, { key: ' ' });
+    assert.deepEqual(spies.selectEntry?.last, {
+      entry: entries[0], mods: { shift: false, toggle: true },
+    });
+  });
+
   it('stops propagation for every handled key and still prevents the default', () => {
     cleanup();
     const entries = [entry('a.png'), entry('b.png')];

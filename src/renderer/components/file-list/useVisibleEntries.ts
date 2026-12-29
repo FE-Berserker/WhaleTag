@@ -3,6 +3,7 @@ import { useMemo } from 'react';
 import type { DirEntry } from '../../../shared/ipc-types';
 import { useNowWhen } from '-/hooks/useNow';
 import { filterEntriesByTag } from '../../domain/file-list-filter';
+import { mediaPlaylist } from '../../domain/gallery';
 
 /**
  * Sentinel for the `visible` memo's `now` dependency: filters that never
@@ -18,6 +19,8 @@ export interface UseVisibleEntriesOptions {
   entries: DirEntry[];
   tagsByName: ReadonlyMap<string, readonly string[]>;
   activeTag: string | null;
+  /** The gallery only exposes images/videos, including those outside the viewport. */
+  gallery?: boolean;
 }
 
 /**
@@ -33,6 +36,7 @@ export function useVisibleEntries({
   entries,
   tagsByName,
   activeTag,
+  gallery = false,
 }: UseVisibleEntriesOptions) {
   // Phase 3 / §3: freshness classification for the `date:` / `smart:*` fold
   // filters. Refreshes once a minute via the shared useNow hook — but only
@@ -50,10 +54,14 @@ export function useVisibleEntries({
   // `geo:` / `period:` filters (docs/01 §12).
   const nowTick = freshnessFilter ? liveNow : FROZEN_NOW;
 
-  const visible = useMemo(
+  const filtered = useMemo(
     () => filterEntriesByTag(entries, tagsByName, activeTag, nowTick),
     [entries, activeTag, tagsByName, nowTick]
   );
+  // The lightbox and gallery share the same ordered playlist. Project BEFORE
+  // indexing so selection, keyboard commands, menus and tiles agree on indices.
+  const mediaEntries = useMemo(() => mediaPlaylist(filtered), [filtered]);
+  const visible = gallery ? mediaEntries : filtered;
 
   // Share one path index and avoid building it at all for a plain browsing
   // pass. Drag/drop, selection and reveal resolve against this exact array.
@@ -67,6 +75,6 @@ export function useVisibleEntries({
       return positions.get(path) ?? -1;
     };
     const resolveEntry = (path: string) => visible[entryIndex(path)] as DirEntry | undefined;
-    return { visible, resolveEntry, entryIndex };
-  }, [visible]);
+    return { visible, resolveEntry, entryIndex, mediaEntries };
+  }, [visible, mediaEntries]);
 }

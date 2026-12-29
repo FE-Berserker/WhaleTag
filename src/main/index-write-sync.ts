@@ -62,7 +62,8 @@ export async function syncIndexAfterWrite(
     }
     if (rels.length === 0) continue;
     try {
-      await request('index:refreshPaths', { rootPath, paths: rels });
+      const result = await request('index:refreshPaths', { rootPath, paths: rels });
+      if (result.incomplete) throw new Error('Index refresh could not read all affected paths or tags');
       out.push({ rootPath, status: 'refreshed', paths: rels.length });
     } catch (error) {
       console.warn(`[index] refresh after write failed for ${rootPath}:`, error);

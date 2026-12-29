@@ -1,8 +1,7 @@
-import { useCallback, useMemo, useState } from 'react';
+import { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Box } from '@mui/material';
 import { useSelector } from 'react-redux';
 import ExtensionHost from '-/components/ExtensionHost';
-import ExtensionTabBar from '-/components/ExtensionTabBar';
 import RevisionHistoryDialog from '-/components/RevisionHistoryDialog';
 import { useExtensionContext } from '-/hooks/ExtensionContextProvider';
 import { useDirectoryContent } from '-/hooks/DirectoryContentContextProvider';
@@ -26,8 +25,6 @@ export default function ExtensionViewPanel({ theme }: ExtensionViewPanelProps) {
   const {
     tabs,
     activeTabId,
-    activateTab,
-    closeTab,
     reloadContent,
     reloadTokens,
     openFile,
@@ -65,11 +62,17 @@ export default function ExtensionViewPanel({ theme }: ExtensionViewPanelProps) {
     }
     return pinned;
   }, [dirtyTabKey]);
+  // Browsing files hides the active editor without spending its mount slot.
+  // Keep it pinned even if four other dirty editors already fill the budget.
+  const lastEditorId = useRef(activeTabId);
+  useLayoutEffect(() => {
+    if (activeTabId !== null) lastEditorId.current = activeTabId;
+  }, [activeTabId]);
   const mountedTabIds = useMemo(
     () =>
       selectMountedTabIds(
         tabs.map((tab) => ({ id: tab.id, lastAccessed: tab.lastAccessed })),
-        activeTabId,
+        activeTabId ?? lastEditorId.current,
         pinnedTabIds,
         MAX_MOUNTED_TABS
       ),
@@ -111,24 +114,7 @@ export default function ExtensionViewPanel({ theme }: ExtensionViewPanelProps) {
   if (tabs.length === 0) return null;
 
   return (
-    <Box
-      sx={{
-        flex: 1,
-        minHeight: 0,
-        display: 'flex',
-        flexDirection: 'column',
-        // Opaque backdrop: FileList stays mounted underneath (its MediaLightbox
-        // must survive tab open/close), so without this the file grid bleeds
-        // through the tab bar and the gaps around the viewer iframe.
-        bgcolor: 'background.default',
-      }}
-    >
-      <ExtensionTabBar
-        tabs={tabs}
-        activeTabId={activeTabId}
-        onActivate={activateTab}
-        onClose={(id) => void closeTab(id)}
-      />
+    <>
       {/* One absolutely-positioned slot per tab; only the mounted ones hold an
           iframe (bounded by selectMountedTabIds). Inactive but mounted tabs stay
           display:none so switching back is instant, and dirty tabs are never
@@ -182,6 +168,6 @@ export default function ExtensionViewPanel({ theme }: ExtensionViewPanelProps) {
           }}
         />
       ) : null}
-    </Box>
+    </>
   );
 }

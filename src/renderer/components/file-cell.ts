@@ -39,6 +39,8 @@ export function buildFileDragItem(
 export interface FileCellData {
   /** The current visible (post tag-filter), sorted entries. */
   entries: DirEntry[];
+  /** Absolute directory used to display each hit's parent in a recursive list. */
+  recursiveRoot?: string;
   /**
    * Knowledge-graph-only input. Unlike `entries`, this list is intentionally
    * NOT narrowed by the global activeTag: selecting a node inside the graph

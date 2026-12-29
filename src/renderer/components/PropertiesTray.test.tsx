@@ -172,6 +172,7 @@ const entries = ['/root/a.txt', '/root/b.txt'].map(
 
 interface RenderTrayOptions {
   entries?: DirEntry[];
+  maxWidth?: number;
   readOnly?: boolean;
   onError?: (message: string) => void;
   /** `settings.listDateFormat` — the P2-7 fix reads it for the modified row. */
@@ -202,6 +203,7 @@ function renderTray(
           thumbCache={new Map()}
           readOnly={options.readOnly ?? true}
           width={width}
+          maxWidth={options.maxWidth}
           onClose={() => undefined}
           onWidthChange={(nextWidth) => commits.push(nextWidth)}
           onOpen={() => undefined}
@@ -440,6 +442,16 @@ describe('PropertiesTray keyboard resizing', () => {
     } finally {
       document.removeEventListener('keydown', onParentKeyDown);
     }
+  });
+
+  it('exposes the available width to keyboard users and assistive technology', () => {
+    const { handle, root, commits } = renderTray(410, false, { maxWidth: 320 });
+    assert.equal(window.getComputedStyle(root).width, '320px');
+    assert.equal(handle.getAttribute('aria-valuemax'), '320');
+    assert.equal(handle.getAttribute('aria-valuenow'), '320');
+    assert.deepEqual(commits, []);
+    fireEvent.keyDown(handle, { key: 'ArrowRight' });
+    assert.deepEqual(commits, [310]);
   });
 
   it('clamps keyboard resizing to the existing width limits', () => {

@@ -1,7 +1,8 @@
-import { memo, useEffect, useRef, useState } from 'react';
+import { memo, useEffect, useRef, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Box, IconButton, Stack, Tooltip } from '@mui/material';
+import { Box, IconButton, Popover, Stack, Tooltip } from '@mui/material';
 import CloseIcon from '@mui/icons-material/Close';
+import TuneIcon from '@mui/icons-material/Tune';
 
 import type { ViewMode } from '../../shared/whale-meta';
 import type { SortState, SortKey } from '-/hooks/DirectoryContentContextProvider';
@@ -12,6 +13,39 @@ import { ZoomControls } from './file-list-header/ZoomControls';
 import { DisplayToggles } from './file-list-header/DisplayToggles';
 import { ViewSwitcher } from './file-list-header/ViewSwitcher';
 import { SelectionSummary } from './file-list-header/SelectionSummary';
+
+/** Compact layouts use the very same display controls, including zoom bounds. */
+function AppearancePopover({ children }: { children: ReactNode }) {
+  const { t } = useTranslation();
+  const [anchor, setAnchor] = useState<HTMLElement | null>(null);
+  const label = t('settingsAppearance');
+  return (
+    <>
+      <Tooltip title={label}>
+        <IconButton
+          size="small"
+          aria-label={label}
+          aria-haspopup="dialog"
+          aria-expanded={Boolean(anchor)}
+          onClick={(event) => setAnchor(event.currentTarget)}
+        >
+          <TuneIcon fontSize="small" />
+        </IconButton>
+      </Tooltip>
+      <Popover
+        open={Boolean(anchor)}
+        anchorEl={anchor}
+        onClose={() => setAnchor(null)}
+        anchorOrigin={{ vertical: 'bottom', horizontal: 'center' }}
+        transformOrigin={{ vertical: 'top', horizontal: 'center' }}
+      >
+        <Stack role="dialog" aria-label={label} direction="row" sx={{ p: 1, gap: 1, alignItems: 'center' }}>
+          {children}
+        </Stack>
+      </Popover>
+    </>
+  );
+}
 
 export interface FileListHeaderProps {
   // —— Sort ——
@@ -127,18 +161,45 @@ function FileListHeader(props: FileListHeaderProps) {
     ro.observe(el);
     return () => ro.disconnect();
   }, []);
-  // Wide (≥720): everything inline. Narrow: list / grid / gallery inline + the
-  // rest in the overflow menu. 720 ≈ where the 9 icons + the list column
-  // headers stop fitting comfortably; the workbench adds one icon, so it needs
-  // a little more room before it folds.
-  const foldViews = headerWidth < (workbench ? 760 : 720);
+  // The available width depends on the sidebar as well as the window. Keep
+  // horizontal padding constant so folding cannot change the measured width.
+  const compact = headerWidth < 560;
+  const splitSummary = headerWidth < 380;
+  const viewLayout = headerWidth < 264
+    ? 'menu'
+    : headerWidth < (workbench ? 760 : 720) ? 'primary' : 'all';
+  const display = viewMode === 'list' || viewMode === 'grid' || viewMode === 'gallery' ? (
+    <>
+      {viewMode !== 'list' ? (
+        <ZoomControls
+          entrySize={entrySize}
+          setEntrySize={setEntrySize}
+          minEntrySize={minEntrySize}
+          maxEntrySize={maxEntrySize}
+          entrySizeStep={entrySizeStep}
+        />
+      ) : null}
+      <DisplayToggles
+        viewMode={viewMode}
+        galleryShowTags={galleryShowTags}
+        onToggleGalleryShowTags={onToggleGalleryShowTags}
+        listRowDensity={listRowDensity}
+        onChangeListRowDensity={onChangeListRowDensity}
+        listZebra={listZebra}
+        onToggleListZebra={onToggleListZebra}
+        listDateFormat={listDateFormat}
+        onToggleListDateFormat={onToggleListDateFormat}
+      />
+    </>
+  ) : null;
 
   return (
     <Stack
       ref={headerRef}
+      data-testid="file-list-header"
       direction="row"
       sx={{
-        px: 2,
+        px: 1,
         py: 0.5,
         borderBottom: 1,
         borderColor: 'divider',
@@ -147,13 +208,17 @@ function FileListHeader(props: FileListHeaderProps) {
         bgcolor: 'background.paper',
         zIndex: 1,
         alignItems: 'center',
-        gap: 1,
+        minWidth: 0,
+        flexShrink: 0,
+        flexWrap: 'wrap',
+        columnGap: compact ? 0.5 : 1,
+        rowGap: 0.25,
       }}
     >
-      <Box sx={{ width: 42 }}>
+      <Box sx={{ width: compact ? 30 : 42 }}>
         {selectedCount + hiddenSelectedCount > 0 ? (
           <Tooltip title={t('clearSelection')}>
-            <IconButton size="small" onClick={onClearSelection}>
+            <IconButton size="small" aria-label={t('clearSelection')} onClick={onClearSelection}>
               <CloseIcon fontSize="small" />
             </IconButton>
           </Tooltip>
@@ -168,44 +233,24 @@ function FileListHeader(props: FileListHeaderProps) {
           at the call site, so this is the only Sort entry point that needs an
           explicit viewMode guard here. */}
       {viewMode !== 'tagcloud' && viewMode !== 'knowledge-graph' && viewMode !== 'workbench' ? (
-        <SortControl sort={sort} setSort={setSort} sortKeys={sortKeys} />
+        <SortControl sort={sort} setSort={setSort} sortKeys={sortKeys} compact={splitSummary} />
       ) : null}
 
       <Box sx={{ flex: 1 }} />
 
-      {/* Cell-size zoom (grid + gallery views). */}
-      {viewMode === 'grid' || viewMode === 'gallery' ? (
-        <ZoomControls
-          entrySize={entrySize}
-          setEntrySize={setEntrySize}
-          minEntrySize={minEntrySize}
-          maxEntrySize={maxEntrySize}
-          entrySizeStep={entrySizeStep}
-        />
-      ) : null}
-
-      <DisplayToggles
-        viewMode={viewMode}
-        galleryShowTags={galleryShowTags}
-        onToggleGalleryShowTags={onToggleGalleryShowTags}
-        listRowDensity={listRowDensity}
-        onChangeListRowDensity={onChangeListRowDensity}
-        listZebra={listZebra}
-        onToggleListZebra={onToggleListZebra}
-        listDateFormat={listDateFormat}
-        onToggleListDateFormat={onToggleListDateFormat}
-      />
+      {compact && display ? <AppearancePopover>{display}</AppearancePopover> : display}
 
       <ViewSwitcher
         viewMode={viewMode}
         setViewMode={setViewMode}
         workbench={workbench}
-        foldViews={foldViews}
+        layout={viewLayout}
       />
 
       <SelectionSummary
         selectedCount={selectedCount}
         hiddenSelectedCount={hiddenSelectedCount}
+        ownLine={splitSummary}
       />
     </Stack>
   );

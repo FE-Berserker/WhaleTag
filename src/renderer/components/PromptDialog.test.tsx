@@ -51,7 +51,7 @@ describe('PromptDialog IME commit', () => {
     fireEvent.keyDown(input, { key: 'Enter', keyCode: 229 });
     assert.deepEqual(confirmed, []);
 
-    fireEvent.keyDown(input, { key: 'Enter' });
+    assert.equal(fireEvent.keyDown(input, { key: 'Enter' }), false, 'consume the confirmation keystroke');
     assert.deepEqual(confirmed, ['draft']);
   });
 });

@@ -4,6 +4,7 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
 } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Box, Typography } from '@mui/material';
@@ -15,10 +16,9 @@ import {
 
 import type { DirEntry } from '../../shared/ipc-types';
 import type { TagGroup } from '../domain/tag-library';
-import { mediaPlaylist } from '../domain/gallery';
 import GalleryCell from './GalleryCell';
 import type { SelectionSubscription } from './file-list/useFileListSelection';
-import { useFocusIndexStore } from './focus-store';
+import type { FocusIndexSetter, FocusIndexStore } from './focus-store';
 
 // Stable fallbacks: GalleryCellData requires both containers, but FileList may
 // pass them as undefined while tags are still loading. Reusing module-level
@@ -28,7 +28,10 @@ const EMPTY_TAG_COLORS: Record<string, string> = {};
 const EMPTY_TAG_GROUPS: TagGroup[] = [];
 const EMPTY_SELECTED: Set<string> = new Set<string>();
 interface GalleryViewProps {
-  entries: DirEntry[];
+  /** Already projected by useVisibleEntries, in the selection's exact order. */
+  mediaEntries: DirEntry[];
+  focusStore: FocusIndexStore;
+  setFocusIndex: FocusIndexSetter;
   thumbCache: Map<string, string>;
   entrySize: number;
   selected?: Set<string>;
@@ -67,7 +70,9 @@ interface GalleryViewProps {
  * mirroring the already-virtualized grid view.
  */
 export default function GalleryView({
-  entries,
+  mediaEntries,
+  focusStore,
+  setFocusIndex: setFocusedIndex,
   thumbCache,
   entrySize,
   selected,
@@ -83,10 +88,6 @@ export default function GalleryView({
   showTags = true,
 }: GalleryViewProps) {
   const { t } = useTranslation();
-
-  // `mediaPlaylist` is an O(n) filter; memoize so unrelated re-renders don't
-  // recompute it.
-  const mediaEntries = useMemo(() => mediaPlaylist(entries), [entries]);
 
   // Measure the scroll container so columns track real width (tray open/close,
   // window resize, zoom).
@@ -116,43 +117,30 @@ export default function GalleryView({
   );
   const columnWidth = gridWidth > 0 ? Math.floor(gridWidth / cols) : entrySize;
 
-  // Keyboard focus index. The container captures arrow keys; this is the caret
-  // position inside `mediaEntries`, not the global `visible` index. Owned as a
-  // store so the per-tile props bag below keeps one identity while the cursor
-  // moves (each tile subscribes through `focusStore` for its own outline).
-  const {
-    focusIndex: cursor,
-    setFocusIndex: setFocusedIndex,
-    store: focusStore,
-  } = useFocusIndexStore(0);
-  // Unlike the list, the gallery always has a caret: the first tile.
+  // The outline, gallery navigation and outer shortcuts (e.g. F2) must all
+  // refer to the same media item, even after switching views or sorting.
+  const cursor = useSyncExternalStore(focusStore.subscribe, focusStore.get, focusStore.get);
   const focusedIndex = cursor ?? 0;
   // `useGridRef()` is typed as `GridImperativeAPI | undefined`, but the Grid's
   // `gridRef` prop is `Ref<GridImperativeAPI>` whose current is `… | null`.
   // A plain ref keeps both sides on the same null-based shape.
   const gridRef = useRef<GridImperativeAPI | null>(null);
 
-  // Snap focus back into bounds when the playlist shrinks.
+  // A view change may have remapped the cursor by path during layout.
   useEffect(() => {
-    if (focusedIndex >= mediaEntries.length) {
-      setFocusedIndex(Math.max(0, mediaEntries.length - 1));
-    }
-  }, [mediaEntries.length, focusedIndex, setFocusedIndex]);
-
-  // Reset focus when the directory changes.
-  useEffect(() => {
-    setFocusedIndex(0);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [mediaEntries[0]?.path]);
+    if (mediaEntries.length && cursor === null && focusStore.get() === null) setFocusedIndex(0);
+  }, [mediaEntries.length, cursor, focusStore, setFocusedIndex]);
 
   // Keep the focused tile visible as the user arrows around.
+  const hasFocusedTile = focusedIndex < mediaEntries.length;
   useEffect(() => {
+    if (!hasFocusedTile) return;
     gridRef.current?.scrollToCell({
       rowIndex: Math.floor(focusedIndex / cols),
       columnIndex: focusedIndex % cols,
       behavior: 'auto',
     });
-  }, [focusedIndex, cols, gridRef]);
+  }, [focusedIndex, cols, hasFocusedTile]);
 
   const moveFocus = useCallback(
     (delta: number) => {

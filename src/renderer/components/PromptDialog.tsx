@@ -84,7 +84,13 @@ export default function PromptDialog({
           }}
           onKeyDown={(e) => {
             if (isImeComposing(e)) return;
-            if (e.key === 'Enter') submit();
+            if (e.key === 'Enter') {
+              // Closing a nested prompt restores focus to the trigger. Do not
+              // let Chromium activate that button again with this same Enter.
+              e.preventDefault();
+              e.stopPropagation();
+              submit();
+            }
           }}
         />
       </DialogContent>

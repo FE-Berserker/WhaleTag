@@ -29,6 +29,7 @@
  */
 
 import type { Storage } from 'redux-persist';
+import { acknowledgeCollectionReceipts, restoreCollectionReceipts } from './collection-journal';
 
 export type PersistFailureKind = 'read' | 'write' | 'delete';
 export type PersistFailureHandler = (
@@ -72,6 +73,9 @@ const mainProcessStorage: Storage = {
     let value: unknown;
     try {
       value = await window.whale.persistRead(key);
+      if (key === 'persist:whale-root' && typeof value === 'string') {
+        value = await restoreCollectionReceipts(value);
+      }
     } catch (e) {
       console.error('[persist-storage-adapter] read IPC failed for', key, e);
       reportFailure('read', e);
@@ -145,6 +149,7 @@ const mainProcessStorage: Storage = {
     assertWhale();
     try {
       await window.whale.persistWrite(key, value);
+      if (key === 'persist:whale-root') await acknowledgeCollectionReceipts(value);
     } catch (e) {
       // Surface the failure: the previous file is still intact, but the
       // `setItem` Promise now rejects, so redux-persist logs the error and the

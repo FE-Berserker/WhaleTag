@@ -6,6 +6,7 @@ import { notifyApp } from '-/services/app-notice';
 import rootReducer, { RootState } from '-/reducers';
 import { ExtensionsState } from '-/reducers/extensions';
 import { flushExtensionEditors } from '-/services/extension-save-flush';
+import { flushCollectionSaves, setCollectionProfileFlush } from '-/services/collection-save-flush';
 import mainProcessStorage, { setPersistFailureHandler } from './storage';
 import { createPersistFailureReporter } from './persist-failure';
 
@@ -83,6 +84,7 @@ const persistedReducer = persistReducer(persistConfig, rootReducer);
 // the middleware was dead weight on every dispatch.
 export const store = createStore(persistedReducer);
 export const persistor = persistStore(store);
+setCollectionProfileFlush(() => persistor.flush());
 
 // Speak the persisted language from the very first frame. The state lives in
 // the main process, so it rehydrates asynchronously and i18n has to boot with
@@ -153,7 +155,7 @@ if (typeof window !== 'undefined' && window.whale?.onBeforeUnloadFlush) {
     // ack, then force-kills the window. Without the `finally` a single storage
     // failure turned every close into an 8 s hang and dropped the error.
     try {
-      await Promise.all([persistor.flush(), flushExtensionEditors()]);
+      await Promise.all([flushCollectionSaves(() => persistor.flush()), flushExtensionEditors()]);
     } catch (error) {
       console.error('[persist] before-unload flush failed:', error);
     } finally {

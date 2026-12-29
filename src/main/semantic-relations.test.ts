@@ -13,6 +13,7 @@ import {
 } from './semantic-relations';
 import { LOCATION_RELATIONS_FILE, META_DIR } from '../shared/whale-meta';
 import type { SemanticRelationType } from '../shared/semantic-relations';
+import { tryFileSymlink } from './test-support/file-symlink';
 
 const tmpDir = () => fsp.mkdtemp(path.join(os.tmpdir(), 'whale-relations-'));
 const storePath = (root: string) => path.join(root, META_DIR, LOCATION_RELATIONS_FILE);
@@ -180,7 +181,7 @@ describe('location semantic relationships (wrel.json)', () => {
     }
   });
 
-  it('fails closed when the metadata directory or relation file is a link', async () => {
+  it('fails closed when the metadata directory or relation file is a link', async (t) => {
     const root = await tmpDir();
     const elsewhere = await tmpDir();
     try {
@@ -195,7 +196,10 @@ describe('location semantic relationships (wrel.json)', () => {
       await assert.rejects(readSemanticRelations(root), /symbolic link or junction/);
       await fsp.rm(path.join(root, META_DIR));
       await fsp.mkdir(path.join(root, META_DIR));
-      await fsp.symlink(foreignStore, storePath(root), 'file');
+      if (!await tryFileSymlink(t, foreignStore, storePath(root))) {
+        // Exercise the final path segment too. An EISDIR read must not pass.
+        await fsp.symlink(path.dirname(foreignStore), storePath(root), 'junction');
+      }
       await assert.rejects(readSemanticRelations(root), /symbolic link or junction/);
       assert.equal(await fsp.readFile(foreignStore, 'utf8'), valid);
     } finally {

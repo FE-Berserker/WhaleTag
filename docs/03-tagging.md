@@ -17,14 +17,27 @@
 [src/main/sidecar.ts](../src/main/sidecar.ts):
 
 - `readSidecars(dir, names)` 读取聚合文件并筛选名称。发现旧经纬度字段时才复制文件映射，迁移到 `geo:` 标签并在同一次迁移中移除旧字段。可写目录在锁内重读合并，只读目录只在内存转换。
-- 平铺目录达到 512 项时，`sidecar:directorySnapshot` 通过 JSON 字符串传输文件名和读取结果。主进程每次重读 `wsd.json`，仅在目录、请求名称和文件字节完全相同时复用一次健康读取的结果。最多缓存一份，原始字节和两个字符串合计按 8 MiB 限制。迁移、缺失和读取异常不写入缓存，写操作不使用该缓存。
+- 平铺目录达到 512 项时，`sidecar:directorySnapshot` 通过 JSON 字符串传输文件名和读取结果。主进程每次重读 `wsd.json`。没有身份记录时，目录、请求名称和文件字节完全相同才复用健康读取结果。最多缓存一份，原始字节和两个字符串合计按 8 MiB 限制。有身份记录的目录每次重新核实对象。迁移、缺失和读取异常不写入缓存，写操作不使用该缓存。
 - `readSidecar(filePath)` 单文件读 —— 优先 wsd.json,缺失回退老 per-file `<file>.json`(搬迁兼容)
-- `readSidecardsForPaths(paths)` 按父目录分组，通过 `Promise.allSettled` 对每个目录调用一次 `readSidecarsDetailed`；目录没有 `wsd.json` 时，由 `withLock + loadFilesOrMigrate` 在同一趟读取中折叠 legacy per-file sidecar（只读位置仅合并到内存）
-- `writeSidecar` / `removeSidecar` / `moveSidecar` / `copySidecar` 走 read-modify-write + 主进程 per-directory 写锁串行化
-- 写盘统一经 `persistWsd` → `atomicWriteJson`(.tmp + fsync + rename):写前过 `assertRealMetaPath`,`.whale` 是链接(junction / symlink)时拒绝写入;空 map 会删除 `wsd.json`,但目录里还留有 legacy sidecar 时保留一个空聚合作屏障。读取时的 lat/lng 迁移在只读位置或 `.whale` 为链接时只合并到内存、不落盘,legacy 文件也不删除、不改名
+- `readSidecardsForPaths(paths)` 按父目录分组，通过 `Promise.allSettled` 对每个目录调用一次 `readSidecarsDetailed`。聚合文件缺失时，`readAfterMiss` 按需迁移旧版逐文件元数据。
+- `writeSidecar`、`removeSidecar`、`moveSidecar` 和 `copySidecar` 在各自的写入目录内加锁，再读取、修改并提交。
+- 写盘统一经 `persistWsd` → `atomicWriteJson`。写前通过 `assertRealMetaPath` 检查，拒绝链接形式的 `.whale`。`files` 为空且没有旧版逐文件元数据和提交摘要时删除 `wsd.json`。存在旧版元数据时保留空聚合，防止读回已清除的标签。只读位置或 `.whale` 为链接时，经纬度迁移仅在内存完成，保留旧版文件。
+- 智能集合写入可带顶层 `collectionCommits`。键为按平台处理大小写后的文件名摘要，值为操作编号、文件名、对象标识与实际提交的元数据（清空时为 `null`）组成的 JSON 数组的 SHA-256 摘要。每个名称只保留最近一次集合提交的摘要，清空最后一个标签也不在此字段中保留明文文件名、操作编号或标签。普通编辑使对应摘要失效，同目录其他文件的摘要保留。
 - **写入是 patch 语义**(`writeSidecar` / `writeSidecars`):补丁里**出现**的字段才替换已存值——`tags: [...]` 整体替换标签集合;字符串字段(`color` / `description` / `created` / `modified`)给出非空值即替换,给出 `''`(或 `tags: []`)即清除;`undefined` 表示"这次没发",已存值原样保留。合并只有一份实现:[whale-meta.ts](../src/shared/whale-meta.ts) 的 `mergeSidecarPatch`,主进程落盘与渲染层内存镜像(`DirectoryContentContextProvider`)共用,所以属性面板只保存描述不会再把标签抹掉,批量写里对同一项的两次更新也依次叠加;合并后什么都不剩的条目从聚合里删除
 
-**per-directory 写锁**(`[src/main/dir-lock.ts](../src/main/dir-lock.ts)`):同目录写串行,跨目录并发。
+**按目录写锁**　[进程内队列](../src/main/dir-lock.ts) 先按目录排队。[跨进程锁](../src/main/sidecar-lock.ts) 在同一 `.whale` 内准备一个带唯一持有者标记的非空目录，原子改名为 `wsd.lock` 后才读取、合并并提交。打标、清空、描述更新、恢复、旧版迁移及移动和复制的目标写入共用这把锁。不同目录可并行。跨目录移动先写目标，再回到来源核对旧值，只有未变时才移除。复制来源不会因为读取创建锁或迁移旧文件。
+
+出现争用时，进程退避等待约 5 秒，仍然忙则返回可重试的 `EBUSY`。只有平台和主机名摘要匹配且系统明确报告原进程已退出，才移除对应的随机标记。释放锁仅移除自己的标记和空目录，文件年龄不能作为抢锁依据。等待者也可能同时清理空目录。遇到 `EPERM`、`EACCES` 或 `EBUSY` 时，分别等待 10、30、90 ms，再次校验路径并尝试非递归 `rmdir`。目录已消失或已有后继持有者时结束清理，持续权限错误上抛。清理重试不会重放写入。普通读取无需争锁，发现旧格式需要持久化时会在锁内重读。[并发回归测试](../src/main/sidecar.test.ts)核对实际争锁、写入返回值和最终磁盘内容，[锁测试](../src/main/sidecar-lock.test.ts)覆盖清理竞争与失败。参见[原子写入](./02-file-io.md#7-原子写)。
+
+该机制依赖文件系统禁止用重命名覆盖非空目录，写入方都需要遵守协议。主机名相同、PID 复用和远端断线后的状态无法仅靠本机可靠判定。双机 SMB 验收前，建议同一共享目录只由一台设备写入。
+
+### 改名与标签归属
+
+- 文件与子目录的标签存在父目录的 `wsd.json`。明确写入元数据、应用内移动或复制时，主进程将可用的[身份摘要](../src/main/sidecar-identity.ts)与 `files` 一起提交到可选的 `identities` 映射。摘要使用对象类型、卷和完整文件编号，非 Windows 还加入出生时间。Windows 改名可能继承目标旧创建时间，因此不依赖它。链接不跟随，原文件不写入标识。子目录内部的标签及其 `wsm.json` 仍随目录本身移动。
+- [读取](../src/main/sidecar.ts)发现原名缺失、被替换或大小写改变时，在同一目录查找原对象。能定位到其他名称时，旧记录保留在磁盘，正常读取不返回它，详细读取报告 `ownership`。单个目录内其他条目照常显示。多个硬链接候选或交换名称的冲突只提示，不提供直接合并。旧数据没有身份记录、卷不提供可靠编号、原对象已离开本目录时无法定位，不靠同名、大小、时间或相邻监听事件推断新归属。编辑器原子替换且没有原对象候选时保留按名读取，下一次明确写入才更新身份。
+- 旧名有争议时，标签和描述写入、复制或移动该条元数据以及删除清理都会拒绝。用户在[提示条](../src/renderer/components/file-list/SidecarIssuesAlert.tsx)核对原名、候选和原标签后才可确认。只读位置不允许合并。主进程在目录写锁内复核名称、对象身份和元数据版本，先独占创建并同步 `wsd.json.ownership-*.bak`，再校验并原子提交。备份是合并前的完整原字节。目标已有描述、颜色、时间字段及互斥家族优先，其余普通标签去重合并，删除旧键。记录变动时须重新核对。成功后刷新目录和[新旧两条索引](./04-search-index.md)。
+
+[归属回归](../src/main/sidecar-ownership.test.ts)覆盖文件、文件夹、旧名复用、重启、大小写改名、原子保存、缓存、只读及备份。
 
 **位置级语义关系 `.whale/wrel.json`**:用户创建的语义关系保存在 `<locationRoot>/.whale/wrel.json`(`{ version: 2, relations: [...] }`;端点可以是标签、文件或文件夹,文件端点以位置相对路径保存),与逐文件 `wsd.json`、可重建索引和界面偏好分离。缺文件读取为空且不创建文件;损坏、不可读或版本 / 结构不符会在图谱中显示错误,不会伪装成"没有关系"。version 1 的纯标签文档只读兼容,读取时不改写;下一次创建 / 编辑 / 删除在同一位置锁内重新读取并只修改目标记录,再经 `atomicWriteJson` 以 version 2 原子升级落盘。文件损坏时创建、编辑、删除一律失败并原样保留文件——不隔离、不覆盖(比 `wsd.json` 的"确认后恢复"更保守),因为它可能是用户唯一可读的恢复来源。最后一条删除后移除稀疏存储;`.whale` 为链接、位置只读或路径越界时主进程拒绝写入。实现 [src/main/semantic-relations.ts](../src/main/semantic-relations.ts),契约 [src/shared/semantic-relations.ts](../src/shared/semantic-relations.ts)。`wrel.json` 与 `wtaglib.json` 均登记在 legacy sidecar 保留名单,不会被折叠进 `wsd.json`。
 
@@ -36,6 +49,8 @@
 - **编辑现有文件的标签**时，[TagMetaContextProvider](../src/renderer/hooks/TagMetaContextProvider.tsx) 根据操作时可见的标签计算每个文件的新增和移除项。单选和多选都只发一次 `sidecar:editTags`，不回传旧说明，也不把未改动的文件名标签复制到 sidecar。说明编辑独立走 `sidecar:write`。
 - [主进程](../src/main/ipc/meta.ts) 按父目录分组，最多并行处理 4 个目录。[editDirectoryTags](../src/main/sidecar.ts) 在目录锁内读取最新内容，按输入顺序合并，最后通过 `persistWsd` 一次提交该目录的改动。移除只影响明确指定的标签。新增评分、工作流阶段、四象限、日期、时间段或坐标时，各自同类互斥。普通增删保留未读到的标签和其他字段。
 - 主进程按输入顺序返回标签或错误，汇总去重后的成功路径，按位置刷新已有索引。单项校验失败只跳过该项，读写失败只影响所在目录。渲染层对涉及同一路径的操作排队，按回执更新界面，详见 [目录数据](./08-data-depth.md)。
+- **智能集合**　在[本机可写位置](./13-security.md#collection-root)使用 `collection:editTags`，随增删项发送选中时的索引快照和文件标识。[集合写入](../src/main/collection-tags.ts)按父目录分组，最多并行处理 4 个目录。锁内核对身份、归属和有效标签，与普通目录共用互斥及合并规则。不能移除文件名标签。每次发布前再次核对身份，若期间有文件被替换，则丢弃本次临时内容，保留被拒项原有字段，仅重新提交通过检查的同目录项。
+- [目录回执](../src/main/collection-tags.ts)按绝对路径匹配。每个目录释放写锁后报告结果，待所有目录处理完再同步已保存项的索引。若记录进度时出错，其他目录照常结束，最终结果仍区分实际成功和失败。[强退恢复](./02-file-io.md#collection-receipt)通过提交摘要核对缺少回执的写入，仅明确失败的项可按原始快照和增删意图手动重试。无提交凭据的旧记录可以查看磁盘当前标签，人工确认或放弃只移除本机对应提醒。详见[索引与重查](./04-search-index.md#smart-collections)。
 
 ## 4. 互斥家族(同源规则)
 
@@ -196,6 +211,8 @@ runMigration(allowedRoots): Promise<MigrationResult>
   // 首次备份生成 <file>.bak-dateprefix + .whale/_migration-state.json 标志
   // 二次运行幂等(只看 changed)
 ```
+
+迁移 `wsd.json` 时，在同一把跨进程写锁内重读、备份并提交。首次扫描遇到 `EBUSY` 会报告失败，继续处理其他目录，并暂缓写入该位置的完成标志。下次启动时，仍会为上次未取得锁的文件备份原始内容。
 
 **触发时机**:首次**非空** `fs:setAllowedRoots` 推送时 —— [fs-roots.ts](../src/main/ipc/fs-roots.ts) handler 里 `triggerStartupMigration(getAllowedRoots())`(once-guard 防 location 增删的重推送重跑;空推送不消耗 guard,渲染层 rehydration 前可能先推一次 `[]`)。不能放在 `bootstrap()` 里:那时 roots 必为空(渲染层尚未挂载),迁移会空跑 —— 见 [docs/09 §24](./09-known-issues.md)。
 

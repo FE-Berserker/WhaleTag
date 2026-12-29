@@ -15,7 +15,7 @@
 | [docs/01-architecture.md](./docs/01-architecture.md) | 三进程模型、`window.whale` 桥、`.whale/` 元数据目录、安全模型、构建/打包、关键踩坑 |
 | [docs/02-file-io.md](./docs/02-file-io.md) | 位置、目录浏览、文件操作、回收站、redux-persist 异步 IO |
 | [docs/03-tagging.md](./docs/03-tagging.md) | `wsd.json` 聚合 sidecar、标签库/组、互斥家族、颜色回退、InlineTagInput |
-| [docs/04-search-index.md](./docs/04-search-index.md) | SQLite FTS5 即时搜索、目录/全文索引、高级查询与标签索引、保存搜索 |
+| [docs/04-search-index.md](./docs/04-search-index.md) | SQLite FTS5 即时搜索、目录与全文索引、高级查询分页、标签索引、保存搜索和智能集合 |
 | [docs/05-perspectives.md](./docs/05-perspectives.md) | 9 类有效视角 + Task 第三档(Kanban/Matrix/Gantt)与全局递归深度 |
 | [docs/06-thumbnails.md](./docs/06-thumbnails.md) | 缩略图管线(5 种 ThumbKind)、文件夹缩略图、回退图标 |
 | [docs/07-extensions.md](./docs/07-extensions.md) | 扩展协议、5 个内置扩展、构建脚本（暂存目录原子替换、dev / watch）、修订历史、双层 iframe 拓扑 |
@@ -31,6 +31,7 @@
 | [docs/20-relative-links.md](./docs/20-relative-links.md) | drawio/excalidraw 文件链接相对路径方案(§D 例外:方案追踪)|
 | [docs/21-mcp.md](./docs/21-mcp.md) | 本地 MCP 服务器（默认关闭、只读、仅回环地址 + Bearer token）:外部 AI 搜索/读取/整理已打开的位置;写操作在已配置位置内免审批,删除文件与添加位置需用户批准 |
 | [docs/22-win-share.md](./docs/22-win-share.md) | Windows 文件夹共享:系统 SMB 共享托管(共用一份共享用户名单、一次 UAC、密码不落盘、可选「保持电脑不休眠」)、共享看板与「添加网络位置」、成员之间按文件存的 `@` 留言 |
+| [docs/23-file-workflows.md](./docs/23-file-workflows.md) | 文件整理流程与数据一致性，涵盖视图选区、标签写入、搜索结果、智能集合及已知取舍 |
 
 > 找不到某模块的现状?直接从对应 `docs/0X-*.md` 入口找,不必翻 git 历史。
 

@@ -1,20 +1,48 @@
-import { describe, it } from 'node:test';
+import { describe, it, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'path';
 import os from 'os';
-import { promises as fsp } from 'fs';
+import { promises as fsp, realpathSync } from 'fs';
 import {
   atomicWriteText,
   atomicWriteBytes,
   atomicWriteJson,
 } from './atomic-write';
+import { runWriter, writeRaceDir } from './test-support/write-race';
 
 /** Per-test scratch directory under the OS temp root. */
 async function tmpDir(): Promise<string> {
-  return fsp.mkdtemp(path.join(os.tmpdir(), 'whale-atomic-'));
+  return fsp.mkdtemp(path.join(realpathSync.native(os.tmpdir()), 'whale-atomic-'));
 }
 
 describe('atomic write helpers', () => {
+  it('A2 — a second process must not sweep a live temp before rename', async (t) => {
+    const dir = await writeRaceDir(t);
+    const file = path.join(dir, 'shared.json');
+    const read = async (name: string) => JSON.parse(await fsp.readFile(name, 'utf8'));
+    await fsp.writeFile(file, JSON.stringify({ writer: 'initial' }));
+    const first = await runWriter(dir, 'atomic', 'a', async (temp) => {
+      assert.ok(temp);
+      assert.equal(path.dirname(temp), dir);
+      assert.notEqual(temp, file);
+      assert.deepEqual(await read(temp), { writer: 'a' });
+      assert.deepEqual(await read(file), { writer: 'initial' });
+
+      const second = await runWriter(dir, 'atomic', 'b');
+      const afterB = await read(file);
+      const live = await read(temp);
+      t.diagnostic(JSON.stringify({ second, afterB, live }));
+      assert.deepEqual(second, { ok: true });
+      assert.deepEqual(afterB, { writer: 'b' });
+      assert.deepEqual(live, { writer: 'a' }, 'B must leave the synced temp of A intact');
+    });
+    const disk = await read(file);
+    t.diagnostic(JSON.stringify({ first, disk }));
+    assert.deepEqual((await fsp.readdir(dir)).filter((name) => name.endsWith('.tmp')), []);
+    assert.deepEqual(first, { ok: true });
+    assert.deepEqual(disk, { writer: 'a' }, 'A publishes last');
+  });
+
   it('writes text and reads it back', async () => {
     const dir = await tmpDir();
     try {
@@ -62,23 +90,42 @@ describe('atomic write helpers', () => {
     }
   });
 
-  it('cleans up stale temp files for the same target before writing', async () => {
-    const dir = await tmpDir();
-    try {
-      const file = path.join(dir, 'target.txt');
-      const stale = [
-        `${file}.12345.1.tmp`,
-        `${file}.12345.2.tmp`,
-        `${file}.99999.7.tmp`,
-      ];
-      await Promise.all(stale.map((p) => fsp.writeFile(p, 'garbage')));
-      await atomicWriteText(file, 'fresh');
-      assert.equal(await fsp.readFile(file, 'utf8'), 'fresh');
-      const tmpFiles = (await fsp.readdir(dir)).filter((f) => f.endsWith('.tmp'));
-      assert.equal(tmpFiles.length, 0, 'stale temp files removed');
-    } finally {
-      await fsp.rm(dir, { recursive: true, force: true });
+  it('keeps unowned temps even with old timestamps, reused PIDs or no local PID', async (t) => {
+    const dir = await writeRaceDir(t);
+    const file = path.join(dir, 'target.txt');
+    const unknown = [
+      `${file}.${process.pid}.1.tmp`,
+      `${file}.99999999.7.tmp`,
+      path.join(dir, `.whale-${'a'.repeat(32)}.tmp`),
+    ];
+    for (const temp of unknown) {
+      await fsp.writeFile(temp, 'unpublished');
+      await fsp.utimes(temp, 1, 1);
     }
+    await atomicWriteText(file, 'fresh');
+    await atomicWriteBytes(path.join(dir, 'thumb.jpg'), Buffer.from('image'), {
+      sweepScope: 'directory',
+    });
+    assert.equal(await fsp.readFile(file, 'utf8'), 'fresh');
+    for (const temp of unknown) assert.equal(await fsp.readFile(temp, 'utf8'), 'unpublished');
+  });
+
+  it('never truncates or unlinks a file that won the exclusive temp creation race', async (t) => {
+    const dir = await writeRaceDir(t);
+    const file = path.join(dir, 'target.txt');
+    await fsp.writeFile(file, 'old');
+    const open = fsp.open;
+    let occupied = '';
+    t.mock.method(fsp, 'open', async (temp: string, flags: string, mode?: number) => {
+      occupied = temp;
+      await fsp.writeFile(temp, 'someone else');
+      return open(temp, flags, mode);
+    }, { times: 1 });
+    await assert.rejects(atomicWriteText(file, 'new'), { code: 'EEXIST' });
+    assert.equal(await fsp.readFile(file, 'utf8'), 'old');
+    await atomicWriteText(file, 'retry');
+    assert.equal(await fsp.readFile(file, 'utf8'), 'retry');
+    assert.equal(await fsp.readFile(occupied, 'utf8'), 'someone else');
   });
 
   it('runs the final guard before rename and preserves the old file when it fails', async () => {
@@ -96,6 +143,26 @@ describe('atomic write helpers', () => {
       assert.deepEqual((await fsp.readdir(dir)).filter((name) => name.endsWith('.tmp')), []);
     } finally {
       await fsp.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('checks the guard again after a transient rename failure, without retrying a guard refusal', async (t) => {
+    const dir = await writeRaceDir(t);
+    const file = path.join(dir, 'guarded.json');
+    await fsp.writeFile(file, 'old');
+    const renames = failRenamesWith('EBUSY', 1);
+    let checks = 0;
+    try {
+      await assert.rejects(atomicWriteText(file, 'new', {
+        beforePublish() {
+          if (++checks > 1) throw Object.assign(new Error('guard refused'), { code: 'EACCES' });
+        },
+      }), /guard refused/);
+      assert.equal(renames.attempts(), 1);
+      assert.equal(checks, 2);
+      assert.equal(await fsp.readFile(file, 'utf8'), 'old');
+    } finally {
+      renames.restore();
     }
   });
 
@@ -160,7 +227,7 @@ describe('atomic write helpers', () => {
     }
   });
 
-  it('serializes same-target writes across path aliases and the stale-temp sweep', async () => {
+  it('serializes same-target writes across path aliases', async () => {
     const dir = await tmpDir();
     try {
       const file = path.join(dir, 'concurrent.txt');
@@ -264,32 +331,48 @@ describe('atomic write helpers', () => {
     }
   });
 
-  it('sweeps a thumbnail cache directory only once per session', async () => {
-    const dir = await tmpDir();
-    try {
+  async function leaveFailedTemp(
+    t: TestContext, file: string, sweepScope: 'target' | 'directory'
+  ): Promise<string> {
+    let failed = '';
+    t.mock.method(fsp, 'rm', async (temp: string) => {
+      failed = temp;
+      throw Object.assign(new Error('locked'), { code: 'EBUSY' });
+    }, { times: 1 });
+    await assert.rejects(atomicWriteBytes(file, Buffer.from('unpublished'), {
+      sweepScope,
+      beforePublish() { throw new Error('guard refused'); },
+    }), /guard refused/);
+    assert.ok(failed, 'the original cleanup was attempted');
+    return failed;
+  }
+
+  it('does not unlink a replacement at a previously failed temp path', async (t) => {
+    const dir = await writeRaceDir(t);
+    const file = path.join(dir, 'target.txt');
+    const failed = await leaveFailedTemp(t, file, 'target');
+    await fsp.rename(failed, path.join(dir, 'recovered.txt'));
+    await fsp.writeFile(failed, 'someone else');
+    await atomicWriteText(file, 'retry');
+    assert.equal(await fsp.readFile(failed, 'utf8'), 'someone else');
+  });
+
+  for (const sweepScope of ['target', 'directory'] as const) {
+    it(`retries only our failed temp removal within the ${sweepScope} scope`, async (t) => {
+      const dir = await writeRaceDir(t);
       const first = path.join(dir, 'first.jpg');
       const second = path.join(dir, 'second.jpg');
-      const stale = [
-        `${first}.${process.pid}.900001.tmp`,
-        `${second}.${process.pid}.900002.tmp`,
-      ];
-      await Promise.all(stale.map((file) => fsp.writeFile(file, 'stale')));
-      await atomicWriteBytes(first, Buffer.from('first'), { sweepScope: 'directory' });
-      assert.deepEqual(
-        (await fsp.readdir(dir)).filter((name) => name.endsWith('.tmp')),
-        [],
-        'one directory sweep removes dead temps for every thumbnail target'
-      );
-
-      const leftForNextSession = `${second}.${process.pid}.900003.tmp`;
-      await fsp.writeFile(leftForNextSession, 'stale');
-      await atomicWriteBytes(second, Buffer.from('second'), { sweepScope: 'directory' });
-      assert.ok(
-        (await fsp.readdir(dir)).includes(path.basename(leftForNextSession)),
-        'the second write reuses the directory sweep instead of rescanning'
-      );
-    } finally {
-      await fsp.rm(dir, { recursive: true, force: true });
-    }
-  });
+      const unrelated = await writeRaceDir(t);
+      const failed = await leaveFailedTemp(t, first, sweepScope);
+      await atomicWriteBytes(path.join(unrelated, 'first.jpg'), Buffer.from('other'), { sweepScope });
+      assert.equal(await fsp.readFile(failed, 'utf8'), 'unpublished');
+      await atomicWriteBytes(second, Buffer.from('second'), { sweepScope });
+      if (sweepScope === 'target') {
+        assert.equal(await fsp.readFile(failed, 'utf8'), 'unpublished');
+        await atomicWriteBytes(first, Buffer.from('first'), { sweepScope });
+      }
+      await assert.rejects(fsp.stat(failed), { code: 'ENOENT' });
+      assert.equal(await fsp.readFile(second, 'utf8'), 'second');
+    });
+  }
 });

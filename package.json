@@ -37,6 +37,7 @@
     "lint": "eslint . --report-unused-disable-directives --max-warnings 0",
     "type-check": "tsc -p tsconfig.node.json && tsc -p tsconfig.web.json",
     "test": "node scripts/run-tests.cjs",
+    "test:smb": "node -r ts-node/register/transpile-only scripts/smb-a4.ts",
     "test:serial": "cross-env WHALE_TEST_CONCURRENCY=1 node scripts/run-tests.cjs",
     "check": "npm run lint && npm run test",
     "audit": "npm audit --omit=dev",

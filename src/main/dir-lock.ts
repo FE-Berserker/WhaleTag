@@ -6,8 +6,8 @@ import { canonicalPathKey } from './path-fold';
  * writes to the SAME directory (e.g. batch-tagging many files at once) are
  * queued, while writes to DIFFERENT directories run in parallel.
  *
- * Electron main is a single process, so an in-memory map is sufficient — no
- * filesystem-level locking is needed.
+ * This queue is process-local. Writers of wsd.json also take the filesystem
+ * lock inside this queue (sidecar-lock.ts).
  */
 
 const chains = new Map<string, Promise<void>>();

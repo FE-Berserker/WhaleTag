@@ -6,11 +6,9 @@ import type { ExtensionActions } from '-/hooks/ExtensionContextProvider';
 import type { CurrentLocationContextValue } from '-/hooks/CurrentLocationContextProvider';
 import type { IOActionsContextValue } from '-/hooks/IOActionsContextProvider';
 import { selectExtension } from '-/services/extension-dispatch';
-import { mediaPlaylist } from '../../domain/gallery';
 import type { ShowNotice } from './useFileListNotice';
 
 export interface UseFileListOpenEntryOptions {
-  visible: DirEntry[];
   navigateTo: CurrentLocationContextValue['navigateTo'];
   /** The extension dispatch surface (`useExtensionActions()`). */
   extension: Pick<
@@ -31,7 +29,6 @@ export interface UseFileListOpenEntryOptions {
 export type FileListOpenEntry = ReturnType<typeof useFileListOpenEntry>;
 
 export function useFileListOpenEntry({
-  visible,
   navigateTo,
   extension,
   openNative,
@@ -55,10 +52,7 @@ export function useFileListOpenEntry({
     return () => window.removeEventListener('whale:open-lightbox', handler);
   }, []);
 
-  // Keep both playlist identities stable across unrelated FileList renders.
-  // MediaLightbox also memoizes its filtered playlist, so this completes the
-  // chain instead of rebuilding `mediaPlaylist(visible)` in the JSX body.
-  const lightboxPlaylist = useMemo(() => mediaPlaylist(visible), [visible]);
+  // A file opened from the tree might be outside the visible playlist.
   const lightboxFallbackPlaylist = useMemo(
     () => (lightboxEntry ? [lightboxEntry] : []),
     [lightboxEntry]
@@ -102,7 +96,6 @@ export function useFileListOpenEntry({
   return {
     lightboxEntry,
     setLightboxEntry,
-    lightboxPlaylist,
     lightboxFallbackPlaylist,
     handleOpen,
   };

@@ -2,7 +2,7 @@ import globalJsdom from 'global-jsdom';
 
 import { after, afterEach, before, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { cleanup, fireEvent, render, waitFor } from '@testing-library/react';
+import { Profiler } from 'react';
 import i18next from 'i18next';
 import { I18nextProvider, initReactI18next } from 'react-i18next';
 
@@ -10,6 +10,11 @@ import type { DirEntry } from '../../shared/ipc-types';
 
 let cleanupDom: (() => void) | undefined;
 let MediaLightbox: typeof import('./MediaLightbox').default;
+type TestingLibrary = typeof import('@testing-library/react');
+let cleanup: TestingLibrary['cleanup'];
+let fireEvent: TestingLibrary['fireEvent'];
+let render: TestingLibrary['render'];
+let waitFor: TestingLibrary['waitFor'];
 
 function image(name: string): DirEntry {
   return {
@@ -25,6 +30,7 @@ function image(name: string): DirEntry {
 
 before(async () => {
   cleanupDom = globalJsdom();
+  ({ cleanup, fireEvent, render, waitFor } = await import('@testing-library/react'));
   await i18next.use(initReactI18next).init({
     lng: 'en',
     fallbackLng: 'en',
@@ -112,6 +118,29 @@ function watchKeydownListeners() {
 }
 
 describe('MediaLightbox keyboard wiring', () => {
+  it('owns the first wheel on the committed image before passive effects run', async () => {
+    // Profiler runs after descendant refs attach. Dispatch once at that
+    // boundary so the race is reproducible without scheduling delays.
+    const sent: WheelEvent[] = [];
+    const firstWheel = () => {
+      const img = document.querySelector('img');
+      if (!img || sent.length) return;
+      const event = new WheelEvent('wheel', { deltaY: -100, bubbles: true, cancelable: true });
+      sent.push(event);
+      img.dispatchEvent(event);
+    };
+    const view = render(
+      <I18nextProvider i18n={i18next}>
+        <Profiler id="lightbox" onRender={firstWheel}>
+          <MediaLightbox open entries={[image('a.jpg')]} initialIndex={0} onClose={() => undefined} />
+        </Profiler>
+      </I18nextProvider>
+    );
+    await waitFor(() => assert.equal(sent.length, 1));
+    assert.ok(sent[0].defaultPrevented, 'the committed image missed the first wheel');
+    await view.findByText('115%');
+  });
+
   it('registers one document keydown listener for its own lifecycle', async () => {
     const watcher = watchKeydownListeners();
     try {

@@ -1,4 +1,5 @@
-import { Box } from '@mui/material';
+import { Box, IconButton, Tooltip } from '@mui/material';
+import FolderOpenIcon from '@mui/icons-material/FolderOpen';
 import { useTranslation } from 'react-i18next';
 import ExtensionTabButton from '-/components/ExtensionTabButton';
 import type { ExtensionTab } from '-/hooks/ExtensionContextProvider';
@@ -6,6 +7,7 @@ import type { ExtensionTab } from '-/hooks/ExtensionContextProvider';
 interface ExtensionTabBarProps {
   tabs: ExtensionTab[];
   activeTabId: string | null;
+  onShowFiles: () => void;
   onActivate: (tabId: string) => void;
   onClose: (tabId: string) => void;
 }
@@ -21,6 +23,7 @@ interface ExtensionTabBarProps {
 export default function ExtensionTabBar({
   tabs,
   activeTabId,
+  onShowFiles,
   onActivate,
   onClose,
 }: ExtensionTabBarProps) {
@@ -30,8 +33,6 @@ export default function ExtensionTabBar({
 
   return (
     <Box
-      role="tablist"
-      aria-label={t('openTabs')}
       sx={{
         display: 'flex',
         alignItems: 'center',
@@ -40,25 +41,46 @@ export default function ExtensionTabBar({
         py: 0.25,
         borderBottom: 1,
         borderColor: 'divider',
-        overflowX: 'auto',
-        overflowY: 'hidden',
         flexShrink: 0,
         minHeight: 36,
         position: 'relative',
         zIndex: 2,
-        // Keep the close button readable; hide the scrollbar ornament.
-        '&::-webkit-scrollbar': { height: 4 },
       }}
     >
-      {tabs.map((tab) => (
-        <ExtensionTabButton
-          key={tab.id}
-          tab={tab}
-          active={tab.id === activeTabId}
-          onActivate={onActivate}
-          onClose={onClose}
-        />
-      ))}
+      <Tooltip title={t('files')}>
+        <IconButton
+          size="small"
+          aria-label={t('files')}
+          aria-pressed={activeTabId === null}
+          color={activeTabId === null ? 'primary' : 'default'}
+          onClick={onShowFiles}
+        >
+          <FolderOpenIcon fontSize="small" />
+        </IconButton>
+      </Tooltip>
+      <Box
+        role="tablist"
+        aria-label={t('openTabs')}
+        sx={{
+          flex: 1,
+          minWidth: 0,
+          display: 'flex',
+          gap: 0.25,
+          overflowX: 'auto',
+          overflowY: 'hidden',
+          '&::-webkit-scrollbar': { height: 4 },
+        }}
+      >
+        {tabs.map((tab) => (
+          <ExtensionTabButton
+            key={tab.id}
+            tab={tab}
+            active={tab.id === activeTabId}
+            onActivate={onActivate}
+            onClose={onClose}
+          />
+        ))}
+      </Box>
     </Box>
   );
 }

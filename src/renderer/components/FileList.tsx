@@ -36,6 +36,7 @@ import { useVisibleEntries } from './file-list/useVisibleEntries';
 import { useFileListOpenEntry } from './file-list/useFileListOpenEntry';
 import { useFileListCellActions } from './file-list/useFileListCellActions';
 import { useFileListLayout } from './file-list/useFileListLayout';
+import { useListSpace } from './file-list/useListSpace';
 import { useSearchResultReveal } from './file-list/useSearchResultReveal';
 import FileListView from './file-list/FileListView';
 import FolderBackground from './file-list/FolderBackground';
@@ -46,6 +47,7 @@ import FileListLightbox from './file-list/FileListLightbox';
 import FileListNoticeSnackbar from './file-list/FileListNotice';
 import FileListBanners from './file-list/FileListBanners';
 import FileListTray, {
+  CompactFileListTray,
   FileListTrayRevealButton,
   trayAppliesToView,
 } from './file-list/FileListTray';
@@ -153,8 +155,8 @@ function FileList() {
     listDateFormat,
     galleryShowTags,
     keybindings,
-    columnWidths,
-    hiddenColumns,
+    columnWidths: preferredWidths,
+    hiddenColumns: preferredHidden,
     onToggleListZebra,
     onToggleListDateFormat,
     onToggleGalleryShowTags,
@@ -163,6 +165,7 @@ function FileList() {
     handleChangeListRowDensity,
     columnLabels,
   } = useFileListSettings(t);
+  const viewDepth = useShallowEqualSelector((s: RootState) => s.settings?.viewDepth ?? 1);
 
   const groups = useShallowEqualSelector(
     (s: RootState) => s.taglibrary?.groups ?? []
@@ -295,7 +298,7 @@ function FileList() {
     onSystemClipboardError: handleSystemClipboardError,
     onSystemClipboardImported: handleSystemClipboardImported,
   });
-  const handleRecoverSidecar = useSidecarRecovery({ refresh, showNotice, t });
+  const handleRecoverSidecar = useSidecarRecovery({ refresh, showNotice, t, workflowValues });
   // Context menu: entry === null means a right-click on blank space.
   const [ctxMenu, setCtxMenu] = useState<{
     x: number;
@@ -319,10 +322,11 @@ function FileList() {
   // tabIndex={-1} so their keydown events bubble here.
   const containerRef = useRef<HTMLDivElement | null>(null);
 
-  const { visible, resolveEntry, entryIndex } = useVisibleEntries({
+  const { visible, resolveEntry, entryIndex, mediaEntries } = useVisibleEntries({
     entries,
     tagsByName,
     activeTag,
+    gallery: viewMode === 'gallery',
   });
 
   // The graph explores the current location/depth before the global tag
@@ -355,6 +359,7 @@ function FileList() {
     subscribeSelection,
     selectedEntries,
     selectAllState,
+    selectAll,
     toggleSelectAll,
     clearSelection,
     selectRow,
@@ -363,7 +368,7 @@ function FileList() {
     focusStore,
   } = useFileListSelection({
     visible, currentDirectoryPath, ensureTrayVisible, entryIndex,
-    virtualized: viewMode === 'list' || viewMode === 'grid',
+    virtualized: viewMode === 'list' || viewMode === 'grid' || viewMode === 'gallery',
   });
 
   // A folder remembered as workbench whose share is gone shows its files again
@@ -407,11 +412,9 @@ function FileList() {
   const {
     lightboxEntry,
     setLightboxEntry,
-    lightboxPlaylist,
     lightboxFallbackPlaylist,
     handleOpen,
   } = useFileListOpenEntry({
-    visible,
     navigateTo,
     extension: { openWithExtension, registry, userDefaults, enabledOverrides },
     openNative,
@@ -523,7 +526,8 @@ function FileList() {
     clearSelection,
     selectedPathsRef,
     onOpen: handleOpen,
-    onStartInlineRename: startInlineRename,
+    onStartInlineRename: viewMode === 'gallery' ? setRenameTarget : startInlineRename,
+    selectAll,
     onDeleteSelected: commands.handleDeleteSelected,
     showNotice,
     noRowToRename: t('noRowToRename'),
@@ -572,6 +576,24 @@ function FileList() {
   // ./file-list/useFileListCellData. Every value is reference-stable, so
   // react-window v2's per-row shallow memo short-circuits unrelated parent
   // renders; `selectedPaths` stays the live, mutated-in-place Set.
+  const thumbSize = Math.min(ROW_THUMB_SIZE, Math.max(24, rowHeight - 8));
+  const hasTray = selectedEntries.length > 0 && trayAppliesToView(viewMode);
+  const { columnWidths, hiddenColumns, compact, maxTrayWidth } = useListSpace(
+    containerRef, viewMode === 'list', {
+      columnWidths: preferredWidths,
+      hiddenColumns: preferredHidden,
+      thumbSize, trayWidth, showTray: trayVisible && hasTray,
+    }
+  );
+  const trayProps = {
+    selectedEntries,
+    thumbCache: thumbCache.current,
+    readOnly: !!currentLocation?.isReadOnly,
+    width: trayWidth,
+    handleOpen,
+    onDelete: commands.handleDelete,
+    showNotice,
+  };
   const cellData = useFileListCellData({
     visible,
     knowledgeGraph,
@@ -613,6 +635,7 @@ function FileList() {
     layout: {
       columnWidths,
       hiddenColumns,
+      recursiveRoot: viewDepth > 1 ? currentDirectoryPath : undefined,
       listZebra,
       listDateFormat,
       focusStore,
@@ -752,7 +775,9 @@ function FileList() {
                 selectAllState={selectAllState}
                 onToggleSelectAll={toggleSelectAll}
                 disabled={visible.length === 0}
-                thumbSize={ROW_THUMB_SIZE}
+                thumbSize={thumbSize}
+                preferredHidden={preferredHidden}
+                endAction={compact && hasTray ? <CompactFileListTray {...trayProps} /> : null}
                 // H.23 P1-2: pass `sort / setSort` down so the column header
                 // is a Button-driven sort UI in addition to the auxiliary
                 // `Sort` menu at the top of the toolbar.
@@ -789,6 +814,7 @@ function FileList() {
               stages={workflowStages}
               onMoveToColumn={handleMoveToColumn}
               onSelectGallery={handleSelectForGallery}
+              setFocusIndex={setFocusIndex}
               onDeleteSelected={commands.handleDeleteSelected}
               geoByName={geoByName}
               mapProvider={mapProvider}
@@ -803,21 +829,13 @@ function FileList() {
               onBackToList={() => setViewMode('list')}
             />
 
-            {!trayVisible && selectedEntries.length > 0 && trayAppliesToView(viewMode) && (
+            {!compact && !trayVisible && hasTray && (
               <FileListTrayRevealButton t={t} />
             )}
           </Box>
 
-          {trayVisible && selectedEntries.length > 0 && trayAppliesToView(viewMode) && (
-            <FileListTray
-              selectedEntries={selectedEntries}
-              thumbCache={thumbCache.current}
-              readOnly={!!currentLocation?.isReadOnly}
-              width={trayWidth}
-              handleOpen={handleOpen}
-              onDelete={commands.handleDelete}
-              showNotice={showNotice}
-            />
+          {!compact && trayVisible && hasTray && (
+            <FileListTray {...trayProps} maxWidth={maxTrayWidth} />
           )}
         </Box>
       )}
@@ -894,7 +912,7 @@ function FileList() {
       {/* Full-screen media lightbox for double-clicking media in list/grid. */}
       <FileListLightbox
         entry={lightboxEntry}
-        playlist={lightboxPlaylist}
+        playlist={mediaEntries}
         fallbackPlaylist={lightboxFallbackPlaylist}
         thumbCache={thumbCache.current}
         onClose={() => setLightboxEntry(null)}

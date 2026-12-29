@@ -17,26 +17,36 @@ import {
   mergeSidecarPatch,
 } from '../shared/whale-meta';
 import { atomicWriteJson } from './atomic-write';
+import { isOperationId } from '../shared/collection-receipts';
 import { MAX_DIRECTORY_ENTRIES } from '../shared/recursive-limits';
 import {
   isAnyDateShapeTag,
   isPeriodTag,
   isQuadrantTag,
   isRatingTag,
+  isWorkflowTag,
   withSingleFrom,
 } from '../shared/smart-tags';
-import { isGeoTag } from '../shared/tags';
+import { extractTags, isGeoTag, mergeTags } from '../shared/tags';
 import { withLock } from './dir-lock';
+import { withSidecarWriteLock } from './sidecar-lock';
+import { entryIdentity, isSafeSidecarName, ownershipIssues } from './sidecar-identity';
+import { mapWithConcurrency } from './concurrency';
 import {
+  assertNotLocationRoot,
   assertWritable,
   assertWithinAllowedRoot,
   isReadOnlyPath,
 } from './allowed-roots';
-import { assertRealMetaPath, metaPathIsReal } from './meta-dir';
-import { CASE_INSENSITIVE_FS } from './path-fold';
+import { assertRealMetaPath, hasMetaDirSegment, metaPathIsReal } from './meta-dir';
+import { CASE_INSENSITIVE_FS, foldPath } from './path-fold';
 import type {
+  CollectionTagEdit,
+  CollectionTagResult,
   RecoverCorruptSidecarRequest,
   RecoverCorruptSidecarResult,
+  ResolveSidecarOwnershipRequest,
+  ResolveSidecarOwnershipResult,
   SidecarIssue,
   SidecarReadResult,
   TagEdit,
@@ -56,7 +66,7 @@ import type {
  * so the IPC contract is unchanged — only the on-disk layout moves. See plan §6.6.
  *
  * Concurrency: each directory's wsd.json is mutated under a per-directory lock
- * (`dir-lock.ts`), so batch tagging and other sidecar writes can't
+ * (`sidecar-lock.ts`) shared by cooperating processes, so writers can't
  * interleave its read-modify-write and clobber another. Steady-state reads are
  * lock-free; the lock is taken only when a one-time legacy migration may run.
  *
@@ -145,6 +155,8 @@ function parseWsdBytes(dirPath: string, bytes: Buffer | null): AggregatedSidecar
   let parsed: {
     version?: unknown;
     files?: unknown;
+    identities?: unknown;
+    collectionCommits?: unknown;
   };
   try {
     parsed = JSON.parse(text) as {
@@ -168,6 +180,10 @@ function parseWsdBytes(dirPath: string, bytes: Buffer | null): AggregatedSidecar
     return {
       version: typeof parsed.version === 'number' ? parsed.version : SIDECAR_VERSION,
       files: parsed.files as Record<string, SidecarMeta>,
+      ...(parsed.identities && typeof parsed.identities === 'object' && !Array.isArray(parsed.identities)
+        ? { identities: parsed.identities as Record<string, string> } : {}),
+      ...(parsed.collectionCommits && typeof parsed.collectionCommits === 'object' && !Array.isArray(parsed.collectionCommits)
+        ? { collectionCommits: parsed.collectionCommits as Record<string, string> } : {}),
     };
   }
   throw attachSidecarIssue(
@@ -231,8 +247,9 @@ function migrateLatLngToTag(meta: LegacySidecarMeta): SidecarMeta {
  */
 async function migrateLatLngInPlace(
   dirPath: string,
-  files: Record<string, SidecarMeta>
-): Promise<Record<string, SidecarMeta>> {
+  doc: AggregatedSidecar
+): Promise<AggregatedSidecar> {
+  const { files } = doc;
   let next: Record<string, SidecarMeta> | undefined;
   for (const name of Object.keys(files)) {
     const meta = files[name];
@@ -240,7 +257,7 @@ async function migrateLatLngInPlace(
     next ??= { ...files };
     setEntry(next, name, migrateLatLngToTag(meta as LegacySidecarMeta));
   }
-  if (!next) return files;
+  if (!next) return doc;
   // A read-only location must not be modified by a READ (same rule as
   // migrateLegacySidecars below): hand back the migrated map in memory only.
   // Persisting here used to throw on truly read-only media, and because that
@@ -249,12 +266,12 @@ async function migrateLatLngInPlace(
   // is a link gets the same treatment: the tags stay readable, nothing is
   // written through the link (meta-dir.ts).
   if (isReadOnlyPath(dirPath) || !metaPathIsReal(dirPath, wsdPath(dirPath))) {
-    return next;
+    return { ...doc, files: next };
   }
   // Pre-lock migrated snapshot: the answer of last resort if wsd.json
   // disappears before the locked re-read (see below).
-  const snapshot = next;
-  return withLock(dirPath, async () => {
+  const snapshot = { ...doc, files: next };
+  return withSidecarWriteLock(dirPath, async () => {
     // Re-read inside the lock and migrate the current map, not the stale keys
     // from the lock-free snapshot: a concurrent write may add/remove entries.
     const fresh = await loadWsd(dirPath);
@@ -270,8 +287,8 @@ async function migrateLatLngInPlace(
     for (const name of Object.keys(merged)) {
       setEntry(merged, name, migrateLatLngToTag(merged[name] as LegacySidecarMeta));
     }
-    await persistWsd(dirPath, merged);
-    return merged;
+    await persistWsd(dirPath, merged, fresh.identities, fresh.collectionCommits);
+    return { ...fresh, files: merged };
   });
 }
 
@@ -288,9 +305,8 @@ function isSidecarEmpty(meta: SidecarMeta): boolean {
 
 /**
  * Writes (or removes) a directory's wsd.json from a full files map. An empty
- * map normally deletes the file; a recovered directory with retained legacy
- * sidecars keeps an empty aggregate so deleting its last tag cannot resurrect
- * the legacy entries on the next read.
+ * map normally deletes the file. Keep it when it proves a collection tag
+ * clear or prevents retained legacy sidecars from resurfacing on next read.
  *
  * Every sidecar write of this module funnels through here, so this is where
  * the metadata path itself is checked: a `.whale` that is a link would send
@@ -299,24 +315,34 @@ function isSidecarEmpty(meta: SidecarMeta): boolean {
  */
 async function persistWsd(
   dirPath: string,
-  files: Record<string, SidecarMeta>
+  files: Record<string, SidecarMeta>,
+  identities?: Record<string, string>,
+  collectionCommits?: Record<string, string>,
+  beforePublish?: () => void
 ): Promise<void> {
   const target = wsdPath(dirPath);
   assertRealMetaPath(dirPath, target);
-  if (Object.keys(files).length === 0) {
+  const hasCommits = collectionCommits && Object.keys(collectionCommits).length > 0;
+  if (!hasCommits && Object.keys(files).length === 0) {
     const legacy = await readLegacySidecars(dirPath);
     if (legacy.paths.length === 0) {
+      beforePublish?.();
       await fsp.rm(target, { force: true });
       return;
     }
     // Recovery deliberately preserves legacy files. Keep the empty aggregate
     // as a tombstone instead of letting loadFilesOrMigrate import them again.
-    await fsp.mkdir(path.dirname(target), { recursive: true });
-    await atomicWriteJson(target, { version: SIDECAR_VERSION, files: {} });
+    await atomicWriteJson(target, { version: SIDECAR_VERSION, files: {} }, { beforePublish });
     return;
   }
-  await fsp.mkdir(path.dirname(target), { recursive: true });
-  await atomicWriteJson(target, { version: SIDECAR_VERSION, files });
+  const active = identities && Object.fromEntries(
+    Object.entries(identities).filter(([name]) => hasEntry(files, name))
+  );
+  await atomicWriteJson(target, {
+    version: SIDECAR_VERSION, files,
+    ...(active && Object.keys(active).length ? { identities: active } : {}),
+    ...(hasCommits ? { collectionCommits } : {}),
+  }, { beforePublish });
 }
 
 interface LegacySidecarSnapshot {
@@ -327,27 +353,39 @@ interface LegacySidecarSnapshot {
   corrupt: string[];
 }
 
-/** Read legacy sidecars without changing them; IO errors abort the caller. */
-async function readLegacySidecars(dirPath: string): Promise<LegacySidecarSnapshot> {
+async function legacyPaths(dirPath: string): Promise<string[]> {
   const metaDir = path.join(dirPath, META_DIR);
   let names: string[];
   try {
     names = await fsp.readdir(metaDir);
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
-      return { files: {}, paths: [], corrupt: [] };
+      return [];
     }
     throw error;
   }
   // Old sidecars were `<basename>.json`; skip the reserved index/meta files and
   // anything that isn't `.json` (e.g. wsft.jsonl, thumbnails).
-  const paths = names
+  return names
     .filter((n) => n.endsWith('.json') && !isReservedMetaFile(n))
     .map((n) => path.join(metaDir, n));
+}
+
+/** Read legacy sidecars without changing them; IO errors abort the caller. */
+async function readLegacySidecars(
+  dirPath: string,
+  requested?: ReadonlySet<string>
+): Promise<LegacySidecarSnapshot> {
+  const paths = await legacyPaths(dirPath);
   const files: Record<string, SidecarMeta> = {};
   const parsedPaths: string[] = [];
   const corruptPaths: string[] = [];
   for (const filePath of paths) {
+    const baseName = path.basename(filePath, '.json');
+    if (requested) {
+      if (!requested.has(baseName)) continue;
+      assertRealMetaPath(dirPath, filePath);
+    }
     // Read errors must abort a recovery/migration rather than hiding metadata
     // behind a newly-written aggregate.
     const raw = await fsp.readFile(filePath, 'utf8');
@@ -361,7 +399,6 @@ async function readLegacySidecars(dirPath: string): Promise<LegacySidecarSnapsho
       continue;
     }
     if (parsed && typeof parsed === 'object') {
-      const baseName = path.basename(filePath).slice(0, -'.json'.length);
       const meta = parsed as SidecarMeta;
       if (!isSidecarEmpty(meta)) setEntry(files, baseName, meta);
       parsedPaths.push(filePath);
@@ -384,16 +421,6 @@ async function migrateLegacySidecars(
 ): Promise<Record<string, SidecarMeta>> {
   const legacy = await readLegacySidecars(dirPath);
   if (legacy.paths.length === 0 && legacy.corrupt.length === 0) {
-    return legacy.files;
-  }
-
-  // A read-only location must not be modified by a READ: migration persists the
-  // merged map and renames/removes the legacy `.json` files. Hand the parsed
-  // tags back as-is instead — they stay visible in the UI, and the legacy files
-  // are simply never touched (they are re-parsed on each load, cheaply).
-  // The same for a `.whale` that is a link: the legacy files behind it are not
-  // ours to remove, and wsd.json must not be written through it.
-  if (isReadOnlyPath(dirPath) || !metaPathIsReal(dirPath, wsdPath(dirPath))) {
     return legacy.files;
   }
 
@@ -487,10 +514,33 @@ function setEntry(files: SidecarFiles, name: string, meta: SidecarMeta): void {
  * first miss. The caller MUST hold the directory lock whenever wsd.json may be
  * absent (i.e. the migration path can run).
  */
-async function loadFilesOrMigrate(dirPath: string): Promise<SidecarFiles> {
+async function loadFilesOrMigrate(dirPath: string): Promise<AggregatedSidecar> {
   const wsd = await loadWsd(dirPath);
-  if (wsd?.files) return wsd.files;
-  return migrateLegacySidecars(dirPath);
+  return wsd ?? { version: SIDECAR_VERSION, files: await migrateLegacySidecars(dirPath) };
+}
+
+/** A missing aggregate is common. Only take a disk lock when a real migration
+ * is possible. Recheck the aggregate after the probe in case another process
+ * just folded the legacy files into it. Never write through a linked .whale. */
+async function readAfterMiss(dir: string): Promise<AggregatedSidecar> {
+  if (isReadOnlyPath(dir) || !metaPathIsReal(dir, wsdPath(dir))) {
+    return { version: SIDECAR_VERSION, files: (await readLegacySidecars(dir)).files };
+  }
+  if ((await legacyPaths(dir)).length === 0) {
+    return (await loadWsd(dir)) ?? { version: SIDECAR_VERSION, files: {} };
+  }
+  return withSidecarWriteLock(dir, () => loadFilesOrMigrate(dir));
+}
+
+/** A rename, removal or recovery in an untagged directory is a no-op. */
+async function hasMetaDir(dir: string): Promise<boolean> {
+  try {
+    await fsp.lstat(path.join(dir, META_DIR));
+    return true;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
+    throw error;
+  }
 }
 
 /** Reads a file's sidecar; null if the file has none. Triggers migration on miss. */
@@ -499,17 +549,7 @@ export async function readSidecar(
 ): Promise<SidecarMeta | null> {
   const dir = path.dirname(filePath);
   const name = path.basename(filePath);
-  // Fast path: wsd.json present → single lock-free read.
-  const wsd = await loadWsd(dir);
-  if (wsd?.files) {
-    // Run the same lat/lng → tag migration as `readSidecars` so callers get
-    // consistent data regardless of which entry point they use.
-    const migrated = await migrateLatLngInPlace(dir, wsd.files);
-    return ownEntry(migrated, name) ?? null;
-  }
-  // Slow path: legacy per-file sidecars may need migrating — under lock.
-  const files = await withLock(dir, () => loadFilesOrMigrate(dir));
-  return ownEntry(files, name) ?? null;
+  return ownEntry(await readSidecars(dir, [name]), name) ?? null;
 }
 
 interface SidecarsCoreResult {
@@ -533,18 +573,17 @@ async function readSidecarsCore(
 ): Promise<SidecarsCoreResult> {
   try {
     const wsd = bytes === undefined ? await loadWsd(dirPath) : parseWsdBytes(dirPath, bytes);
-    let files = wsd?.files ?? null;
-    if (!files) {
-      // Slow path: migrate under lock (double-checks wsd.json inside).
-      files = await withLock(dirPath, () => loadFilesOrMigrate(dirPath));
-    }
-    files = await migrateLatLngInPlace(dirPath, files);
+    const doc = await migrateLatLngInPlace(dirPath, wsd ?? await readAfterMiss(dirPath));
+    const issues = await ownershipIssues(dirPath, doc, names);
+    const withheld = new Set(issues.map((issue) => issue.sourceName));
     const sidecars: Record<string, SidecarMeta> = {};
     for (const name of names) {
-      const meta = ownEntry(files, name);
+      if (withheld.has(name)) continue;
+      const meta = ownEntry(doc.files, name);
       if (meta) setEntry(sidecars, name, meta);
     }
-    return { result: { sidecars, issues: [] }, reusable: files === wsd?.files };
+    // Even byte-identical sidecars and name lists can now refer to different objects.
+    return { result: { sidecars, issues }, reusable: doc === wsd && !doc.identities };
   } catch (error) {
     return failedSidecarRead(error);
   }
@@ -584,6 +623,112 @@ export async function readSidecarsDetailed(
   names: string[]
 ): Promise<SidecarReadResult> {
   return (await readSidecarsCore(dirPath, names)).result;
+}
+
+/**
+ * A collection may refresh an old search row, never migrate the underlying
+ * metadata. Keep the aggregate authoritative (including an empty tombstone),
+ * project legacy coordinates in memory, and check BOTH ends of a pending
+ * rename. Even if the original left this directory, a stored identity on its
+ * old name still cannot authorize the replacement.
+ */
+export async function readCollectionSidecars(
+  dir: string,
+  identities: ReadonlyMap<string, string>
+): Promise<{ sidecars: SidecarFiles; blocked: Set<string> }> {
+  const names = [...identities.keys()];
+  assertRealMetaPath(dir, wsdPath(dir));
+  let doc = await loadWsd(dir);
+  if (!doc) {
+    const legacy = await readLegacySidecars(dir, new Set(names));
+    // A concurrent migration may have removed the requested legacy files.
+    doc = await loadWsd(dir);
+    if (!doc) {
+      if (legacy.corrupt.length) throw new Error('Unreadable legacy collection sidecar');
+      doc = { version: SIDECAR_VERSION, files: legacy.files };
+    }
+  }
+  const conflicts = await ownershipIssues(dir, doc, names);
+  const blocked = new Set(conflicts.flatMap(({ sourceName, targetName }) => [sourceName, targetName]));
+  // As on write, a hard-link conflict with no unique target blocks the batch.
+  if (blocked.has('')) return { sidecars: {}, blocked: new Set(names) };
+  const sidecars: SidecarFiles = {};
+  for (const [name, identity] of identities) {
+    if (blocked.has(name) || !hasEntry(doc.files, name)) continue;
+    if (doc.identities && Object.hasOwn(doc.identities, name) && doc.identities[name] !== identity) {
+      blocked.add(name);
+      continue;
+    }
+    const meta = doc.files[name];
+    if (!meta || typeof meta !== 'object' || Array.isArray(meta) ||
+        (meta.tags !== undefined && (!Array.isArray(meta.tags) || meta.tags.some((tag) => typeof tag !== 'string')))) {
+      throw new Error('Invalid collection sidecar entry');
+    }
+    setEntry(sidecars, name, migrateLatLngToTag(meta));
+  }
+  return { sidecars, blocked };
+}
+
+// A sparse entry may disappear after clearing its last tag. Hash the key
+// too, so proving that write does not keep the cleared filename in plaintext.
+function commitSlot(name: string): string {
+  return createHash('sha256').update(foldPath(name)).digest('hex');
+}
+
+function commitDigest(operationId: string, name: string, identity: string, meta?: SidecarMeta): string {
+  return createHash('sha256').update(JSON.stringify([operationId, name, identity, meta ?? null])).digest('hex');
+}
+
+/** Explicit edits retire the previous receipt even if they restore the old
+ * tags later. Unrelated files retain their own most recent receipt. */
+function withoutCommits(doc: AggregatedSidecar, names: readonly string[]): Record<string, string> | undefined {
+  if (!doc.collectionCommits) return;
+  const next = { ...doc.collectionCommits };
+  for (const name of names) delete next[commitSlot(name)];
+  return next;
+}
+
+/** Read-only recovery after a lost IPC reply. The caller fences the directory
+ * and paths. No lock, legacy migration or filename-only matching is allowed.
+ * Missing evidence leaves the result unknown, never safe to replay. */
+export async function readCollectionCommits(
+  dir: string, names: readonly string[], operationId: string
+): Promise<Map<string, { identity: string; tags: string[] }>> {
+  if (!isOperationId(operationId) || !names.every(isSafeSidecarName)) {
+    throw new Error('Invalid collection commit lookup');
+  }
+  const found = new Map<string, { identity: string; tags: string[] }>();
+  assertRealMetaPath(dir, wsdPath(dir));
+  const bytes = await readWsdBytes(dir);
+  const doc = parseWsdBytes(dir, bytes);
+  if (!bytes || !doc?.collectionCommits) return found;
+  const commits = doc.collectionCommits;
+  const candidates = [...new Set(names)].filter((name) => Object.hasOwn(commits, commitSlot(name)));
+  const conflicts = await ownershipIssues(dir, doc, candidates);
+  const blocked = new Set(conflicts.flatMap(({ sourceName, targetName }) => [sourceName, targetName]));
+  if (blocked.has('')) return found;
+  await mapWithConcurrency(candidates, 16, async (name) => {
+    if (blocked.has(name)) return;
+    const identity = await entryIdentity(dir, name);
+    if (!identity) return;
+    const meta = ownEntry(doc.files, name);
+    if (hasEntry(doc.files, name)) {
+      if (!meta || typeof meta !== 'object' || Array.isArray(meta) ||
+          !doc.identities || !Object.hasOwn(doc.identities, name) || doc.identities[name] !== identity ||
+          (meta.tags !== undefined && (!Array.isArray(meta.tags) || meta.tags.some((t) => typeof t !== 'string')))) return;
+    } else if (doc.identities && Object.hasOwn(doc.identities, name)) {
+      return;
+    }
+    if (commits[commitSlot(name)] === commitDigest(operationId, name, identity, meta)) {
+      found.set(name, { identity, tags: meta?.tags ?? [] });
+    }
+  });
+  // Another process can replace the aggregate during the filesystem checks.
+  if (found.size) {
+    assertRealMetaPath(dir, wsdPath(dir));
+    if (!(await readWsdBytes(dir))?.equals(bytes)) found.clear();
+  }
+  return found;
 }
 
 /** Compatibility wrapper: retain the original throwing read contract. */
@@ -677,7 +822,7 @@ export async function readSidecardsForPathsDetailed(
     // A corrupt/unreadable directory is reported once and is not retried once
     // per file; healthy directories still flow into the partial result.
     if (result.status === 'rejected') continue;
-    if (result.value.issues.length > 0) continue;
+    // Ownership issues withhold only the affected entry, not its healthy peers.
     const meta = ownEntry(result.value.sidecars, name);
     if (meta) out[fp] = meta;
   }
@@ -703,12 +848,13 @@ export async function readSidecardsForPaths(
 }
 
 /** Write the captured bytes to a new exclusive backup and flush them before recovery. */
-async function writeCorruptBackup(
+async function writeSidecarBackup(
   target: string,
   bytes: Buffer,
-  digest: string
+  digest: string,
+  reason: 'corrupt' | 'ownership'
 ): Promise<string> {
-  const stem = `${target}.corrupt-${Date.now()}-${digest.slice(0, 12)}`;
+  const stem = `${target}.${reason}-${Date.now()}-${digest.slice(0, 12)}`;
   for (let collision = 0; ; collision++) {
     const backupPath = `${stem}${collision === 0 ? '' : `-${collision}`}.bak`;
     assertWithinAllowedRoot(backupPath);
@@ -761,7 +907,8 @@ export async function recoverCorruptSidecar({
   // The backup lands beside wsd.json and the rewrite replaces it: neither may
   // go through a linked `.whale`.
   assertRealMetaPath(dirPath, target);
-  return withLock(dirPath, async () => {
+  if (!(await hasMetaDir(dirPath))) return { status: 'not-corrupt' };
+  return withSidecarWriteLock(dirPath, async () => {
     const bytes = await readWsdBytes(dirPath);
     // Valid, blank, and missing sidecars need no recovery. In particular this
     // makes a concurrent second confirmation a zero-write no-op.
@@ -777,13 +924,130 @@ export async function recoverCorruptSidecar({
 
     const digest = sha256(bytes);
     if (digest !== expectedSha256) return { status: 'conflict' };
-    const backupPath = await writeCorruptBackup(target, bytes, digest);
+    const backupPath = await writeSidecarBackup(target, bytes, digest, 'corrupt');
     // Merge readable legacy metadata into the valid aggregate without deleting
     // the legacy files. Leaving an empty aggregate here would otherwise hide
     // those old tags forever because loadFilesOrMigrate prefers any wsd.json.
     const legacy = await readLegacySidecars(dirPath);
     await atomicWriteJson(target, { version: SIDECAR_VERSION, files: legacy.files });
     return { status: 'recovered', backupPath };
+  });
+}
+
+/** A replacement must never inherit the hidden entry via a read-modify-write,
+ * including from the MCP layer or best-effort file-operation cleanup. */
+async function assertOwnership(
+  dir: string, doc: AggregatedSidecar, names: string[], renamedTo?: string
+): Promise<void> {
+  const pending = await ownershipIssues(dir, doc, names, true);
+  for (const issue of pending) {
+    if (renamedTo && !issue.blocked && issue.targetName === renamedTo) continue;
+    throw new Error('Sidecar ownership needs review: ' + issue.sourceName);
+  }
+}
+
+/** Moving the original out of this directory or deleting it would destroy
+ * the evidence that prevents a replacement from inheriting its approval.
+ * Check before the user-file operation, while both ends are still observable. */
+export async function assertNoPendingOwnership(filePath: string): Promise<void> {
+  const dir = path.dirname(filePath);
+  const name = path.basename(filePath);
+  if (!metaPathIsReal(dir, wsdPath(dir))) return;
+  const doc = await loadWsd(dir);
+  if (!doc?.identities) return;
+  const id = await entryIdentity(dir, name);
+  if (!Object.hasOwn(doc.identities, name) && (!id || !Object.values(doc.identities).includes(id))) return;
+  if ((await ownershipIssues(dir, doc, [name])).length) {
+    throw new Error('Sidecar ownership needs review: ' + name);
+  }
+}
+
+/** Update evidence only for explicit writes. In particular, never adopt a
+ * historical name or a disputed sibling just because the same map was saved. */
+async function persistEdits(
+  dir: string, doc: AggregatedSidecar, next: SidecarFiles, names: string[]
+): Promise<void> {
+  const identities = { ...doc.identities };
+  await mapWithConcurrency([...new Set(names)], 16, async (name) => {
+    if (!hasEntry(next, name)) return;
+    const id = await entryIdentity(dir, name);
+    if (id) {
+      Object.defineProperty(identities, name, { value: id, enumerable: true, configurable: true });
+    }
+  });
+  await persistWsd(dir, next, identities, withoutCommits(doc, names));
+}
+
+function tagFamilies(workflow: ReadonlySet<string>) {
+  return [
+    isRatingTag,
+    (tag: string) => workflow.has(tag),
+    isQuadrantTag,
+    isAnyDateShapeTag,
+    isPeriodTag,
+    isGeoTag,
+  ];
+}
+
+function mergeOwnership(source: SidecarMeta, target: SidecarMeta, workflow: string[]): SidecarMeta {
+  for (const meta of [source, target]) {
+    if (meta.tags !== undefined && (!Array.isArray(meta.tags) ||
+        meta.tags.some((t) => typeof t !== 'string'))) throw new Error('Invalid stored sidecar tags');
+  }
+  const merged = { ...source, ...target };
+  // Never normalize away a pre-existing value on either side in the absence
+  // of a competing value. Older files can, for example, carry multiple pins.
+  const families = tagFamilies(new Set(workflow));
+  if (!workflow.length) families.push(isWorkflowTag);
+  const occupied = families.filter((family) => target.tags?.some(family));
+  const incoming = (source.tags ?? []).filter((tag) => !occupied.some((family) => family(tag)));
+  const tags = [...new Set([...(target.tags ?? []), ...incoming])];
+  if (tags.length) merged.tags = tags;
+  return merged;
+}
+
+/** A user confirms one specific association. Re-discover it under the same
+ * directory lock as every other writer. No filenames or tags from the dialog
+ * are authoritative, and neither of the two user files is changed. */
+export async function resolveSidecarOwnership({
+  dirPath: dir, sourceName, targetName, token, workflowValues,
+}: ResolveSidecarOwnershipRequest): Promise<ResolveSidecarOwnershipResult> {
+  if (!isSafeSidecarName(sourceName) || !isSafeSidecarName(targetName) ||
+      sourceName === targetName || hasMetaDirSegment(dir)) {
+    throw new Error('Refused: invalid ownership paths');
+  }
+  assertWithinAllowedRoot(dir);
+  assertWritable(dir);
+  const target = wsdPath(dir);
+  assertRealMetaPath(dir, target);
+  assertWithinAllowedRoot(target);
+  for (const name of [sourceName, targetName]) {
+    const file = path.join(dir, name);
+    assertWithinAllowedRoot(file);
+    assertNotLocationRoot(file);
+    assertWritable(file);
+  }
+  if (!(await hasMetaDir(dir))) return { status: 'conflict' };
+  return withSidecarWriteLock(dir, async () => {
+    const bytes = await readWsdBytes(dir);
+    const doc = parseWsdBytes(dir, bytes);
+    if (!bytes || !doc?.identities) return { status: 'conflict' };
+    const matches = async () => (await ownershipIssues(dir, doc, [sourceName, targetName]))
+      .some((issue) => issue.sourceName === sourceName && issue.targetName === targetName &&
+        issue.token === token && !issue.blocked && !issue.readOnly);
+    if (!await matches()) return { status: 'conflict' };
+    const next = { ...doc.files };
+    const merged = mergeOwnership(next[sourceName], ownEntry(next, targetName) ?? {}, workflowValues);
+    delete next[sourceName];
+    setEntry(next, targetName, merged);
+    const backupPath = await writeSidecarBackup(target, bytes, sha256(bytes), 'ownership');
+    // An external rename is not serialized by the sidecar lock. Revalidate
+    // after flushing the backup and keep it even if the commit must stop.
+    assertRealMetaPath(dir, target);
+    if (!(await readWsdBytes(dir))?.equals(bytes) || !await matches()) return { status: 'conflict' };
+    const identities = { ...doc.identities, [targetName]: doc.identities[sourceName] };
+    await persistWsd(dir, next, identities, withoutCommits(doc, [sourceName, targetName]));
+    return { status: 'resolved', backupPath };
   });
 }
 
@@ -841,15 +1105,18 @@ async function commitDirectory<T extends { name: string }>(
   group: readonly T[],
   patch: (item: T, stored: SidecarMeta | undefined) => SidecarMeta
 ): Promise<void> {
-  await withLock(dir, async () => {
-    const next = { ...(await loadFilesOrMigrate(dir)) };
+  await withSidecarWriteLock(dir, async () => {
+    const doc = await loadFilesOrMigrate(dir);
+    const names = group.map((item) => item.name);
+    await assertOwnership(dir, doc, names);
+    const next = { ...doc.files };
     for (const item of group) {
       const stored = ownEntry(next, item.name);
       const merged = mergeSidecarPatch(stored, patch(item, stored));
       if (isSidecarEmpty(merged)) delete next[item.name];
       else setEntry(next, item.name, merged);
     }
-    await persistWsd(dir, next);
+    await persistEdits(dir, doc, next, names);
   });
 }
 
@@ -866,28 +1133,148 @@ export async function editDirectoryTags(
     if (path.dirname(edit.filePath) !== dir) throw new Error('Expected one tag edit directory');
     return { ...edit, name: path.basename(edit.filePath) };
   });
-  const families = [
-    isRatingTag,
-    (tag: string) => workflow.has(tag),
-    isQuadrantTag,
-    isAnyDateShapeTag,
-    isPeriodTag,
-    isGeoTag,
-  ];
+  const families = tagFamilies(workflow);
   const results: string[][] = [];
-  await commitDirectory(dir, group, ({ add, remove }, stored) => {
-    const current = stored?.tags === undefined ? [] : stored.tags;
-    if (!Array.isArray(current) || current.some((tag) => typeof tag !== 'string')) {
-      throw new Error('Invalid stored sidecar tags');
-    }
-    const excluded = new Set([...remove, ...add]);
-    let tags = [...new Set([...current.filter((tag) => !excluded.has(tag)), ...add])];
-    for (const member of families) {
-      if (add.some(member)) tags = withSingleFrom(tags, member);
-    }
+  await commitDirectory(dir, group, (edit, stored) => {
+    const tags = applyTagDelta(edit, stored, families);
     results.push(tags);
     return { tags };
   });
+  return results;
+}
+
+function applyTagDelta(
+  { add, remove }: TagEdit,
+  stored: SidecarMeta | undefined,
+  families: ReturnType<typeof tagFamilies>
+): string[] {
+  const current = stored?.tags === undefined ? [] : stored.tags;
+  if (!Array.isArray(current) || current.some((tag) => typeof tag !== 'string')) {
+    throw new Error('Invalid stored sidecar tags');
+  }
+  const excluded = new Set([...remove, ...add]);
+  let tags = [...new Set([...current.filter((tag) => !excluded.has(tag)), ...add])];
+  for (const member of families) {
+    if (add.some(member)) tags = withSingleFrom(tags, member);
+  }
+  return tags;
+}
+
+/** Collection snapshots can go stale individually while waiting for the
+ * directory lock. Reject those entries without losing healthy siblings, then
+ * commit the accepted patches together using the normal sidecar machinery. */
+export async function editCollectionDirectoryTags(
+  edits: readonly CollectionTagEdit[],
+  workflow: ReadonlySet<string>,
+  check: (edit: CollectionTagEdit) => Promise<void>,
+  beforePublish: (edit: CollectionTagEdit) => void,
+  operationId?: string
+): Promise<CollectionTagResult[]> {
+  if (!edits.length) return [];
+  if (operationId !== undefined && !isOperationId(operationId)) throw new Error('Invalid collection operation');
+  const dir = path.dirname(edits[0].filePath);
+  if (edits.some((edit) => path.dirname(edit.filePath) !== dir)) throw new Error('Expected one directory');
+  const families = tagFamilies(workflow);
+  const results: CollectionTagResult[] = [];
+  let committed = false;
+  try {
+    await withSidecarWriteLock(dir, async () => {
+      const doc = await loadFilesOrMigrate(dir);
+      const names = edits.map((edit) => path.basename(edit.filePath));
+      const conflicts = await ownershipIssues(dir, doc, names);
+      const blocked = new Set(conflicts.flatMap(({ sourceName, targetName }) => [sourceName, targetName]));
+      // Multiple hard links leave no unique target for this ownership issue.
+      if (blocked.has('')) throw new Error('Sidecar ownership needs review');
+      const next = { ...doc.files };
+      const accepted = new Set<number>();
+      await mapWithConcurrency(edits, 8, async (edit, i) => {
+        const { filePath } = edit;
+        const name = names[i];
+        try {
+          const stored = ownEntry(doc.files, name);
+          // A moved/deleted original can have no sibling for B1 to find.
+          // A fresh index of its replacement cannot transfer the old tags.
+          if (!edit.identity || blocked.has(name) || (stored && doc.identities &&
+              Object.hasOwn(doc.identities, name) && doc.identities[name] !== edit.identity)) {
+            throw new Error('Sidecar ownership needs review: ' + name);
+          }
+          const tags = applyTagDelta(edit, stored, families);
+          const current = stored?.tags ?? [];
+          const effective = new Set(edit.isDir ? current : mergeTags(name, current));
+          if (effective.size !== edit.tags.length || edit.tags.some((tag) => !effective.has(tag))) {
+            throw new Error('The tags changed since indexing. Refresh this collection.');
+          }
+          const embedded = edit.isDir ? [] : extractTags(name);
+          if (embedded.some((tag) => edit.remove.includes(tag))) {
+            throw new Error('Cannot remove a tag embedded in the filename');
+          }
+          for (const member of families) {
+            const values = edit.add.filter(member);
+            if (values.length > 1 || (values.length && embedded.some((tag) => member(tag) && tag !== values[0]))) {
+              throw new Error('Conflicting exclusive tags');
+            }
+          }
+          await check(edit);
+          assertWritable(filePath);
+          const merged = mergeSidecarPatch(stored, { tags });
+          if (isSidecarEmpty(merged)) delete next[name];
+          else setEntry(next, name, merged);
+          accepted.add(i);
+          results[i] = { filePath, tags };
+        } catch (error) {
+          results[i] = { filePath, error: error instanceof Error ? error.message : String(error) };
+        }
+      });
+      // Bind only the identity supplied by the indexed snapshot. Ordinary
+      // persistEdits reads the current file ID, which could adopt a namesake.
+      // The temp write/datasync can take long enough for a replacement too.
+      // On such a race discard this temp and restage just the safe siblings.
+      while (accepted.size) {
+        const identities = { ...doc.identities };
+        // Build from the original on every restage: a refused path must
+        // neither gain a new receipt nor overwrite its previous one.
+        const commits = { ...doc.collectionCommits };
+        for (const i of accepted) {
+          const name = names[i];
+          const identity = edits[i].identity!;
+          Object.defineProperty(identities, name, {
+            value: identity, enumerable: true, configurable: true,
+          });
+          if (operationId) commits[commitSlot(name)] = commitDigest(operationId, name, identity, ownEntry(next, name));
+          else if (doc.collectionCommits) delete commits[commitSlot(name)];
+        }
+        const restage = new Error('Collection selection changed before publication');
+        try {
+          await persistWsd(dir, next, identities, commits, () => {
+            assertRealMetaPath(dir, wsdPath(dir));
+            const initial = accepted.size;
+            for (const i of accepted) {
+              try {
+                beforePublish(edits[i]);
+              } catch (error) {
+                const stored = ownEntry(doc.files, names[i]);
+                if (stored) setEntry(next, names[i], stored);
+                else delete next[names[i]];
+                accepted.delete(i);
+                results[i] = {
+                  filePath: edits[i].filePath, error: error instanceof Error ? error.message : String(error),
+                };
+              }
+            }
+            if (accepted.size !== initial) throw restage;
+          });
+          committed = true;
+          break;
+        } catch (error) {
+          if (error !== restage) throw error;
+        }
+      }
+    });
+  } catch (error) {
+    // A lock-cleanup failure after a successful rename is not a failed edit.
+    if (!committed) throw error;
+    console.warn('[collection] releasing sidecar lock after commit failed:', error);
+  }
   return results;
 }
 
@@ -907,8 +1294,10 @@ export async function mutateSidecar(
   assertWritable(filePath);
   const dir = path.dirname(filePath);
   const name = path.basename(filePath);
-  return withLock(dir, async () => {
-    const files = await loadFilesOrMigrate(dir);
+  return withSidecarWriteLock(dir, async () => {
+    const doc = await loadFilesOrMigrate(dir);
+    await assertOwnership(dir, doc, [name]);
+    const { files } = doc;
     const before = ownEntry(files, name) ?? {};
     const after = mutator({ ...before });
     const next = { ...files };
@@ -917,7 +1306,7 @@ export async function mutateSidecar(
     } else {
       setEntry(next, name, after);
     }
-    await persistWsd(dir, next);
+    await persistEdits(dir, doc, next, [name]);
     return after;
   });
 }
@@ -943,8 +1332,10 @@ export async function updateFileTags(
   assertWritable(filePath);
   const dir = path.dirname(filePath);
   const name = path.basename(filePath);
-  return withLock(dir, async () => {
-    const files = await loadFilesOrMigrate(dir);
+  return withSidecarWriteLock(dir, async () => {
+    const doc = await loadFilesOrMigrate(dir);
+    await assertOwnership(dir, doc, [name]);
+    const { files } = doc;
     const before = (ownEntry(files, name)?.tags ?? []).filter(
       (t): t is string => typeof t === 'string'
     );
@@ -972,43 +1363,51 @@ export async function updateFileTags(
       // entry so an untagged file leaves the sparse store sparse.
       if (isSidecarEmpty(merged)) delete next[name];
     }
-    await persistWsd(dir, next);
+    await persistEdits(dir, doc, next, [name]);
     return { before, after: deduped };
   });
 }
 
-/**
- * Removes a file's sidecar entry (used when the file itself is deleted). No-op
- * if the file had none; also clears a stray legacy per-file file if one lingers.
- */
+/** Deleting or moving an untagged file can still retire a tag-clear receipt. */
+async function forgetClear(dir: string, doc: AggregatedSidecar, name: string): Promise<void> {
+  if (doc.collectionCommits && Object.hasOwn(doc.collectionCommits, commitSlot(name))) {
+    await persistWsd(dir, doc.files, doc.identities, withoutCommits(doc, [name]));
+  }
+}
+
+/** Remove a deleted file's entry, including a stray legacy per-file sidecar. */
 export async function removeSidecar(filePath: string): Promise<void> {
   // Rewrites wsd.json like every other metadata write, so a read-only
   // location refuses it too.
   assertWritable(filePath);
   const dir = path.dirname(filePath);
   const name = path.basename(filePath);
-  await withLock(dir, async () => {
+  if (!(await hasMetaDir(dir))) return;
+  await withSidecarWriteLock(dir, async () => {
     const wsd = await loadWsd(dir);
     if (!wsd?.files || !hasEntry(wsd.files, name)) {
       const legacy = legacySidecarPath(filePath);
       // Only through a real `.whale`: a link there makes this somebody else's
       // `<file>.json` we would be deleting.
-      if (metaPathIsReal(dir, legacy)) {
-        await fsp.rm(legacy, { force: true }).catch(() => undefined);
+      if (!isReservedMetaFile(path.basename(legacy))) {
+        assertRealMetaPath(dir, legacy);
+        await fsp.rm(legacy, { force: true });
       }
+      if (wsd) await forgetClear(dir, wsd, name);
       return;
     }
+    await assertOwnership(dir, wsd, [name]);
     const next = { ...wsd.files };
     delete next[name];
-    await persistWsd(dir, next);
+    await persistWsd(dir, next, wsd.identities, withoutCommits(wsd, [name]));
   });
 }
 
 /**
  * Moves a file's sidecar to follow a rename/move. No-op if the file had none.
  * A same-directory rename is one locked read-modify-write; a cross-directory
- * move drops the source entry under the source lock, then adds it under the
- * destination lock (best-effort, matching the IPC layer's non-critical sync).
+ * move publishes the destination first, then conditionally drops the source
+ * under its own lock. Never hold two directory locks at once.
  */
 export async function moveSidecar(
   oldPath: string,
@@ -1019,18 +1418,21 @@ export async function moveSidecar(
   const oldName = path.basename(oldPath);
   const newName = path.basename(newPath);
 
+  if (!(await hasMetaDir(oldDir))) return;
   if (oldDir === newDir) {
-    await withLock(oldDir, async () => {
+    await withSidecarWriteLock(oldDir, async () => {
       // loadFilesOrMigrate, not loadWsd: a directory that still has legacy
       // per-file sidecars must get migrated first, otherwise the rename lands
       // on an empty map and the metadata is silently left behind.
-      const files = await loadFilesOrMigrate(oldDir);
-      if (!hasEntry(files, oldName)) return;
+      const doc = await loadFilesOrMigrate(oldDir);
+      const { files } = doc;
+      if (!hasEntry(files, oldName)) return forgetClear(oldDir, doc, oldName);
+      await assertOwnership(oldDir, doc, [oldName, newName], newName);
       const meta = ownEntry(files, oldName);
       const next = { ...files };
       delete next[oldName];
       setEntry(next, newName, meta as SidecarMeta);
-      await persistWsd(oldDir, next);
+      await persistEdits(oldDir, doc, next, [oldName, newName]);
     });
     return;
   }
@@ -1040,27 +1442,33 @@ export async function moveSidecar(
   // destination write (corrupt wsd, EACCES, ENOSPC) lost the tags for good.
   // This order duplicates metadata on failure instead of losing it — merge
   // over wipe.
-  const meta = await withLock(oldDir, async () => {
-    const files = await loadFilesOrMigrate(oldDir);
-    return ownEntry(files, oldName) ?? null;
+  const meta = await withSidecarWriteLock(oldDir, async () => {
+    const doc = await loadFilesOrMigrate(oldDir);
+    await assertOwnership(oldDir, doc, [oldName]);
+    const entry = ownEntry(doc.files, oldName);
+    if (!entry) await forgetClear(oldDir, doc, oldName);
+    return entry ?? null;
   });
   if (!meta) return;
 
-  await withLock(newDir, async () => {
-    const files = await loadFilesOrMigrate(newDir);
-    await persistWsd(newDir, { ...files, [newName]: meta });
+  await withSidecarWriteLock(newDir, async () => {
+    const doc = await loadFilesOrMigrate(newDir);
+    await assertOwnership(newDir, doc, [newName]);
+    await persistEdits(newDir, doc, { ...doc.files, [newName]: meta }, [newName]);
   });
 
   // Destination is durable — now remove the stale source entry. Guard on the
   // entry still matching what we lifted: if the name was re-created and
   // re-tagged in between, keep the newer entry (never delete fresh data).
-  await withLock(oldDir, async () => {
-    const files = await loadFilesOrMigrate(oldDir);
+  await withSidecarWriteLock(oldDir, async () => {
+    const doc = await loadFilesOrMigrate(oldDir);
+    const { files } = doc;
+    await assertOwnership(oldDir, doc, [oldName]);
     const current = ownEntry(files, oldName);
     if (!current || JSON.stringify(current) !== JSON.stringify(meta)) return;
     const next = { ...files };
     delete next[oldName];
-    await persistWsd(oldDir, next);
+    await persistWsd(oldDir, next, doc.identities, withoutCommits(doc, [oldName]));
   });
 }
 
@@ -1075,13 +1483,18 @@ export async function copySidecar(
   const destName = path.basename(destPath);
 
   const meta = await withLock(srcDir, async () => {
-    const files = await loadFilesOrMigrate(srcDir);
+    // Copy sources can be read-only or outside the configured locations.
+    // A copy has no authority to create a lock or migrate the source.
+    const doc = await loadWsd(srcDir);
+    if (doc) await assertOwnership(srcDir, doc, [srcName]);
+    const files = doc?.files ?? (await readLegacySidecars(srcDir)).files;
     return ownEntry(files, srcName) ?? null;
   });
   if (!meta) return;
 
-  await withLock(destDir, async () => {
-    const files = await loadFilesOrMigrate(destDir);
-    await persistWsd(destDir, { ...files, [destName]: meta });
+  await withSidecarWriteLock(destDir, async () => {
+    const doc = await loadFilesOrMigrate(destDir);
+    await assertOwnership(destDir, doc, [destName]);
+    await persistEdits(destDir, doc, { ...doc.files, [destName]: meta }, [destName]);
   });
 }

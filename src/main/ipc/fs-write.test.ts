@@ -8,7 +8,9 @@ import type { ExecFileOptions } from 'child_process';
 import { setAllowedRoots, setProtectedDirs, setReadOnlyRoots } from '../allowed-roots';
 import { clearPickedFiles, rememberPickedFile } from '../picked-sources';
 import { CASE_INSENSITIVE_FS } from '../path-fold';
+import { readSidecarsDetailed, writeSidecar } from '../sidecar';
 import { setDriveTypeQueryForTests } from '../services/trash-support';
+import { tryFileSymlink } from '../test-support/file-symlink';
 import {
   assertNoEscapingLinks,
   commonParentDir,
@@ -26,6 +28,33 @@ import {
   zipDirectory,
   zipEntries,
 } from '../services/fs-write';
+
+describe('B1: operations on a renamed file awaiting review', () => {
+  it('preserves the original and the replacement until the owner has been confirmed', async (t) => {
+    const root = await fsp.mkdtemp(path.join(realpathSync.native(os.tmpdir()), 'whale-b1-'));
+    setAllowedRoots([root]);
+    t.after(async () => {
+      setAllowedRoots([]);
+      await fsp.rm(root, { recursive: true, force: true });
+    });
+    const source = path.join(root, 'before');
+    const original = path.join(root, 'after');
+    const dest = path.join(root, 'elsewhere', 'after');
+    await fsp.mkdir(path.dirname(dest));
+    await fsp.writeFile(source, 'original');
+    await writeSidecar(source, { tags: ['approved'] });
+    await fsp.rename(source, original);
+    await fsp.writeFile(source, 'new');
+    await assert.rejects(moveEntry(original, dest), /ownership/);
+    await assert.rejects(renameEntry(original, dest), /ownership/);
+    await assert.rejects(deletePath(original, false), /ownership/);
+    assert.equal(await fsp.readFile(original, 'utf8'), 'original');
+    assert.equal(await fsp.readFile(source, 'utf8'), 'new');
+    const result = await readSidecarsDetailed(root, ['before', 'after']);
+    assert.deepEqual(result.sidecars, {});
+    assert.equal(result.issues[0]?.kind, 'ownership');
+  });
+});
 
 describe('fs-write createTextFile', () => {
   it('rejects an existing file without changing its bytes', async () => {
@@ -810,7 +839,7 @@ describe('fs-write renameEntry refuses the location root itself as destination',
 });
 
 describe('fs-write copies keep relative symlinks relative', () => {
-  it('re-creates a link inside a copied folder as written, not as a path into the old tree', async () => {
+  it('requests verbatim links and preserves relative targets when the filesystem permits them', async (t) => {
     const root = await fsp.realpath(
       await fsp.mkdtemp(path.join(os.tmpdir(), 'whale-copy-link-'))
     );
@@ -819,20 +848,18 @@ describe('fs-write copies keep relative symlinks relative', () => {
       const source = path.join(root, 'src');
       await fsp.mkdir(source);
       await fsp.writeFile(path.join(source, 'target.txt'), 'payload', 'utf8');
-      await fsp.symlink('target.txt', path.join(source, 'link.txt'), 'file');
+      const linked = await tryFileSymlink(t, 'target.txt', path.join(source, 'link.txt'));
       const dest = path.join(root, 'dest');
 
+      const cp = t.mock.method(fsp, 'cp');
       await copyEntry(source, dest);
-      assert.equal(
-        await fsp.readlink(path.join(dest, 'link.txt')),
-        'target.txt',
-        'the link text is copied verbatim'
-      );
-      assert.equal(
-        await fsp.readFile(path.join(dest, 'link.txt'), 'utf8'),
-        'payload',
-        'and resolves inside the copy'
-      );
+      assert.equal(cp.mock.calls[0].arguments[2]?.verbatimSymlinks, true);
+      await fsp.writeFile(path.join(source, 'target.txt'), 'changed after copying');
+      assert.equal(await fsp.readFile(path.join(dest, 'target.txt'), 'utf8'), 'payload');
+      if (linked) {
+        assert.equal(await fsp.readlink(path.join(dest, 'link.txt')), 'target.txt');
+        assert.equal(await fsp.readFile(path.join(dest, 'link.txt'), 'utf8'), 'payload');
+      }
     } finally {
       setAllowedRoots([]);
       await fsp.rm(root, { recursive: true, force: true });
@@ -882,14 +909,17 @@ describe('fs-write zip refuses links that leave the configured locations', () =>
     assert.equal(existsSync(path.join(root, 'out.zip')), false);
   });
 
-  it('refuses a file symlink that points outside', async () => {
+  it('refuses an external alias supplied as an archive source', async (t) => {
     const secret = path.join(outside, 'secret.txt');
     await fsp.writeFile(secret, 'do not ship');
-    await fsp.symlink(secret, path.join(root, 'alias.txt'), 'file');
+    const alias = path.join(root, 'alias.txt');
+    if (!await tryFileSymlink(t, secret, alias)) {
+      await fsp.symlink(outside, alias, 'junction');
+    }
 
     await assert.rejects(
-      assertNoEscapingLinks([path.join(root, 'alias.txt')]),
-      /symbolic link or junction/
+      assertNoEscapingLinks([alias]),
+      /symbolic link or junction to .*outside the configured locations/
     );
   });
 
@@ -904,14 +934,21 @@ describe('fs-write zip refuses links that leave the configured locations', () =>
     );
   });
 
-  it('follows a link whose target is inside the configured locations', async () => {
+  it('follows an internal link and tolerates a dangling sibling', async (t) => {
     const target = path.join(root, 'target');
     await fsp.mkdir(target);
     await fsp.writeFile(path.join(target, 'inner.txt'), 'inner');
     const folder = path.join(root, 'shared');
     await fsp.mkdir(folder);
     await fsp.symlink(target, path.join(folder, 'sibling'), dirLinkType);
-    await fsp.symlink('missing.txt', path.join(folder, 'dangling'), 'file');
+    const dangling = path.join(folder, 'dangling');
+    if (!await tryFileSymlink(t, 'missing.txt', dangling)) {
+      const missing = await fsp.mkdtemp(path.join(root, 'missing-'));
+      await fsp.symlink(missing, dangling, 'junction');
+      await fsp.rmdir(missing);
+    }
+    assert.ok((await fsp.lstat(dangling)).isSymbolicLink());
+    await assert.rejects(fsp.realpath(dangling), { code: 'ENOENT' });
 
     await assertNoEscapingLinks([folder]);
   });

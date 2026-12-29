@@ -9,6 +9,8 @@ import AppNoticeHost from '-/components/AppNoticeHost';
 import { ConfirmDialogProvider } from '-/components/ConfirmDialogProvider';
 import TaskReminder from '-/components/TaskReminder';
 import { CurrentLocationContextProvider } from '-/hooks/CurrentLocationContextProvider';
+import { SmartCollectionProvider } from '-/hooks/SmartCollectionContext';
+import { useCollectionRecoveryCheck } from '-/hooks/useCollectionRecoveryCheck';
 import { DirectoryContentContextProvider } from '-/hooks/DirectoryContentContextProvider';
 import { DirectoryTreeRefreshContextProvider } from '-/hooks/DirectoryTreeRefreshContextProvider';
 import { IOActionsContextProvider } from '-/hooks/IOActionsContextProvider';
@@ -120,6 +122,8 @@ export default function Root() {
     );
   }, [locationItems]);
 
+  useCollectionRecoveryCheck();
+
   // MCP location additions still go through the same Redux action as the
   // native folder picker. Read the store AFTER dispatch, not a render-time
   // snapshot: a concurrent UI add/remove must never be omitted or resurrected
@@ -206,7 +210,9 @@ export default function Root() {
                   <TagMetaContextProvider>
                     <LocationTagLibraryContextProvider>
                       <ExtensionContextProvider>
-                        <MainLayout />
+                        <SmartCollectionProvider>
+                          <MainLayout />
+                        </SmartCollectionProvider>
                         <TaskReminder />
                         <AppNoticeHost />
                       </ExtensionContextProvider>

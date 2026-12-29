@@ -39,6 +39,29 @@ export const VirtualFileViewport = styled('div')(({ theme }) => ({
     flexShrink: 0,
     textAlign: 'right',
   },
+  '& .file-origin > span': {
+    display: 'block',
+    overflow: 'hidden',
+    textOverflow: 'ellipsis',
+  },
+  '& .file-source': {
+    color: theme.palette.text.secondary,
+    fontSize: 'min(0.875em, 14px)',
+    lineHeight: '18px',
+    // Ellipsize on the left to retain the direct parent. The isolated path
+    // inside keeps its original segment order and separators.
+    direction: 'rtl',
+    textAlign: 'left',
+  },
+  // Two lines must still fit the fixed 32px compact row at larger text sizes.
+  '& .file-origin[data-compact] .file-basename': {
+    fontSize: 'min(1em, 13px)',
+    lineHeight: '16px',
+  },
+  '& .file-origin[data-compact] .file-source': {
+    fontSize: 'min(0.875em, 12px)',
+    lineHeight: '14px',
+  },
   '& .file-thumb': { display: 'flex', justifyContent: 'center', flexShrink: 0 },
   '& .file-select': {
     // Keep the full click target around the 15px mark, including in compact

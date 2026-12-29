@@ -58,6 +58,26 @@ export type DriveTypeQuery = (drive: string) => Promise<number | null>;
 
 let queryDriveType: DriveTypeQuery = queryDriveTypeViaCim;
 
+/** A collection write needs positive proof of a local drive. Unlike the
+ * recycle-bin hint, neither a cached answer nor an unknown drive is safe. */
+export async function isLocalWindowsDrive(targetPath: string): Promise<boolean> {
+  const root = path.win32.parse(targetPath).root;
+  const drive = /^[a-z]:[\\/]$/i.test(root) && root.slice(0, 2).toUpperCase();
+  if (!drive) return false;
+  const type = await queryDriveType(drive);
+  return type === DRIVE_TYPE.FIXED || type === DRIVE_TYPE.REMOVABLE || type === DRIVE_TYPE.RAM;
+}
+
+/** Profile maintenance never offers a permanent fallback. Require a fresh,
+ * positively identified fixed drive on Windows, even if the recycle-bin
+ * hint for ordinary user files had a cached or uncertain answer. */
+export async function canTrashReceipt(file: string): Promise<boolean> {
+  if (!(await isTrashAvailable(file))) return false;
+  if (process.platform !== 'win32') return true;
+  const root = path.win32.parse(file).root;
+  return /^[a-z]:[\\/]$/i.test(root) && (await queryDriveType(root.slice(0, 2).toUpperCase())) === DRIVE_TYPE.FIXED;
+}
+
 /**
  * Tests replace the CIM query (spawning PowerShell from a test is slow and
  * environment-dependent); `null` restores the real one. The cache is cleared

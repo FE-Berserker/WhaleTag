@@ -1,4 +1,12 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  useCallback,
+  useContext,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import { useTranslation } from 'react-i18next';
 import { useDispatch, useSelector } from 'react-redux';
 import {
@@ -12,26 +20,31 @@ import {
   DialogContent,
   DialogTitle,
   LinearProgress,
-  List,
-  ListItemButton,
-  ListItemIcon,
-  ListItemText,
   Stack,
   TextField,
   ToggleButton,
   ToggleButtonGroup,
   Typography,
 } from '@mui/material';
-import FolderIcon from '@mui/icons-material/Folder';
 
-import FileTypeIcon from './FileTypeIcon';
-import type { IndexEntry } from '../../shared/ipc-types';
+import AdvancedSearchResults from './AdvancedSearchResults';
+import type { AdvancedSearchPage, IndexEntry } from '../../shared/ipc-types';
 import { ymdLocal } from '../../shared/date-utils';
 import { RootState } from '-/reducers';
 import { EMPTY_ARR, EMPTY_OBJ } from '-/constants';
-import { addSavedSearch, removeSavedSearch } from '-/reducers/savedsearches';
+import {
+  addSavedSearch,
+  addSmartCollection,
+  isCollectionBound,
+  isPinnableQuery,
+  removeSavedSearch,
+  type SmartCollection,
+} from '-/reducers/savedsearches';
 import { useCurrentLocationContext } from '-/hooks/CurrentLocationContextProvider';
+import { useShowFileBrowser } from '-/hooks/ExtensionContextProvider';
+import { DirectoryUIContext } from '-/hooks/DirectoryContentContextProvider';
 import { ipcApi } from '-/services/ipc-api';
+import { notifyApp } from '-/services/app-notice';
 import { errorMessage } from '-/services/errors';
 import { joinPath, parentDir } from '-/services/path-util';
 import {
@@ -46,16 +59,25 @@ import PromptDialog from '-/components/PromptDialog';
 interface AdvancedSearchDialogProps {
   open: boolean;
   onClose: () => void;
+  collection?: SmartCollection;
+  onNavigate?: () => void;
 }
 
-const MB = 1024 * 1024;
+interface SearchState {
+  query: SearchQuery;
+  results: AdvancedSearchPage | null;
+  busy: boolean;
+  error: string | null;
+}
 
-/**
- * Rows the result list renders at most. A query over a large library can match
- * tens of thousands of entries; rendering them all froze the dialog. The count
- * line stays truthful and the truncation note says how many rows were hidden.
- */
-const MAX_RENDERED_RESULTS = 300;
+const EMPTY_PAGE: AdvancedSearchPage = {
+  entries: [],
+  hasMore: false,
+  nextCursor: null,
+  indexChanged: false,
+};
+
+const MB = 1024 * 1024;
 
 /** Parses a number field; blank or invalid → null. */
 function numOrNull(raw: string): number | null {
@@ -71,15 +93,24 @@ function msToDateInput(ms: number | null): string {
 /**
  * Advanced search over the active location's SQLite index. Assembles a
  * structured {@link SearchQuery} from the form and runs it as SQL in main
- * (index-db.ts advancedQuery). Clicking a result navigates to it.
+ * (index-db.ts advancedQueryPage). Clicking a result navigates to it.
  */
 export default function AdvancedSearchDialog({
   open,
   onClose,
+  collection,
+  onNavigate,
 }: AdvancedSearchDialogProps) {
   const { t } = useTranslation();
   const dispatch = useDispatch();
   const { currentLocation, navigateTo } = useCurrentLocationContext();
+  const showFileBrowser = useShowFileBrowser();
+  const directory = useContext(DirectoryUIContext);
+  const collectionsEnabled = useSelector(
+    (s: RootState) => s.settings?.smartCollectionsEnabled !== false
+  );
+  const visible = open && (!collection ||
+    (collectionsEnabled && isCollectionBound(collection, currentLocation)));
   const savedSearches = useSelector(
     (s: RootState) => s.savedsearches?.items ?? EMPTY_ARR
   );
@@ -95,7 +126,7 @@ export default function AdvancedSearchDialog({
   // index is built.
   const [indexTags, setIndexTags] = useState<string[]>([]);
   useEffect(() => {
-    if (!currentLocation) {
+    if (!currentLocation || !visible) {
       setIndexTags([]);
       return;
     }
@@ -110,7 +141,7 @@ export default function AdvancedSearchDialog({
       cancelled = true;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [currentLocation?.id]);
+  }, [visible, currentLocation?.id, currentLocation?.path]);
 
   const allTags = useMemo(() => {
     const set = new Set<string>(indexTags);
@@ -131,17 +162,23 @@ export default function AdvancedSearchDialog({
   const [after, setAfter] = useState('');
   const [before, setBefore] = useState('');
 
-  const [results, setResults] = useState<IndexEntry[] | null>(null);
-  // A failed query used to leave the previous query's rows in place, which
-  // reads as "this query matched these files". Errors now replace the rows.
-  const [searchError, setSearchError] = useState<string | null>(null);
-  // `busy` drives the progress bar / aria-busy, so a query over a big library
-  // no longer looks like a dead button.
-  const [busy, setBusy] = useState(false);
-  // Only the newest query may write results. Without this, a slow first query
-  // could resolve after a fast second one and overwrite the newer rows.
-  const querySeq = useRef(0);
-  const [savePromptOpen, setSavePromptOpen] = useState(false);
+  // Keep the exact submitted filters with their cursor. Rebuilding a saved
+  // search from the form could lose precision (e.g. date-only inputs).
+  const [search, setSearch] = useState<SearchState | null>(null);
+  const results = search?.results;
+  const busy = search?.busy ?? false;
+  const activeRequest = useRef<SearchState | null>(null);
+  const [saveMode, setSaveMode] = useState<'search' | 'collection' | null>(null);
+
+  const clearResults = useCallback(() => {
+    activeRequest.current = null;
+    setSearch(null);
+  }, []);
+
+  function changeFilter<T>(setFilter: (value: T) => void, value: T) {
+    clearResults();
+    setFilter(value);
+  }
 
   const buildQuery = (): SearchQuery => {
     // Extension / size constraints only make sense for files. When searching
@@ -165,38 +202,51 @@ export default function AdvancedSearchDialog({
     };
   };
 
-  /** Runs a query against the index (SQL in main) and shows the results. */
-  const runQuery = async (q: SearchQuery) => {
-    if (!currentLocation) {
-      setResults([]);
-      setSearchError(null);
-      return;
-    }
-    const seq = (querySeq.current += 1);
-    setBusy(true);
-    setSearchError(null);
+  const runQuery = useCallback(async (
+    query: SearchQuery,
+    previous: AdvancedSearchPage | null = null
+  ) => {
+    // Guard even clicks arriving before React has disabled the button.
+    if (activeRequest.current) return;
+    const request = { query, results: previous, busy: true, error: null };
+    activeRequest.current = request;
+    setSearch(request);
     try {
-      const rows = await ipcApi.advancedIndex(currentLocation.path, q);
-      if (seq === querySeq.current) setResults(rows);
+      const page = currentLocation
+        ? await ipcApi.advancedIndexPage(
+            currentLocation.path,
+            query,
+            previous?.nextCursor ?? undefined,
+            collection?.sort
+          )
+        : EMPTY_PAGE;
+      if (activeRequest.current !== request) return;
+      // A changed index invalidates every previously loaded hit and cursor.
+      const merged = page.indexChanged
+        ? { ...EMPTY_PAGE, indexChanged: true }
+        : previous
+          ? { ...page, entries: previous.entries.concat(page.entries) }
+          : page;
+      setSearch({ ...request, results: merged, busy: false });
     } catch (e) {
-      if (seq !== querySeq.current) {
-        // A newer query owns the dialog now; surfacing this failure would
-        // blame the wrong query. Keep the evidence in the log instead of
-        // dropping it silently.
+      if (activeRequest.current !== request) {
         console.warn('[advanced-search] superseded query failed', e);
         return;
       }
-      // Do not keep stale rows: they would be presented as this query's
-      // result while the failure stayed invisible.
-      setResults(null);
-      setSearchError(t('searchFailed', { message: errorMessage(e) }));
+      // Retain the previous page for retry only when appending to this query.
+      setSearch({
+        ...request,
+        busy: false,
+        error: t('searchFailed', { message: errorMessage(e) }),
+      });
     } finally {
-      if (seq === querySeq.current) setBusy(false);
+      if (activeRequest.current === request) activeRequest.current = null;
     }
-  };
+  }, [currentLocation, collection?.sort, t]);
 
   /** Loads a saved query into the form fields and runs it immediately. */
-  const applyQuery = (q: SearchQuery) => {
+  const applyQuery = useCallback((q: SearchQuery) => {
+    clearResults();
     setText(q.text);
     setType(q.type);
     setTags(q.tags);
@@ -208,18 +258,38 @@ export default function AdvancedSearchDialog({
     setAfter(msToDateInput(q.modifiedAfter));
     setBefore(msToDateInput(q.modifiedBefore));
     void runQuery(q);
-  };
+  }, [clearResults, runQuery]);
+
+  // A saved query can carry sub-day timestamps. Keep them intact until the
+  // user actually changes a filter, which clears the submitted query above.
+  const currentQuery = search?.query ?? buildQuery();
+  const empty = isQueryEmpty(currentQuery);
+  const canPin = collectionsEnabled && !!currentLocation && isPinnableQuery(currentQuery);
+  const pinning = saveMode === 'collection';
 
   const handleSaveConfirm = (name: string) => {
-    setSavePromptOpen(false);
-    dispatch(addSavedSearch(name, buildQuery()));
+    setSaveMode(null);
+    if (!visible || empty) return;
+    if (saveMode === 'search') {
+      dispatch(addSavedSearch(name, currentQuery));
+    } else if (pinning && canPin && currentLocation) {
+      dispatch(addSmartCollection({
+        name,
+        query: currentQuery,
+        locationId: currentLocation.id,
+        rootPath: currentLocation.path,
+        viewMode: collection?.viewMode ?? (directory?.viewMode === 'gallery' ? 'gallery' : 'list'),
+        sort: collection?.sort ?? directory?.sort ?? { key: 'name', dir: 'asc' },
+      }));
+      notifyApp(t('smartCollectionPinned', { name }), 'info');
+    }
   };
 
   const handleSearch = () => {
-    void runQuery(buildQuery());
+    void runQuery(currentQuery);
   };
 
-  const handleReset = () => {
+  const handleReset = useCallback(() => {
     setText('');
     setType('any');
     setTags([]);
@@ -230,19 +300,52 @@ export default function AdvancedSearchDialog({
     setSizeMax('');
     setAfter('');
     setBefore('');
-    setResults(null);
-  };
+    clearResults();
+  }, [clearResults]);
+
+  // React can replay effects in StrictMode. Run a preview only when its
+  // session changes, never when the directory rerenders or the user edits
+  // the form. Discard a pending prompt and late hits on root changes.
+  const session = useRef<{
+    visible: boolean;
+    locationId?: string;
+    path?: string;
+    collectionId?: string;
+  }>();
+  useLayoutEffect(() => {
+    const previous = session.current;
+    const locationId = currentLocation?.id;
+    const path = currentLocation?.path;
+    const collectionId = collection?.id;
+    if (previous?.visible === visible && previous.locationId === locationId &&
+        previous.path === path && previous.collectionId === collectionId) return;
+    session.current = { visible, locationId, path, collectionId };
+    setSaveMode(null);
+    if (visible && collection) applyQuery(collection.query);
+    else if (previous?.collectionId) handleReset();
+    else clearResults();
+  }, [visible, currentLocation?.id, currentLocation?.path, collection, applyQuery, handleReset, clearResults]);
 
   const handlePick = (entry: IndexEntry) => {
     if (!currentLocation) return;
     const abs = joinPath(currentLocation.path, entry.path);
+    showFileBrowser();
     if (entry.isDir) navigateTo(abs);
     else navigateTo(parentDir(abs), abs);
+    onNavigate?.();
     onClose();
   };
 
+  const hits = currentLocation && results && results.entries.length > 0 ? (
+    <AdvancedSearchResults
+      rootPath={currentLocation.path}
+      entries={results.entries}
+      onPick={handlePick}
+    />
+  ) : null;
+
   return (
-    <Dialog open={open} onClose={onClose} maxWidth="sm" fullWidth>
+    <Dialog open={visible} onClose={onClose} maxWidth="sm" fullWidth>
       <DialogTitle sx={{ position: 'relative' }}>
         {t('advancedSearch')}
         {/* Indeterminate progress on the title's bottom edge: a search over a
@@ -254,8 +357,75 @@ export default function AdvancedSearchDialog({
           />
         ) : null}
       </DialogTitle>
-      <DialogContent dividers>
+      {collection && currentLocation && search?.query === collection.query && (
+        <Typography
+          variant="body2"
+          color="text.secondary"
+          data-testid="smart-collection-preview"
+          title={currentLocation.path}
+          noWrap
+          sx={{ px: 3, pb: 1, flexShrink: 0 }}
+        >
+          {t('smartCollectionPreview', { name: collection.name, location: currentLocation.name })}
+        </Typography>
+      )}
+      {search && results && (
+        <Stack
+          direction="row"
+          sx={{ px: 3, pb: 1.5, gap: 1, alignItems: 'center' }}
+        >
+          <Typography
+            role="status"
+            data-testid="advanced-search-summary"
+            variant="body2"
+            sx={{ flex: 1 }}
+          >
+            {results.indexChanged
+              ? t('searchIndexChanged')
+              : results.hasMore
+                ? t('resultsTruncated', { shown: results.entries.length })
+                : t('resultsCount', { count: results.entries.length })}
+          </Typography>
+          {results.indexChanged ? (
+            <Button
+              size="small"
+              variant="outlined"
+              onClick={() => void runQuery(search.query)}
+            >
+              {t('refreshResults')}
+            </Button>
+          ) : results.nextCursor && !search.error ? (
+            <Button
+              size="small"
+              variant="outlined"
+              disabled={busy}
+              onClick={() => void runQuery(search.query, results)}
+            >
+              {t('loadMore')}
+            </Button>
+          ) : null}
+        </Stack>
+      )}
+      {search?.error && (
+        <Alert
+          severity="error"
+          sx={{ overflowWrap: 'anywhere' }}
+          action={
+            <Button
+              color="inherit"
+              size="small"
+              onClick={() => void runQuery(search.query, search.results)}
+            >
+              {t('retry')}
+            </Button>
+          }
+        >
+          {search.error}
+        </Alert>
+      )}
+      <DialogContent dividers aria-busy={busy}>
         <Stack sx={{ gap: 2, pt: 0.5 }}>
+          {collection && hits}
           {savedSearches.length > 0 ? (
             <Box>
               <Typography
@@ -287,8 +457,8 @@ export default function AdvancedSearchDialog({
             size="small"
             label={t('filenameContains')}
             value={text}
-            onChange={(e) => setText(e.target.value)}
-            autoFocus
+            onChange={(e) => changeFilter(setText, e.target.value)}
+            autoFocus={!collection}
             fullWidth
           />
 
@@ -304,7 +474,7 @@ export default function AdvancedSearchDialog({
               size="small"
               exclusive
               value={type}
-              onChange={(_, v: TypeFilter | null) => v && setType(v)}
+              onChange={(_, v: TypeFilter | null) => v && changeFilter(setType, v)}
               sx={{ display: 'flex', mt: 0.5 }}
             >
               <ToggleButton value="any" sx={{ flex: 1 }}>
@@ -326,7 +496,7 @@ export default function AdvancedSearchDialog({
               size="small"
               options={allTags}
               value={tags}
-              onChange={(_, v) => setTags(v)}
+              onChange={(_, v) => changeFilter(setTags, v)}
               sx={{ flex: 1 }}
               renderInput={(params) => (
                 <TextField {...params} label={t('includeTags')} />
@@ -336,7 +506,7 @@ export default function AdvancedSearchDialog({
               size="small"
               exclusive
               value={tagMatch}
-              onChange={(_, v: TagMatch | null) => v && setTagMatch(v)}
+              onChange={(_, v: TagMatch | null) => v && changeFilter(setTagMatch, v)}
               sx={{ mt: 0.25 }}
             >
               <ToggleButton value="all">{t('matchAll')}</ToggleButton>
@@ -350,7 +520,7 @@ export default function AdvancedSearchDialog({
             size="small"
             options={allTags}
             value={excludeTags}
-            onChange={(_, v) => setExcludeTags(v)}
+            onChange={(_, v) => changeFilter(setExcludeTags, v)}
             renderInput={(params) => (
               <TextField {...params} label={t('excludeTags')} />
             )}
@@ -361,7 +531,7 @@ export default function AdvancedSearchDialog({
             label={t('extensions')}
             placeholder={t('extensionsPlaceholder')}
             value={extRaw}
-            onChange={(e) => setExtRaw(e.target.value)}
+            onChange={(e) => changeFilter(setExtRaw, e.target.value)}
             fullWidth
             disabled={type === 'folders'}
             helperText={type === 'folders' ? t('filesOnlyFilter') : undefined}
@@ -373,7 +543,7 @@ export default function AdvancedSearchDialog({
               type="number"
               label={t('minSizeMb')}
               value={sizeMin}
-              onChange={(e) => setSizeMin(e.target.value)}
+              onChange={(e) => changeFilter(setSizeMin, e.target.value)}
               fullWidth
               disabled={type === 'folders'}
             />
@@ -382,7 +552,7 @@ export default function AdvancedSearchDialog({
               type="number"
               label={t('maxSizeMb')}
               value={sizeMax}
-              onChange={(e) => setSizeMax(e.target.value)}
+              onChange={(e) => changeFilter(setSizeMax, e.target.value)}
               fullWidth
               disabled={type === 'folders'}
             />
@@ -394,7 +564,7 @@ export default function AdvancedSearchDialog({
               type="date"
               label={t('modifiedAfter')}
               value={after}
-              onChange={(e) => setAfter(e.target.value)}
+              onChange={(e) => changeFilter(setAfter, e.target.value)}
               fullWidth
               slotProps={{ inputLabel: { shrink: true } }}
             />
@@ -403,91 +573,34 @@ export default function AdvancedSearchDialog({
               type="date"
               label={t('modifiedBefore')}
               value={before}
-              onChange={(e) => setBefore(e.target.value)}
+              onChange={(e) => changeFilter(setBefore, e.target.value)}
               fullWidth
               slotProps={{ inputLabel: { shrink: true } }}
             />
           </Stack>
 
-          {searchError ? (
-            <Alert
-              severity="error"
-              action={
-                <Button
-                  color="inherit"
-                  size="small"
-                  onClick={() => void runQuery(buildQuery())}
-                >
-                  {t('retry')}
-                </Button>
-              }
-            >
-              {searchError}
-            </Alert>
-          ) : null}
-
-          {results !== null ? (
-            <Box aria-busy={busy}>
-              <Typography
-                variant="caption"
-                color="text.secondary"
-                sx={{ display: 'block', mt: 1 }}
-              >
-                {t('resultsCount', { count: results.length })}
-              </Typography>
-              {results.length > 0 ? (
-                <List dense sx={{ maxHeight: 240, overflow: 'auto' }}>
-                  {results.slice(0, MAX_RENDERED_RESULTS).map((entry) => (
-                    <ListItemButton
-                      key={entry.path}
-                      onClick={() => handlePick(entry)}
-                    >
-                      <ListItemIcon sx={{ minWidth: 36 }}>
-                        {entry.isDir ? (
-                          <FolderIcon fontSize="small" />
-                        ) : (
-                          <FileTypeIcon name={entry.name} size={20} />
-                        )}
-                      </ListItemIcon>
-                      <ListItemText
-                        primary={entry.name}
-                        secondary={entry.path}
-                        slotProps={{
-                          primary: { noWrap: true },
-                          secondary: { noWrap: true, sx: { fontSize: 11 } },
-                        }}
-                      />
-                    </ListItemButton>
-                  ))}
-                </List>
-              ) : null}
-              {results.length > MAX_RENDERED_RESULTS ? (
-                <Typography
-                  variant="caption"
-                  color="warning.main"
-                  sx={{ display: 'block', mt: 0.5 }}
-                >
-                  {t('resultsTruncated', {
-                    shown: MAX_RENDERED_RESULTS,
-                    total: results.length,
-                  })}
-                </Typography>
-              ) : null}
-            </Box>
-          ) : null}
+          {!collection && hits}
         </Stack>
       </DialogContent>
-      <DialogActions>
+      <DialogActions disableSpacing sx={{ flexWrap: 'wrap', gap: 1 }}>
         <Button onClick={handleReset} color="inherit">
           {t('reset')}
         </Button>
         <Button
-          onClick={() => setSavePromptOpen(true)}
+          onClick={() => setSaveMode('search')}
           color="inherit"
-          disabled={isQueryEmpty(buildQuery())}
+          disabled={empty}
         >
           {t('saveSearch')}
         </Button>
+        {collectionsEnabled && (
+          <Button
+            onClick={() => setSaveMode('collection')}
+            disabled={!canPin}
+          >
+            {t('pinSmartCollection')}
+          </Button>
+        )}
         <Box sx={{ flex: 1 }} />
         <Button onClick={onClose} variant="outlined">
           {t('close')}
@@ -498,11 +611,11 @@ export default function AdvancedSearchDialog({
       </DialogActions>
 
       <PromptDialog
-        open={savePromptOpen}
-        title={t('saveSearch')}
-        label={t('searchName')}
+        open={visible && saveMode !== null}
+        title={t(pinning ? 'pinSmartCollection' : 'saveSearch')}
+        label={t(pinning ? 'smartCollectionName' : 'searchName')}
         onConfirm={handleSaveConfirm}
-        onClose={() => setSavePromptOpen(false)}
+        onClose={() => setSaveMode(null)}
       />
     </Dialog>
   );

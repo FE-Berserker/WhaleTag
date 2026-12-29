@@ -182,7 +182,7 @@ export default function MediaLightbox({
     zoomOut,
     reset: resetView,
     stopPan,
-  } = useImageZoomPan({ open, mediaKey: currentPath, isVideo, objectUrl });
+  } = useImageZoomPan({ open, mediaKey: currentPath, isVideo });
 
   // Keyboard handling. The listener below is bound ONCE per open session and
   // dispatches through `keyHandlerRef`, which always holds this render's

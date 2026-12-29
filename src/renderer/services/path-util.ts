@@ -119,3 +119,15 @@ export function isSameOrDescendant(
 ): boolean {
   return isSameOrDescendantPath(ancestor, candidate, caseInsensitive);
 }
+
+/** Compact display path for a result's source. Index entries are already
+ *  relative to their root. Keep out-of-root parents absolute so that a
+ *  similar prefix (e.g. Photos-old) can't masquerade as a subdirectory. */
+export function relativeParentPath(basePath: string, entryPath: string): string {
+  const parent = parentDir(entryPath);
+  if (!/^(?:[a-z]:)?[\\/]/i.test(entryPath)) {
+    return parent.replace(/\\/g, '/') || '.';
+  }
+  if (!basePath || !isSameOrDescendant(basePath, parent)) return parent;
+  return pathSegments(parent).slice(pathSegments(basePath).length).join('/') || '.';
+}

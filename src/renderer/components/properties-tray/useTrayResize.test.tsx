@@ -14,7 +14,7 @@ type Resize = ReturnType<ResizeModule['useTrayResize']>;
 interface Mounted {
   view: {
     result: { current: unknown };
-    rerender: (props: { width: number }) => void;
+    rerender: (props: { width: number; maxWidth?: number }) => void;
     unmount: () => void;
   };
   changes: number[];
@@ -57,15 +57,16 @@ before(async () => {
 afterEach(() => cleanup());
 after(() => cleanupDom?.());
 
-function mount(width = 400): Mounted {
+function mount(width = 400, maxWidth?: number): Mounted {
   const changes: number[] = [];
   const view = renderHook(
-    (props: { width: number }) =>
+    (props: { width: number; maxWidth?: number }) =>
       useTrayResize({
         width: props.width,
+        maxWidth: props.maxWidth,
         onWidthChange: (next) => changes.push(next),
       }),
-    { initialProps: { width } }
+    { initialProps: { width, maxWidth } }
   );
   return {
     view: view as unknown as Mounted['view'],
@@ -153,6 +154,40 @@ describe('useTrayResize', () => {
     assert.equal(current(mount(100)).displayedWidth, MIN_WIDTH);
     assert.equal(current(mount(999)).displayedWidth, MAX_WIDTH);
     assert.equal(current(mount(400)).displayedWidth, 400);
+  });
+
+  it('limits the width to available space without overwriting the saved size', () => {
+    const m = mount(460, 350);
+    assert.equal(current(m).displayedWidth, 350);
+    press(m, key('ArrowLeft'));
+    assert.deepEqual(m.changes, []);
+    m.view.rerender({ width: 460, maxWidth: 110 });
+    assert.equal(current(m).displayedWidth, MIN_WIDTH);
+    m.view.rerender({ width: 460, maxWidth: 800 });
+    assert.equal(current(m).displayedWidth, 460);
+    assert.equal(current(m).widthLimit, MAX_WIDTH);
+    assert.deepEqual(m.changes, []);
+    m.view.rerender({ width: 460, maxWidth: 350 });
+    press(m, key('ArrowRight'));
+    assert.deepEqual(m.changes, [340]);
+  });
+
+  it('caps drag previews and cancels a pending fallback commit when space changes', () => {
+    const m = mount(300, 360);
+    const h = handle(false);
+    const dragLeft = () => {
+      act(() => current(m).startResize(asPointer(pointer(h.element, 7, 500))));
+      act(() => current(m).previewResize(asPointer(pointer(h.element, 7, 400))));
+    };
+    dragLeft();
+    assert.equal(current(m).displayedWidth, 360);
+    act(() => windowPointer('pointerup', 7, 400));
+    assert.deepEqual(m.changes, [360]);
+    dragLeft();
+    m.view.rerender({ width: 300, maxWidth: 310 });
+    act(() => windowPointer('pointerup', 7, 400));
+    assert.equal(current(m).displayedWidth, 300);
+    assert.deepEqual(m.changes, [360]);
   });
 
   describe('the arrow keys', () => {

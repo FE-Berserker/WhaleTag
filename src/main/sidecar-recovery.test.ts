@@ -264,7 +264,8 @@ describe('detailed sidecar reads and confirmed corrupt recovery', () => {
       setAllowedRoots([dir]);
       const original = await seedCorrupt(dir);
       const hash = sha256(original);
-      syncFs.promises.rename = async () => {
+      syncFs.promises.rename = async (from, to) => {
+        if (to !== wsd(dir)) return realRename(from, to);
         throw Object.assign(new Error('simulated rename failure'), {
           code: 'EACCES',
         });

@@ -25,7 +25,7 @@
 - ✅ **P1-2 日期标签迁移的幂等与隔离**：`migrate-date-tags.ts` 的 `migrateIfPresent` 只把 ENOENT 视为「不存在」，其它错误进 `errors`；备份幂等、坏 JSON 不覆写。
 - ✅ **P1-3 目录锁语义**：`dir-lock.ts`：同 key 串行（高水位 1）、不同 key 并行、reject 隔离、返回值正确传播、长链保序。
 - ✅ **P1-4 shell 引号对抗输入**：`shell-quote.test.ts` 覆盖 POSIX 元字符、CJK、NUL、单引号 close-reopen；Windows `%VAR%` 加引号但 `%` 原样。
-- ✅ **P1-5 读入口边界、原子写与 worker 失败**：读入口与 `ext:listRevisions` 补 `allowedRoots`；原子写 stale tmp 只匹配 `.<pid>.<counter>.tmp`；`createTextFile` 用 `flag:'wx'`；worker `postMessage` 失败 reject 并清 pending。
+- ✅ **P1-5 读入口边界、原子写与 worker 失败**：读入口与 `ext:listRevisions` 补 `allowedRoots`；原子写独占创建随机临时文件，只清理本实例失败的写入；`createTextFile` 用 `flag:'wx'`；worker `postMessage` 失败 reject 并清 pending。
 - ✅ **P1-6 sidecar 损坏的显式恢复**：detailed read 上报 corrupt/unreadable，用户确认后按 SHA-256 + `allowedRoots` + 目录锁：排他备份原字节 → 合并 legacy → 原子写；冲突/非损坏/失败一律不覆盖。
 - ✅ **P1-7 MCP 与自动更新回归网**：端点精确 `/mcp`、未知会话 404、体 4 MiB 超限 413；会话 `lastSeen` + `unref()` sweeper；`mcp-server` 监听成功才发布 core、停止先 `close()` 再 `closeAllConnections()`；`downloadUpdate()` in-flight 共享。
 - ✅ **P1-8 工具面守卫**：`renameEntry`/`moveEntry`/`copyEntry` 改 `withLock(目标目录)` 包「检查+写入」且 `cp{force:false,errorOnExist}`；只读两道闸（审批返回后再查）；`whale_read_text` 先 `stat` 限 16 MiB。

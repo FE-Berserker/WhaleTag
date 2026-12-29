@@ -6,6 +6,7 @@
 
 ## 1. 位置管理
 
+- **集合位置检查**　打开或重新关联[智能集合](./04-search-index.md#smart-collections)前，侧栏等候注册完成，再由 [`fs:checkLocationRoot`](../src/main/ipc/fs-read.ts) 确认根目录仍能打开。只核对已注册位置，不枚举文件。删除位置时保留集合，用户可以手动重新关联。
 - **本地文件夹位置**(本地路径,CRUD:`createLocation` / `updateLocation` / `removeLocation`)
 - **切换最近**:LRU([reducers/recent.ts](../src/renderer/reducers/recent.ts)),前进 / 后退栈
 - **只读位置**:**两道闸**。渲染层 `IOActionsContextProvider.runAndRefresh` 早 throw + FileList/useListCommands 守卫 + 写按钮 disabled;主进程同批接收只读子集(`Root.tsx` 经 `setAllowedRootsAndWait(roots, readOnlyRoots)` 推送,只读子集走 IPC `fs:setAllowedRoots` 的第二个参数;主进程 handler 先过 known-roots 过滤,再分别调用 `setAllowedRoots` / `setReadOnlyRoots`,见 [fs-roots.ts](../src/main/ipc/fs-roots.ts)),`assertWritable(target)` 对只读位置内的**任何**用户数据 / 可见元数据写入抛 ``Refused: the location containing this path is read-only``——文件创建、改写、删除、移动/复制目的端、建目录、打包、sidecar/标签/目录元数据/标签库描述/语义关系、修订备份与恢复都在内。MCP 变更工具走同一批函数,因此同样被拒。Whale 自身的索引缓存(`.whale/index.db`)与缩略图缓存不在此闸内(纯缓存,删了可重建)。
@@ -16,11 +17,12 @@
 
 - **目录快照**由 [fs:directorySnapshot](../src/main/ipc/fs-read.ts) 校验位置根。[后台线程](../src/main/directory-worker.ts)完成枚举、排序、属性填充和 JSON 序列化，主列表按可见条目限额取得完整属性，目录树使用轻量条目，仅为链接补查实际类型。两者都用 JSON 字符串穿过隔离桥，渲染层先检查请求是否仍有效，再解析条目。
 - **限额排序**由 [directory-selection.ts](../src/main/services/directory-selection.ts) 遍历 `readdir` 的全部结果并统计可见项。先按目录优先和共享名称比较器排好前 k 项，后续只收集排在第 k 项之前的候选。候选满 k 项或到达末尾时稳定排序并截取前 k 项。同名次保留枚举顺序。候选数组最多容纳 2k 项，系统枚举仍返回整个目录。完全倒序时每批都会替换旧候选，可能慢于引擎对单个逆序序列的自适应排序。
-- **快速重入**仅用于本地绝对路径的桌面渐进请求，跳过 UNC。最多保留 3 个目录的入选名称、类型及总数，每份 10 秒内有效。条件包括上限 10,001、可见项至少 512、入选项均为普通文件或目录、隐藏设置一致。枚举前后与复用前都核对设备、文件标识、修改及状态变化时间，复用前再检查读权限。监听变更、增量校验和手动刷新会清除相关缓存。完整读取、递归和 MCP 不复用。
-- **目录树复用枚举**只对符合快速重入条件的新扫描生效。包含隐藏项的原始枚举最多 120,000 项、可展示名称合计最多 2,097,152 个 UTF-16 码元且无特殊条目时，后台线程为紧接着加载的树保留一份名称和目录下标。该结果最多保留 3 秒，只能取一次，使用前重新核对目录标识、时间和读权限。文件监听、主动刷新、目录变化或超限都会使树回到独立枚举。树不受主列表 10,000 项展示限额约束。
+- **快速重入**仅允许桌面渐进请求复用名称。桌面完整快照先清除旧数据并重新枚举，和渐进扫描一样可以为下次预览保留入选名称、类型及总数。仅限本地绝对路径，跳过 UNC、递归扫描和 MCP。最多保留 3 个目录、每份 10 秒，上限须为 10,001，入选至少 512 项且均为普通文件或目录。枚举前后和复用前核对设备、文件标识、修改及状态变化时间，复用时还要核对隐藏设置和读权限。小目录只做枚举前的目录状态检查。监听变更、增量校验、子项消失或类型不符都会使相关缓存失效。扫描过程中收到失效通知也不回填。
+- **目录树复用枚举**只对符合快速重入条件、实际发生枚举的渐进请求生效。包含隐藏项的原始枚举最多 120,000 项、可展示名称合计最多 2,097,152 个 UTF-16 码元且无特殊条目时，后台线程为紧接着加载的树保留一份名称和目录下标。该结果最多保留 3 秒，只能取一次，使用前重新核对目录标识、时间和读权限。文件监听、主动刷新、目录变化或超限都会使树回到独立枚举。树不受主列表 10,000 项展示限额约束。
 - **文件属性**每次列举重新读取。渐进预览前 96 项沿用 `stat`，其余条目或非渐进快照中一次至少 256 项时，[桌面读取服务](../src/main/services/fs-read.ts)可调用 [Windows 批量读取](../src/main/native/directory/directory_attributes.cc)。它在固定磁盘上通过 `FindFirstFileExW` 和 `FindNextFileW` 获取大小和修改时间，按选中的原始名称精确匹配，保持原有顺序。一次最多检查目标数的 8 倍加 1,024 条记录。
 - **属性回退**覆盖可选模块缺失、目录过于分散、未找到全部名称、类型变化、重解析点、离线条目和无效时间等情形。放弃不完整的批次，用最多 16 路异步 `stat` 重读，失败时尝试 `lstat`。小目录、非 Windows 环境和 MCP 继续使用通用读取路径。
-- **渐进快照**供按名称升序打开的平铺列表和网格使用。入选范围达到 512 项且只含普通文件和目录时，主进程先读取前 96 项完整属性。首条 `fs:directoryPreview` 包含这 96 项、公共路径前缀、尾部名称和尾部目录数，随后每批最多 2,048 项，仅传起始下标、大小和修改时间。详见[传输格式](../src/shared/directory-stream.ts)。
+- **渐进快照**供按名称升序打开的平铺列表和网格使用。入选范围达到 512 项且只含普通文件和目录时，主进程先读取前 96 项完整属性。首条 `fs:directoryPreview` 包含这 96 项、公共路径前缀、尾部名称和尾部目录数，随后每批最多 2,048 项，仅传起始下标、大小和修改时间。原生批量读取成功时，后台线程先校验全部属性，再直接切分大小和时间数组，省去逐项构造完整路径和扩展名。详见[传输格式](../src/shared/directory-stream.ts)。
+- **紧凑完整快照**由平铺主列表在不请求预览时通过 `compact: true` 启用。原生批量读取成功后只传一次父路径、名称序列、目录数、大小和修改时间。渲染层校验数组长度和目录数后还原各行。未启用、条目不足 256、含特殊项或原生读取不可用时仍返回完整条目数组。
 - **完整性**由[渲染层](../src/renderer/domain/directory-stream.ts)核对批次连续性和最终条数。正常结束只回传条目总数和消息数。若完成通知先到，预加载层会等本次请求的进度消息收齐，最长等待 250 ms。主进程发现子项消失或类型变化时用本轮已读结果返回完整数组。渲染层发现缺批、错序或条数不符时，重新请求不带预览的完整快照。消息只发往请求帧，预加载层按调用编号分发，操作结束时注销监听。
 - **增量刷新**通过 `fs:directoryChanges` 核对目录下的可见名称和总数。主进程按平台大小写规则匹配最多 128 个直接子项，仅对匹配者查询属性。所有路径由磁盘上的实际文件名构造，忽略已经删除的名称。回退策略见 [数据深度](./08-data-depth.md)。
 - **目录树**`[DirectoryTree](../src/renderer/components/DirectoryTree.tsx)` — 懒加载,展开/折叠;加载 / 缓存 / 与主列表同步刷新的规则见 [docs/10-ui.md §17](./10-ui.md)(实现在同目录的无头 hook [useDirectoryTreeModel.ts](../src/renderer/components/useDirectoryTreeModel.ts))
@@ -34,6 +36,8 @@
 
 ## 3. 文件操作
 
+**有归属争议的条目**　[文件操作服务](../src/main/services/fs-write.ts)在删除或跨目录移动前核对父目录中的标签记录。操作会使[待核对](./03-tagging.md#改名与标签归属)记录失去原对象时拒绝执行。同目录正常改名仍按已知的新旧路径同步元数据，复制后独立登记目标身份。
+
 | 操作 | 实现路径 |
 |---|---|
 | 重命名 | `fs:rename` → 先 rename 文件 / 目录;sidecar 与缩略图随后 best-effort 跟随(跨目录的 sidecar 先写目的端、再按旧值守卫删源条目),同步失败只告警,不让已完成的 rename 失败 |
@@ -44,6 +48,8 @@
 | 新建 | `createTextFile` / `createDirectory` —— **不覆盖已有**(不可变偏好);文本创建用 `writeFile(..., { flag: 'wx' })` 原子拒绝已存在目标,不靠 `existsSync` 预检查;`createDirectory` 先逐级补齐父目录,再对末一级用不带 `recursive` 的 `mkdir`:已存在即报 `File already exists: <路径>`(此前静默当作成功,带标签新建同名文件夹时会把标签写进**已有**文件夹的 sidecar) |
 | 打开 | 优先内置扩展(dispatch 选 `selectExtension`);无匹配走 `shell.openPath`;程序 / 脚本 / 安装包 / 快捷方式(exe、bat、cmd、msi、ps1、js、lnk、url…,按扩展名 + Windows `PATHEXT` + 尾随点空格 / ADS 伪装判定,见 [executable-launch.ts](../src/main/executable-launch.ts))先弹原生确认框,取消则不打开 |
 | 从外部拖入 | `importExternalFiles(files, destDir)`:preload 用 `webUtils.getPathForFile` 取真实拖入项的路径,页面不能传字符串源路径;目标目录过 `assertWithinAllowedRoot`,同名不覆盖:同名项经 [`nextAvailableName`](../src/shared/dedupe-name.ts) 自动改名为 `名字 (n).扩展名`,每个主进程批次的复制并发上限 4;渲染层首批固定为 8 个拖入项,后续批量随已处理数递增,兼顾早期可见反馈与目标目录去重快照的扫描次数;每批完成就更新进度并刷新,不再等数百项全部复制完才有反馈;没有路径的拖入项在 preload 被跳过,渲染层按拖入数与结果数之差提示跳过了几项([docs/10](./10-ui.md))。去重按平台的大小写规则比较(`CASE_INSENSITIVE_FS`):大小写只差一点的同名项同样得到 ` (n)` 后缀(此前被当成两个名字,复制时才撞上已有文件而报错)。**源不得是目标目录自身或其子树**(`assertNotOwnSubtree`):把文件夹拖进自己(或自己的下级)会在复制前整项报错,同批其余项照常导入——此前会递归复制到磁盘 / 路径耗尽 |
+
+**链接测试**　[文件操作测试](../src/main/ipc/fs-write.test.ts)和[语义关系测试](../src/main/semantic-relations.test.ts)优先创建真实文件符号链接。仅在 Windows 的 [symlink 夹具](../src/main/test-support/file-symlink.ts)返回 `EPERM` 时输出诊断，改用目录联接验证越界、悬空和元数据末级路径。复制测试仍实际复制目录，检查 `verbatimSymlinks` 和目标内容独立性。支持文件链接的环境另核对相对链接文本和解析结果。产品调用和断言中的权限错误照常失败。
 
 **批量导入的缓存失效**：`importExternal` 对每个文件并行复制 sidecar / 缩略图，整批结束后只要至少一个文件复制成功，就用首个导入文件路径执行一次 `invalidateRecursiveScan(importedPaths[0])`；该路径的目标父目录与其他成功项相同，因此一次调用会清理目标目录自身及其祖先缓存。系统拖放与 Windows 文件剪贴板导入共用这条路径。全部失败时不新增失效；失效自身失败只记录警告并上抛原有逐文件结果，不会把已复制成功的数据改算成失败。
 
@@ -106,21 +112,25 @@
 [src/main/atomic-write.ts](../src/main/atomic-write.ts):
 
 ```
-atomicWriteText(path, data, { mode? }) / atomicWriteJson(path, value, { mode? }) / atomicWriteBytes(path, buffer, { mode? })
+atomicWriteText(path, data, options) / atomicWriteJson(path, value, options) / atomicWriteBytes(path, buffer, options)
   → 都落到内部的 atomicWrite(path, write, options):
-  fd = open(path.tmp, 'w', mode?)
+  tmp = 同目录下的 .whale-<128 位随机数的十六进制表示>.tmp
+  集合回执专用名称 = .whale-collection-<操作编号>-<写入进程 PID>-<同长度随机数>.tmp
+  fd = open(tmp, 'wx', mode?)
   await write(fd)        # 调用方通过 fd.writeFile / fd.write 写入
   if mode: fd.chmod(mode) # 敏感文件先强化权限;失败则中止,不发布 tmp
   fd.datasync()          # fsync
   fd.close()
+  beforePublish?.(path)  # 每次尝试 rename 前同步校验，抛错即取消发布
   rename(tmp, path)      # atomic on same fs
 ```
 
-- 写文件前先清理目标目录下 `<basename>.<pid>.<counter>.tmp` 残留(崩溃遗留;每个 target 每进程只 sweep 一次);只接受精确数字后缀,不会把 `foo.jpg.<pid>.<counter>.tmp` 误当成目标 `foo` 的临时文件
-- 临时文件名带 `pid + 单调计数器` 后缀,同一 target 的并发写各有自己的 tmp,不会互相 rename 掉对方的文件
-- **同一 target 的写串行排队,不同 target 并行**(模块级 `Map<string, Promise>`):既避免 sweep 删掉在途临时文件,也避免 Windows 上两个 rename 抢同一目标时的 `EPERM`;前一个写失败不会污染队列里的下一个
+- 每次写入都在目标目录中独占创建新的临时文件。即使不同进程、不同主机的 PID 相同，或候选路径已经存在，也不会截断、删除别人的文件。
+- 写入失败时只清理本次创建的临时文件。如果删除也失败，当前实例会记录路径和文件身份。下次写同一目标时，先核对设备号、文件 ID、创建与修改时间及长度，全部一致才重试删除。缩略图按目录重试。通用写入器不扫描崩溃残留。本机持久化目录的[集合回执](#collection-receipt)另有启动检查。
+- **同一进程内**，模块级 `Map<string, Promise>` 让同一目标的写入排队，不同目标可以并行。前一次写入失败不阻塞下一次写入。
+- **跨进程写入**　[原子写测试](../src/main/atomic-write.test.ts)在 A 同步并关闭临时文件后让 B 写入同一目标，确认 A 的临时文件仍完整，A 可以继续发布。普通原子替换以最后一次发布的内容为准。涉及读取、合并的 `wsd.json` 写入还使用[跨进程目录锁](./03-tagging.md#2-聚合-sidecar-whalewsdjson)。
 - **队列键按 realpath 归一**:`targetKey` 先 `realpathSync` 再 `foldPath`(目标不存在时只 realpath 父目录 + 拼 basename,都失败才退回 `resolve`)。否则同一文件经符号链接 / 8.3 短名有两个键,两条队列各自 rename 同一 inode——Windows 报 `EPERM`,POSIX 上后写覆盖先写且不报错(静默丢一次写)
-- **`rename` 对 Windows 的瞬时失败做有界重试**:`EPERM` / `EBUSY` / `EACCES` 多半是杀毒软件、搜索索引器或同步客户端此刻正开着目标文件,按 20 / 40 / 80 / 160 ms…(其后固定 160 ms)最多重试 8 次、合计不到 1 秒;仍然失败就上抛并删除临时文件(旧文件原样保留),临时文件删不掉时清掉该目标的"已清理"标记,下一次写之前再扫一次。其它错误码(如 `ENOENT`)不重试,直接上抛
+- **重命名失败重试**　遇到 Windows 常见的瞬时错误 `EPERM`、`EBUSY`、`EACCES`，依次等待 20、40、80、160 毫秒，之后每次等 160 毫秒。最多重试 8 次，合计不足 1 秒。耗尽次数或遇到其他错误时保留原文件，尝试清理本次临时文件并向调用方报告失败。
 - 递归缓存 `loadRecursiveScan` 在入口重新校验 IPC depth:非有限值回退 3,其余取整并限制在 1–5,避免异常 depth 影响缓存路径或扫描工作量
 - 用于 sidecar、索引迁移标志、known-roots.json、redux-persist 写盘
 - **扩展编辑器保存前校验目标仍存在**:`writeFileWithRevision`([src/main/ipc/extensions.ts](../src/main/ipc/extensions.ts))在做修订备份 + 原子写之前用 `existsSync` 校验父目录与目标文件;文件已被重命名 / 移动 / 删除时抛带路径的 `ENOENT`(渲染层 [useExtensionSave.ts](../src/renderer/components/extension-host/useExtensionSave.ts) 的 `handleSave` 捕获并以 `extensionSaveError` 提示),避免旧标签页的保存把用户刚改名掉的文件重新创建出来。存在性检查与写入之间仍有极小竞态窗口(检查后被删除),属已知取舍。
@@ -157,7 +167,39 @@ atomicWriteText(path, data, { mode? }) / atomicWriteJson(path, value, { mode? })
 
 **白名单**(`configureStore.ts`):`locations` / `settings` / `taglibrary` / `workflow` / `recent` / `savedsearches` / `extensions`。`extensions` 走 `createTransform` 只持久化 `userDefaults` + `enabledOverrides`,运行时 `registry` 重新加载。
 
-**Flush 流程**:window `close` → `event.preventDefault()` → renderer 收到 `app:request-flush` → `Promise.all([persistor.flush(), flushExtensionEditors()])` 排空 → main 收到 `app:flush-complete` → `mainWindow.destroy()`。两条腿都得排:redux-persist 之外,脏扩展编辑器(drawio / markdown / json)在 [ExtensionContextProvider](../src/renderer/hooks/ExtensionContextProvider.tsx) 注册的 flush 里逐个 `requestSave` 落盘(单 tab 5 秒封顶,失败保留 dirty 并上抛到 console)。**8 秒**内没收到 `app:flush-complete` 触发 `closeFallback` `setTimeout` 强 destroy(无脏标签时握手通常立即完成)。
+**关闭时写盘**　窗口拦截 `close` 事件，主进程发出 `app:request-flush`。[渲染层](../src/renderer/store/configureStore.ts)并行处理两类保存。
+
+- [集合和持久化状态](../src/renderer/services/collection-save-flush.ts)先执行 `persistor.flush()`。正在写入的路径标为待核对，避免下次直接重写。如果还有集合操作，等回执更新状态后再执行一次 `persistor.flush()`。
+- [扩展编辑器](../src/renderer/hooks/ExtensionContextProvider.tsx)对有未保存改动的标签页逐个调用 `requestSave`。每页最多等 5 秒，失败时保留未保存标记并报告错误。
+
+渲染层完成处理后发送 `app:flush-complete`，主进程销毁窗口。若 8 秒内未收到回应，`closeFallback` 会强制关闭。
+
+<a id="collection-receipt"></a>
+**集合打标的强退恢复**
+
+1. [提交与重试](../src/renderer/components/collection/useCollectionTags.ts)每次生成独立的 128 位随机编号。先将本次路径标为待核对，在 `proofs` 中保存每条路径、原文件标识和操作编号，保留其他失败项，立即调用 `persistor.flush()`。[主进程](../src/main/collection-journal.ts)从磁盘重读 `persist_whale-root.json`。找不到匹配的集合、位置、操作编号、路径或标识时，拒绝本批次写入。
+2. 在目录锁内，[标签与提交摘要](./03-tagging.md)随同一份 `wsd.json` 原子替换。即使删除了最后一个标签，也可核对这次提交。
+3. 每个目录释放写锁后，串行更新 `userData/persist/collection-<操作编号>.json`。通过[原子写](../src/main/persist-storage.ts)持久化，短期回执不生成额外的 `.bak`。已写入项先归为待刷新，尚未收到回执的路径保留待核对状态。索引同步结束后再写最终回执，随后返回 IPC。
+4. [配置读取](../src/renderer/store/collection-journal.ts)按操作编号、集合与位置绑定、路径和数量校验回执。仅明确失败的项可手动重试。仍待核对的路径沿用写入前的凭据。回执缺失或损坏时保留原记录中的凭据，读取遇到 I/O 错误时暂停持久化。合并后的用户配置成功替换磁盘原件后才清理对应的有效回执。未发布的临时文件不参与核对。
+5. 位置注册后，[启动核对](../src/renderer/hooks/useCollectionRecoveryCheck.ts)在后台逐个处理本机可写集合。[只读核对](../src/main/collection-tags.ts)校验当前对象身份、归属和提交摘要，在读取期间再次比对聚合文件字节。匹配的路径只计入一次成功，连同先前已保存但索引滞后的路径[定向刷新索引](./04-search-index.md#smart-collections)。结果立即保存。途中再次退出时可重复核对，不会重新打标。
+6. 未收到回执且缺少凭据的旧记录、同名换件、元数据变化或暂不可读的路径继续待核对。即使标签恰好相同也不能推断成功。旧记录按路径[逐项人工核对](./10-ui.md)，刷新索引不会清除它们。
+
+**启动维护**　[持久化服务](../src/main/persist-storage.ts)在首次读取根配置或收到人工核对请求时启动一次后台维护。先[恢复中断的移动](../src/main/collection-receipt-review.ts)，再按启动快照[清理临时回执](../src/main/collection-receipt-cleanup.ts)。即使没有在途打标记录或根配置文件，仍可恢复移动。读取配置无需等待维护，人工核对和操作则会等待。维护失败记录警告，临时内容永远不能替代正式回执。
+
+- 常规清理只检查当前应用持有单实例锁的本机 `userData/persist` 直属文件。要求目录真实、未重定向，启动配置中有唯一有效的在途操作，集合、位置和根路径匹配。保留链接、多硬链接、非普通文件、启动后创建或变更的文件以及超过 32 MiB 的候选文件。
+- 专用文件名中的操作编号必须匹配，且能确定原进程已退出。完整内容必须符合回执结构，并有实际处理进度。专用临时文件只写了部分头部时，全部已写字节必须是预期头部的前缀。无法解析且写入内容已超过已知头部时保留，避免忽略后面的编号冲突或无关内容。旧 `.whale-<32 位十六进制随机数>.tmp` 还必须有完整且匹配的紧凑 JSON，不能单凭名称或文件年龄清理。
+- 打开前后核对文件身份。删除前复核单实例锁、目录、设备号、文件 ID、链接数、时间和大小。无法核实归属、活跃进程持有的文件、正式 `.json` 回执和 `.bak` 备份均保留。
+
+**人工核对与隔离**　在「设置 → 高级 → 智能集合临时回执」选择「核对文件」才触发[人工检查](../src/main/collection-receipt-review.ts)。检查只扫描上述目录及本功能的单文件隔离目录。专用名中的进程必须已退出，启动后写入的文件和链接受保护。普通临时文件与没有回执特征的旧式随机名不展示。
+
+- [来源核对](../src/main/collection-receipt-inspect.ts)只读当前配置及会话前备份中可安全读取的记录（每份上限 32 MiB）。小于等于 32 MiB 的临时回执须为已知格式的紧凑 JSON，有实际进度。可核对的在途操作必须与进度匹配。没有在途记录时，可由同一操作独立存在、逐字节一致的正式回执确认来源。集合名称只作提示。
+- 超过 32 MiB 的候选取首尾各 64 KiB 辨识头部和结尾，按 256 KiB 分块查找数组字段并计算全文摘要。只有与独立的同操作正式回执逐字节一致才算核实来源。大文件不做整份 JSON 解析，识别到格式特征不能证明标签已提交。
+- 能辨识但无法绑定操作的文件只能隔离与还原。隔离区采用独占创建的同卷目录，目录名含随机数及绑定原名、设备、文件标识、修改时间与内容的摘要。重启后复核这些信息。隔离和还原都用硬链接排他地占用目标名，复查两处指向同一对象且仅有这两处链接后才解除来源链接。同名冲突、文件系统不支持硬链接或检查失败时保留文件。解除来源链接失败时，只有两处仍是刚才核实的同一对象才撤回新链接。
+- **先记录方向**　确认后，主进程在建立硬链接前将[操作意图](../src/main/collection-move-intent.ts)原子写入本机 `.whale-move-*.json`，回读核对后才继续。记录包含版本、隔离或还原方向、受限文件名与隔离目录名、来源变更时间、身份摘要和校验值。身份摘要绑定方向、两处目录、文件身份、时间、大小和内容。记录不含绝对路径、标签或回执正文。写入失败不建立链接。
+- **重启恢复**　启动时对每份回执只接受一条能唯一核实的意图。仅来源存在且变更时间未变时继续移动。两条链接并存时复核后只解除来源链接。仅目标存在时只收尾。确认目标身份一致、只剩一条链接且来源已消失后，才移除未变的意图。正常失败且确认未移动或已回滚时撤销意图。涉及移动的原名跳过本轮清理。损坏记录的文件名摘要只能用于保护相应文件。若该摘要仍与新意图中的原名相符，也会暂停自动移动，保留现场供核对。
+- **人工核对**　意图缺失、损坏、重复或无法安全续做时不猜测方向。核实为同一份回执的双链接交给用户选择。用户确认保留位置后，先撤销能重新核实的对应旧意图，再解除另一条链接，避免下次启动重复执行旧选择。建链接前还原意图已损坏时，用户可重新确认还原，新意图用独立随机标识保存，保留损坏记录。
+- 自动恢复与人工核对共用[双链接检查](../src/main/collection-receipt-review.ts)。要求配置目录下的原名与隔离目录内唯一一项完全同名，恰好两个链接，设备、文件标识、创建时间、修改时间、变更时间和大小一致。核验两处目录、会话边界、写入进程、回执内容及隔离目录摘要。只在该分支允许双链接读取。需要人工选择时列表合并成一项，确认时复查证据与令牌，仅解除未选位置的链接。出现第三个链接、同名替换、额外目录项、活跃进程或无法确认身份时停止。解除链接失败不再尝试解除另一条，刷新后重新核对。
+- 仅对已隔离、再次核实来源且通过[回收站检查](../src/main/services/trash-support.ts)的文件提供移入系统回收站操作。Windows 先确认本机固定磁盘，查询完成后再复核操作归属与文件。失败不改用永久删除。移入回收站后保留空隔离目录，供系统按原路径还原。系统还原后可重新核对并在应用中还原到配置目录。完成应用内还原或选择保留原位后，只尝试移除已核对且为空的隔离目录，绝不递归删除。
 
 **`autoMergeLevel1` reconciler 行为**:每个 slice key 单独处理 —— `originalState[key] !== reducedState[key]` 时**跳过该 slice 的 rehydration**。所以 sanitize / migrate 这类函数必须**逐键比较,真改了才替换 `base`**;否则 reconciler 看到引用变化 → 整个 slice 落回默认(典型症状:`themeMode` / `viewDepth` 关闭重启后回到默认值)。
 
@@ -169,4 +211,4 @@ atomicWriteText(path, data, { mode? }) / atomicWriteJson(path, value, { mode? })
 
 - **persist 写入**：写频率与 flush 握手见 §8；flush 时每次仍整包重写，当前以可靠落盘优先，不做内容级去重。
 - **`fs:readTextFile` 主线程解码**（[text-decode.ts](../src/main/text-decode.ts) 的 `decodeTextBuffer`）：整文件先按 UTF-8 解码，结果里没有 U+FFFD、没有 NUL 就直接返回；需要回退时 jschardet 只采样前 256 KiB（不扫整个 buffer），iconv 解码整文件，U+FFFD 只在要比较两种解码时才计数，且用 `indexOf` 循环（不建百万级 `match` 数组）。这些都在主事件循环，大型 legacy 编码文件仍可能造成长占用。
-- **目录锁**:`dir-lock.ts` 以 `path.resolve` + `foldPath` 统一路径别名的 key；已 settled 的链尾自删，Map 只保留仍有活跃任务的 key。
+- **目录锁**　[进程内队列](../src/main/dir-lock.ts) 用 `canonicalPathKey` 统一路径别名，任务结束后移除空队列。所有 `wsd.json` 写入还在队列内取得[文件系统锁](../src/main/sidecar-lock.ts)，从重新读取到发布结束都持有锁。

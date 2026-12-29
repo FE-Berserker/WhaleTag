@@ -19,6 +19,7 @@ import ThumbIcon from '-/components/ThumbIcon';
 import EntryTagChips from '-/components/EntryTagChips';
 import { EMPTY_ARR } from '-/constants';
 import { buildFileDragItem, type FileCellData } from '-/components/file-cell';
+import { relativeParentPath } from '-/services/path-util';
 import { stripTagsFromName } from '-/services/tags';
 import { formatSize, formatDate } from '-/services/format';
 import { todayIsoLocal } from '../domain/calendar';
@@ -57,6 +58,7 @@ export default function Row(props: RowComponentProps<FileCellData>) {
     index,
     style,
     entries,
+    recursiveRoot,
     tagsByName,
     descByName,
     activeTag,
@@ -91,11 +93,13 @@ export default function Row(props: RowComponentProps<FileCellData>) {
   const entry = entries[index];
   const tags = tagsByName.get(entry.path) ?? EMPTY_ARR;
   const desc = descByName.get(entry.path);
+  const fullPath = recursiveRoot ? entry.path : undefined;
+  const title = fullPath
+    ? desc ? `${fullPath}\n${desc}` : fullPath
+    : desc ?? entry.name;
 
-  // H.23 P1-3: scale the row's thumb/icon with the virtual-list row height so
-  // compact rows (32 px) don't clip a 40 px icon and comfortable rows (72 px)
-  // don't leave the icon swimming in whitespace. The header's column slot stays
-  // 40 px + margin, so horizontal alignment is unaffected.
+  // FileList reserves the same thumbnail width in the column header. A 32 px
+  // compact row needs a smaller icon to keep both margins and columns aligned.
   const rowHeightPx =
     typeof style.height === 'number'
       ? style.height
@@ -274,15 +278,13 @@ export default function Row(props: RowComponentProps<FileCellData>) {
         e.stopPropagation();
         onContextEntry(entry, e.clientX, e.clientY);
       }}
-      // Tooltip shows the description when present, otherwise the full file
-      // name — the name column is noWrap-truncated, so hover is the only way
-      // to read a long name (GridCell already does this).
-      title={desc ?? entry.name}
+      title={title}
+      aria-label={fullPath}
     >
       <FileSelectionBox
         index={index}
         selected={selected}
-        label={t('selectFile', { name: entry.name })}
+        label={t('selectFile', { name: fullPath ?? entry.name })}
         onSelectRow={onSelectRow}
       />
       <div className="file-thumb" style={{ minWidth: thumbSize + 8 }}>
@@ -299,6 +301,13 @@ export default function Row(props: RowComponentProps<FileCellData>) {
             onCommit={(newName) => void commitInlineRename(entry, newName)}
             onCancel={cancelInlineRename}
           />
+        ) : recursiveRoot ? (
+          <div className="file-origin" data-compact={rowHeightPx <= 32 || undefined}>
+            <span className="file-basename">{stripTagsFromName(entry.name)}</span>
+            <span className="file-source" data-testid="file-row-source">
+              <bdi dir="ltr">{relativeParentPath(recursiveRoot, entry.path)}</bdi>
+            </span>
+          </div>
         ) : (
           stripTagsFromName(entry.name)
         )}

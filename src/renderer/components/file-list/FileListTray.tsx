@@ -1,7 +1,10 @@
+import { useState } from 'react';
 import { useDispatch } from 'react-redux';
+import { useTranslation } from 'react-i18next';
 import type { TFunction } from 'i18next';
-import { IconButton, Tooltip } from '@mui/material';
+import { Box, Drawer, IconButton, Tooltip } from '@mui/material';
 import ChevronLeftIcon from '@mui/icons-material/ChevronLeft';
+import InfoOutlinedIcon from '@mui/icons-material/InfoOutlined';
 
 import { setTrayVisible, setTrayWidth } from '-/reducers/settings';
 import type { DirEntry } from '../../../shared/ipc-types';
@@ -52,6 +55,8 @@ export interface FileListTrayProps {
   readOnly: boolean;
   /** Persisted tray width (`settings.trayWidth`). */
   width: number;
+  /** Available width in this layout, independent of the saved width. */
+  maxWidth?: number;
   handleOpen: (entry: DirEntry) => void;
   onDelete: ListCommands['handleDelete'];
   showNotice: ShowNotice;
@@ -67,10 +72,12 @@ export default function FileListTray({
   thumbCache,
   readOnly,
   width,
+  maxWidth,
   handleOpen,
   onDelete,
   showNotice,
-}: FileListTrayProps) {
+  onClose,
+}: FileListTrayProps & { onClose?: () => void }) {
   const dispatch = useDispatch();
   return (
     <PropertiesTray
@@ -78,11 +85,48 @@ export default function FileListTray({
       thumbCache={thumbCache}
       readOnly={readOnly}
       width={width}
-      onClose={() => dispatch(setTrayVisible(false))}
+      maxWidth={maxWidth}
+      onClose={onClose ?? (() => dispatch(setTrayVisible(false)))}
       onWidthChange={(w) => dispatch(setTrayWidth(w))}
       onOpen={handleOpen}
       onDelete={onDelete}
       onError={(msg) => showNotice(msg)}
     />
+  );
+}
+
+/** Narrow lists keep the full row width until properties are explicitly opened. */
+export function CompactFileListTray(props: FileListTrayProps) {
+  const { t } = useTranslation();
+  const [open, setOpen] = useState(false);
+  const close = () => setOpen(false);
+  return (
+    <>
+      <Tooltip title={t('showProperties')}>
+        <IconButton
+          size="small"
+          data-testid="show-compact-properties"
+          aria-label={t('showProperties')}
+          aria-haspopup="dialog"
+          aria-expanded={open}
+          onClick={() => setOpen(true)}
+          onKeyDown={(event) => event.stopPropagation()}
+          sx={{ width: 30, height: 30 }}
+        >
+          <InfoOutlinedIcon fontSize="small" />
+        </IconButton>
+      </Tooltip>
+      <Drawer
+        anchor="right"
+        open={open}
+        onClose={close}
+        onKeyDown={(event) => event.stopPropagation()}
+        slotProps={{ paper: { role: 'dialog', 'aria-label': t('fileProperties') } }}
+      >
+        <Box sx={{ display: 'flex', flex: 1, minHeight: 0, maxWidth: '100vw' }}>
+          <FileListTray {...props} onClose={close} />
+        </Box>
+      </Drawer>
+    </>
   );
 }
