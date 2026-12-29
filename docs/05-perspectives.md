@@ -13,7 +13,7 @@
 |---|---|---|---|
 | `list` | active | [FileList](../src/renderer/components/FileList.tsx) | 虚拟滚动行列表(react-window v2) |
 | `grid` | active | FileList + GridCell | 卡片网格 |
-| `gallery` | active | GalleryView | 仅 image / video,等高网格 + Lightbox |
+| `gallery` | active | GalleryView | 仅图片和视频，等高网格与灯箱，按媒体顺序选择（§5） |
 | `task` | active | TaskView | 第三档子视图:Kanban / Matrix / Gantt |
 | `calendar` | active | CalendarView | 5 档子视图:month / week / year / agenda / week-timeline(year 另有 tiles / heatmap 两种变体) |
 | `mapique` | active | MapiqueView | Leaflet 地图 + 右侧详情托盘 |
@@ -31,7 +31,7 @@
 
 未识别的字面量走 `undefined`,UI fallback 到全局默认视角(由 `settings.defaultViewMode` 决定)。
 
-每个文件夹的 `viewMode` / `entrySize` 持久化到 `.whale/wsm.json`,切走切回保持;目录加载时经 `migrateViewMode` 自动迁移。
+每个文件夹的 `viewMode` / `entrySize` 持久化到 `.whale/wsm.json`，切走切回时恢复。目录加载时经 `migrateViewMode` 自动迁移。通过搜索或[智能集合](./04-search-index.md#smart-collections)定位原文件时，[目录状态](../src/renderer/hooks/DirectoryContentContextProvider.tsx)保留列表或网格。若记住的是画廊、任务、图谱等视图，本次定位暂用列表，并保留原设置。显式切换视图或离开当前定位后解除临时显示。
 
 写盘失败时界面上的切换照常生效,只是下次进入回到已保存的值:渲染层记一条日志,并在这次挂载里提示一次「无法保存此文件夹的视图偏好。」(`folderMetaWriteFailed`,拖动缩放连着失败也不重复提示)。**只读的拒绝不算失败**:只读位置、只读共享里主进程按「位置只读」拒绝每次都会发生,不提示也不记日志,视图保持到离开这个文件夹([DirectoryContentContextProvider.tsx](../src/renderer/hooks/DirectoryContentContextProvider.tsx) 的 `reportFolderMetaWriteFailure`,判定在 [errors.ts](../src/renderer/services/errors.ts) 的 `isReadOnlyRefusal`)。
 
@@ -187,7 +187,17 @@ Calendar 的共享类型、工具条与五档周期视图位于 [src/renderer/co
 
 ## 5. 拖拽打标一致性
 
-9 个常规文件视角的拖拽打标行为统一:
+### 画廊选区与操作范围
+
+[useVisibleEntries](../src/renderer/components/file-list/useVisibleEntries.ts) 在排序和标签筛选后生成媒体序列。[画廊](../src/renderer/components/GalleryView.tsx)、灯箱、路径查找和区间选择共用这份顺序。滚动到屏幕外的媒体仍在范围内，文档和文件夹不在范围内。
+
+- 单击选中一项。复选框或 Ctrl/Cmd 单击切换单项，Shift 按当前顺序双向扩选。锚点随路径移动，被筛掉后 Shift 单击退化为单选。Ctrl/Cmd+A 选中当前画廊全部媒体，重复按不会清空。
+- 从列表带入的已选文档单独计为隐藏项。属性栏、批量打标、复制、移动、删除、打包和反选以当前视图为限。拖标签到已选瓦片时只作用于选中的媒体。返回列表后，仍在选区内的文档重新显示。
+- 焦点按路径跟随排序与切换视图。方向键移动焦点，空格切换选择，F2 通过对话框重命名聚焦的媒体。图谱仍探索全局标签筛选前的目录数据。
+
+### 各视角拖放
+
+9 个常规文件视角的拖拽打标行为统一如下。
 
 - 从标签库 chip 拖到 entry(行 / 卡片 / tile / node / marker)→ 调 `onDropTag`
 - 单文件 / 多选 / 文件夹三种落点都支持
@@ -199,9 +209,15 @@ Calendar 的共享类型、工具条与五档周期视图位于 [src/renderer/co
 
 工具栏 Sort 控件在 List / Grid / Gallery / Kanban / Matrix / Calendar / Mapique 有效；TagCloud / KnowledgeGraph 不显示 Sort 控件，避免无效入口。排序的 depth-blind 语义与 `compareEntries` 实现见 [docs/08 §5](./08-data-depth.md)。
 
+<a id="list-columns"></a>
+
 ### 6a. 列表列头（`file-list-header/RowColumnLabels`）
 
-列表列头（名称 / 标签 / 大小 / 修改时间）每一列的右缘是一个 6 px 宽的列宽拖拽热区（`data-testid="column-resize-<列>"`，[RowColumnLabels.tsx](../src/renderer/components/file-list-header/RowColumnLabels.tsx)，拖拽逻辑在同目录的 [useColumnResizeGesture.ts](../src/renderer/components/file-list-header/useColumnResizeGesture.ts)）；热区本身透明，用户看到的是它正中 1 px 的分隔线（`data-testid="column-divider-<列>"`，主题 `divider` 色，上下各留 20% 不画）——列边界平时就看得见。指针悬停在这一列上、或这一列正在被拖动时，分隔线换成主题 `primary` 色（120 ms 过渡）；高亮跟的是鼠标事件而不是 pointer 事件，触摸屏点一下不会让它一直亮着。最右一列（按当前显示的列算：修改时间 → 大小 → 名称）的分隔线正好压在表头自己的边缘上，所以只在悬停 / 拖动时出现。列宽的本地预览与一次提交见 [docs/15 P2-10](./15-perf-audit.md)。
+**来源与空间分配**　[递归列表](./08-data-depth.md#2-全局递归深度-viewdepth)在名称下显示相对父目录。[useListSpace](../src/renderer/components/file-list/useListSpace.ts) 测量含属性栏的整个工作区。宽度不足 600 px 时，列头末端的「显示属性」按钮按需打开临时抽屉，列表保留名称和标签。空间足够时，属性栏在右侧展开，拖动与键盘调整都为列表至少留出 340 px。工作区再变宽时恢复已保存的属性栏宽度。
+
+列头和虚拟行采用同一组显示宽度，先为复选框、缩略图、标签和滚动条预留空间，再按需收起修改时间、大小并限制名称宽度。右键菜单勾选的是用户偏好，自动收起列不会修改偏好，也不会打开用户手动隐藏的列。已选数、视图外的选中数及操作入口见[界面布局](./10-ui.md)。
+
+名称、大小、修改时间三列的右缘各有 6 px 宽的拖拽热区（`data-testid="column-resize-<列>"`），标签列自动填充剩余空间。[RowColumnLabels.tsx](../src/renderer/components/file-list-header/RowColumnLabels.tsx) 在热区中间画一条 1 px 分隔线（`data-testid="column-divider-<列>"`），上下各留 20% 空白。鼠标悬停或拖动时，分隔线用 120 ms 从主题 `divider` 色过渡到 `primary` 色。最右侧可调整列的分隔线仅在悬停或拖动时出现。[useColumnResizeGesture.ts](../src/renderer/components/file-list-header/useColumnResizeGesture.ts) 处理拖拽，列宽的本地预览与一次提交见 [docs/15 P2-10](./15-perf-audit.md)。
 
 ## 7. 内置上下文菜单(领域菜单)
 

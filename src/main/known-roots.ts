@@ -233,7 +233,7 @@ async function writeDocument(
 ): Promise<void> {
   await fs.promises.mkdir(path.dirname(file), { recursive: true });
   // Shared tmp + datasync + rename writer: the same durability as every other
-  // persisted document, and stale `.tmp` siblings are swept before each write.
+  // persisted document, with an exclusively created sibling temp.
   await atomicWriteJson(file, payload);
 }
 

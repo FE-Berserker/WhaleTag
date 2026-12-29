@@ -1,4 +1,5 @@
-import { persistRead, persistWrite, persistDelete } from '../persist-storage';
+import { persistRead, persistWrite, persistDelete, waitForReceiptCleanup } from '../persist-storage';
+import { listCollectionReceiptTemps, manageCollectionReceiptTemp } from '../collection-receipt-review';
 import { typedHandle } from './typed';
 
 /**
@@ -15,6 +16,14 @@ import { typedHandle } from './typed';
 
 export function registerPersistHandlers(): void {
   typedHandle('persist:read', (_event, key) => persistRead(key));
+  typedHandle('persist:listReceiptTemps', async () => {
+    await waitForReceiptCleanup();
+    return listCollectionReceiptTemps();
+  });
+  typedHandle('persist:manageReceiptTemp', async (_event, token, action) => {
+    await waitForReceiptCleanup();
+    return manageCollectionReceiptTemp(token, action);
+  });
   typedHandle('persist:write', (_event, key, value) =>
     persistWrite(key, value)
   );

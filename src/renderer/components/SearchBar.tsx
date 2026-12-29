@@ -18,9 +18,6 @@ import {
   IconButton,
   InputAdornment,
   List,
-  ListItemButton,
-  ListItemIcon,
-  ListItemText,
   Popover,
   TextField,
   Tooltip,
@@ -30,16 +27,16 @@ import SearchIcon from '@mui/icons-material/Search';
 import CloseIcon from '@mui/icons-material/Close';
 import TuneIcon from '@mui/icons-material/Tune';
 import ManageSearchIcon from '@mui/icons-material/ManageSearch';
-import FolderIcon from '@mui/icons-material/Folder';
 
-import FileTypeIcon from './FileTypeIcon';
+import SearchResultButton from './SearchResultButton';
 import ErrorBoundary from './ErrorBoundary';
 import type { IndexEntry, FulltextHit } from '../../shared/ipc-types';
 import { RootState } from '-/reducers';
 import { useLocationIndexContext } from '-/hooks/LocationIndexContextProvider';
 import { useCurrentLocationContext } from '-/hooks/CurrentLocationContextProvider';
+import { useShowFileBrowser } from '-/hooks/ExtensionContextProvider';
 import { ipcApi } from '-/services/ipc-api';
-import { isSameOrDescendant, joinPath, parentDir } from '-/services/path-util';
+import { basename, isSameOrDescendant, joinPath, parentDir } from '-/services/path-util';
 import { searchAllFulltext } from '-/services/fulltext-search';
 import { errorMessage } from '-/services/errors';
 import { isImeComposing } from './ime-guard';
@@ -140,6 +137,7 @@ const EMPTY_FULLTEXT_PATHS: string[] = [];
 
 export default function SearchBar() {
   const { t } = useTranslation();
+  const showFileBrowser = useShowFileBrowser();
   const { status, progress, build, search } = useLocationIndexContext();
   const { currentLocation, navigateTo, navigateToInLocation } =
     useCurrentLocationContext();
@@ -147,6 +145,24 @@ export default function SearchBar() {
     (s: RootState) => s.settings?.fulltextPaths ?? EMPTY_FULLTEXT_PATHS
   );
   const locations = useSelector((s: RootState) => s.locations.items);
+  // Full-text results can come from roots outside the active location.
+  // The first matching root wins, as in searchAllFulltext's merge order.
+  const contentSources = useMemo(() => {
+    const roots = fulltextPaths.map((path) => ({
+      path,
+      label: locations.find((location) => location.path === path)?.name || basename(path) || path,
+    }));
+    const labels = new Set<string>();
+    const duplicates = new Set<string>();
+    for (const { label } of roots) {
+      if (labels.has(label)) duplicates.add(label);
+      labels.add(label);
+    }
+    return roots.map(({ path, label }) => ({
+      path,
+      label: duplicates.has(label) ? path : label,
+    }));
+  }, [fulltextPaths, locations]);
 
   const [query, setQuery] = useState('');
   const [results, setResults] = useState<IndexEntry[]>([]);
@@ -281,6 +297,7 @@ export default function SearchBar() {
   const handlePick = (entry: IndexEntry) => {
     if (!currentLocation) return;
     const abs = joinPath(currentLocation.path, entry.path);
+    showFileBrowser();
     if (entry.isDir) navigateTo(abs);
     else navigateTo(parentDir(abs), abs);
     dismissSearch();
@@ -293,6 +310,7 @@ export default function SearchBar() {
     try {
       const loc = locations.find((l) => isSameOrDescendant(l.path, hit.path));
       if (loc) {
+        showFileBrowser();
         navigateToInLocation(loc.id, parentDir(hit.path), hit.path);
       } else {
         await ipcApi.openNative(hit.path);
@@ -455,24 +473,20 @@ export default function SearchBar() {
                 </Typography>
               ) : (
                 <List dense sx={{ maxHeight: 360, overflow: 'auto' }}>
-                  {contentResults.map((hit) => (
-                    <ListItemButton
-                      key={hit.path}
-                      onClick={() => handlePickContent(hit)}
-                    >
-                      <ListItemIcon>
-                        <FileTypeIcon name={hit.name} />
-                      </ListItemIcon>
-                      <ListItemText
-                        primary={hit.name}
-                        secondary={<SnippetWithMarks snippet={hit.snippet} />}
-                        slotProps={{
-                          primary: { noWrap: true },
-                          secondary: { sx: { fontSize: 11 } },
-                        }}
+                  {contentResults.map((hit) => {
+                    const source = contentSources.find((root) => isSameOrDescendant(root.path, hit.path));
+                    return (
+                      <SearchResultButton
+                        key={hit.path}
+                        rootPath={source?.path ?? ''}
+                        rootLabel={source?.label}
+                        path={hit.path}
+                        name={hit.name}
+                        snippet={<SnippetWithMarks snippet={hit.snippet} />}
+                        onPick={() => void handlePickContent(hit)}
                       />
-                    </ListItemButton>
-                  ))}
+                    );
+                  })}
                 </List>
               )}
             </>
@@ -483,22 +497,15 @@ export default function SearchBar() {
           ) : (
             <List dense sx={{ maxHeight: 360, overflow: 'auto' }}>
               {results.map((entry) => (
-                <ListItemButton
+                <SearchResultButton
                   key={entry.path}
-                  onClick={() => handlePick(entry)}
-                >
-                  <ListItemIcon>
-                    {entry.isDir ? <FolderIcon /> : <FileTypeIcon name={entry.name} />}
-                  </ListItemIcon>
-                  <ListItemText
-                    primary={<Highlighted text={entry.name} query={query} />}
-                    secondary={entry.path}
-                    slotProps={{
-                      primary: { noWrap: true },
-                      secondary: { noWrap: true, sx: { fontSize: 11 } },
-                    }}
-                  />
-                </ListItemButton>
+                  rootPath={currentLocation?.path ?? ''}
+                  path={joinPath(currentLocation?.path ?? '', entry.path)}
+                  name={entry.name}
+                  isDir={entry.isDir}
+                  highlightedName={<Highlighted text={entry.name} query={query} />}
+                  onPick={() => handlePick(entry)}
+                />
               ))}
             </List>
           )}

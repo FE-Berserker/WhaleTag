@@ -1,14 +1,19 @@
 import path from 'path';
 import { typedHandle } from './typed';
+import { canEditCollection, refreshCollectionIndex, reviewCollectionTags, verifyCollectionTags } from '../collection-tags';
+import { journalCollectionTags } from '../collection-journal';
 import {
   editDirectoryTags,
   directorySidecars,
   readSidecarsDetailed,
   readSidecardsForPathsDetailed,
   recoverCorruptSidecar,
+  resolveSidecarOwnership,
   writeSidecar,
   writeSidecars,
 } from '../sidecar';
+import { isSafeSidecarName } from '../sidecar-identity';
+import { hasMetaDirSegment } from '../meta-dir';
 import { mapWithConcurrency } from '../concurrency';
 import { readFolderMeta, writeFolderMeta } from '../folder-meta';
 import {
@@ -163,6 +168,13 @@ async function editTags(edits: TagEdit[], workflowValues: string[]): Promise<Tag
 }
 
 export function registerMetaHandlers(): void {
+  typedHandle('collection:canEdit', (_event, rootPath) => canEditCollection(rootPath));
+  typedHandle('collection:editTags', (_event, rootPath, edits, workflowValues, operationId) =>
+    journalCollectionTags(rootPath, edits, workflowValues, operationId));
+  typedHandle('collection:refreshIndex', (_event, rootPath, paths) => refreshCollectionIndex(rootPath, paths));
+  typedHandle('collection:reviewTags', (_event, rootPath, paths) => reviewCollectionTags(rootPath, paths));
+  typedHandle('collection:verifyTags', (_event, rootPath, proofs, pendingIndex) =>
+    verifyCollectionTags(rootPath, proofs, pendingIndex));
   typedHandle('sidecar:editTags', (_event, edits, workflowValues) => editTags(edits, workflowValues));
   // ---- Sidecar metadata (`.whale/<file>.json`) ----
   // H.24 R7: batch-read sidecars for a recursive scan (files spread across
@@ -194,6 +206,28 @@ export function registerMetaHandlers(): void {
       return recoverCorruptSidecar(request);
     }
   );
+
+  typedHandle('sidecar:resolveOwnership', async (_event, request) => {
+    if (
+      typeof request?.dirPath !== 'string' || !path.isAbsolute(request.dirPath) ||
+      hasMetaDirSegment(request.dirPath) ||
+      !isSafeSidecarName(request.sourceName) || !isSafeSidecarName(request.targetName) ||
+      request.sourceName === request.targetName ||
+      typeof request.token !== 'string' || !/^[a-f0-9]{64}$/.test(request.token) ||
+      !isStringList(request.workflowValues)
+    ) {
+      throw new Error('Refused: invalid sidecar ownership confirmation');
+    }
+    const { dirPath, sourceName, targetName } = request;
+    assertWithinAllowedRoot(dirPath);
+    assertWritable(dirPath);
+    // A child may be a separate read-only location or a link outside the parent.
+    const paths = [path.join(dirPath, sourceName), path.join(dirPath, targetName)];
+    for (const filePath of paths) assertSidecarWriteAllowed(filePath);
+    const result = await resolveSidecarOwnership(request);
+    if (result.status === 'resolved') await refreshSidecarIndex(paths);
+    return result;
+  });
 
   typedHandle(
     'sidecar:write',

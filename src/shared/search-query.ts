@@ -9,6 +9,24 @@ export type TagMatch = 'all' | 'any';
 /** Which kinds of entries to include. */
 export type TypeFilter = 'any' | 'files' | 'folders';
 
+/** Collection ordering is applied to all matching rows, before the page limit. */
+export interface AdvancedSearchSort {
+  key: 'name' | 'extension' | 'size' | 'modified';
+  dir: 'asc' | 'desc';
+}
+
+/** Keep only the two supported fields when crossing an untyped boundary. */
+export function checkedAdvancedSearchSort(value: unknown): AdvancedSearchSort {
+  if (value && typeof value === 'object' && !Array.isArray(value)) {
+    const { key, dir } = value as Partial<AdvancedSearchSort>;
+    if ((key === 'name' || key === 'extension' || key === 'size' || key === 'modified') &&
+        (dir === 'asc' || dir === 'desc')) {
+      return { key, dir };
+    }
+  }
+  throw new Error('Refused: invalid advanced search sort');
+}
+
 /**
  * A structured advanced-search query, applied by `index-db.ts advancedQuery`.
  * All fields are ANDed; an unset field (empty string / empty array / null)

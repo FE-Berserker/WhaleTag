@@ -2,13 +2,14 @@
 
 # 04. 搜索与索引
 
-> SQLite FTS5 即时搜索、目录索引、全文索引、高级查询、保存的搜索。
+> SQLite FTS5 即时搜索、目录索引、全文索引、高级查询、保存的搜索与智能集合。
 
 ## 1. 索引层
 
-每个 root 下生成 `<root>/.whale/index.db`(SQLite)。[src/main/index-db.ts](../src/main/index-db.ts):
+每个位置的 SQLite 索引位于 `<root>/.whale/index.db`。[首次写入文件索引](../src/main/index-db.ts)时若缺少 `.whale`，只在现有根目录下创建这一层。创建前与打开 SQLite 前核对元数据路径。位置本身不存在时报错，不会递归补建根目录。检查索引状态不会创建数据库。
 
-- `files` 表:path / name / is_dir / size / mtime / ext / tags(标签文本存在 `tags` 列,没有单独的 sidecar 列;`files_fts` 是 `content='files'` 的外部内容 FTS5 表)
+- `files` 表保存 path、name、is_dir、size、mtime、ext、tags 和可空的 identity。标签文本存在 `tags` 列。`files_fts` 以 `files` 为外部内容表。
+- **文件标识**　[扫描器](../src/main/indexer.ts)用同一次大整数 `lstat` 采集文件状态和[标识](../src/main/sidecar-identity.ts)。全量与定向更新将标识纳入变更判断。同名替换即使保留大小、修改时间和标签，也会更新记录并使旧分页游标失效。旧库可直接查询，首次写入文件索引时补列。链接、缺少可靠身份或读取标签失败的条目不提供可写标识。仅高级搜索分页随结果返回标识，普通搜索与 MCP 接口不返回该字段。
 - `files_fts`:FTS5 virtual table + trigram tokenizer(filename + tags 模糊匹配)。trigram 把一段连续字符(空格也算)当成一个整体短语,所以**多词查询按空白拆词、每词一个短语、词间 AND**(`ftsWords`):`年度 报告` 命中 `2026 年度总结报告.docx`,也可以跨列命中(文件名含"年度"、标签含"报告");任一词不足 3 个字符时 trigram 拆不动,退回整句短语匹配。`fulltext_fts`(unicode61 分词)不拆,仍按整句 MATCH
 - `fulltext_fts`:FTS5 virtual table(全文 snippet)
 - `exif_processed`:已抽 GPS 的文件缓存(防止 N 次扫描重抽)
@@ -46,6 +47,8 @@ loadExifProcessed(rootPath)                 // 查询(IPC `exif:load-processed`)
 
 **侧车读失败不擦标签**:遍历时若某个目录的 `wsd.json` 读不出(损坏 / 权限),`buildIndex` 仍会返回该目录的文件,但每条带 `tagsUnreadable: true`——此时 `tags` 只有文件名里解析出的标签。`ingestFiles` 对带该标记的行**保留数据库里已有的 tags**(`ON CONFLICT ... tags=CASE WHEN @keep_tags THEN files.tags ELSE excluded.tags END`),并且不做"签名未变就跳过"的优化(partial 视图永远算不上未变)。这样一次瞬时读失败不会把位置里的标签从搜索/标签过滤里抹掉;下次读取成功时仍以侧车为准(清空标签会真正清空)。
 
+**改名后的标签归属**　[索引遍历](../src/main/indexer.ts)在全量和增量扫描中按父目录合并读取文件及子目录标签。目录只使用父目录明确保存的标签，文件同时合并文件名内的标签。[待核对](./03-tagging.md#改名与标签归属)属于成功读取，旧名不带有争议的标签，允许数据库清除先前的批准状态。确认合并后对新旧两条路径请求增量刷新。同批发生大小写改名时按实际目录拼写清理旧索引。
+
 **根目录不可读 ≠ 全部删除**：删除 pass 只在 `complete` 时运行。根目录读取失败与子目录一样进入 `unreadable`（`dir === rootPath || !isVanished(error)`），因此网络盘 / 外接盘未挂载时 `complete=false`，不会删除该位置的全部索引行；盘恢复后仍可重建。
 
 ## 3. 即时搜索(UI 行为)
@@ -53,7 +56,8 @@ loadExifProcessed(rootPath)                 // 查询(IPC `exif:load-processed`)
 - 顶部 SearchBar:输入关键字(文件名 + 标签)模糊匹配,**Enter 触发**(`SQLite FTS5 trigram`),非逐键;空白分隔的多个词**每个都要出现**,顺序不限,可以分别落在文件名和标签里(§1 `ftsWords`)
 - 修改输入、清空、按 Esc、关闭结果弹层、切换搜索模式或位置、更改全文搜索目录、打开高级搜索时，[SearchBar](../src/renderer/components/SearchBar.tsx) 立即使在途请求失效，并清除本次查询的忙碌和错误状态。后台查询可能继续执行，旧请求的成功或失败都不能重新打开弹层。只有当前查询的结果可以触发后续导航。
 - 普通搜索与高级搜索都直接进入命中的文件夹。点击文件会进入其父目录，并按完整路径[定位结果](../src/renderer/components/file-list/useSearchResultReveal.ts)。全文搜索可跨位置定位，未配置位置的结果沿用系统打开方式。
-- 列表与网格等目录加载完成后滚动、选中并聚焦。重复点击同一文件可以再次定位。刷新和前进、后退不重复选中。筛选隐藏、目录截断、文件不可见或视图不支持定位时，提示原因并提供系统文件管理器定位按钮。
+- 三种搜索统一使用 [SearchResultButton](../src/renderer/components/SearchResultButton.tsx)。标题显示文件名，副标题显示相对索引根的父目录，直属项显示 `.`。长目录优先保留右端。按钮的悬停提示和读屏名称均为完整路径。全文搜索还显示所属位置名称或索引根名称，名称相同时改用根路径。正文命中片段保留高亮和读屏说明。
+- 三种搜索在应用内导航前均[显示文件浏览区](../src/renderer/hooks/ExtensionContextProvider.tsx)，保留编辑器标签和草稿。文件定位优先沿用列表或网格，其他目录视图[临时显示列表](./05-perspectives.md)。等目录加载完成后滚动、选中并聚焦。重复点击同一文件可以再次定位。刷新和前进、后退不重复选中。筛选隐藏、目录截断或文件不可见时，提示原因并提供系统文件管理器定位按钮。
 - 文件名 / 标签命中的结果行 = 文件类型图标 + 高亮名称 + 路径;snippet 只出现在全文结果行
 
 ## 4. 全文搜索
@@ -66,6 +70,22 @@ loadExifProcessed(rootPath)                 // 查询(IPC `exif:load-processed`)
 - **设置页新添加的路径保持「构建中」**:全文路径清单刷新状态时只丢弃已不在列表里的条目,仍存在的条目原样保留;刚加入的路径在构建返回前不会被刷新抹掉状态(见 [advanced.tsx](../src/renderer/components/settings/advanced.tsx) 的 `FulltextSettings`)。
 
 ## 5. 高级查询
+
+### 结果范围
+
+[分页接口](../src/shared/ipc-types.ts) `window.whale.advancedIndexPage(rootPath, q, cursor?, sort?)` 将排序与搜索条件分开传递。第一页省略游标，指定排序时传入 `undefined` 占位。继续加载时传回同一查询、同一排序和上一页的 `nextCursor`。[主进程](../src/main/ipc/search-index.ts)校验位置根、游标格式和排序参数，把 `index:advancedPage` 转给索引 worker。
+
+**全结果排序**　[AdvancedSearchSort](../src/shared/search-query.ts) 的 `key` 支持 `name`、`extension`、`size` 和 `modified`，分别映射到固定列 `name`、`ext`、`size` 和 `mtime`。`dir` 只接受 `asc` 或 `desc`。省略排序时按名称升序。文件夹始终在前，仅所选列随方向反转。值相同时按名称升序，同名项再按 `rowid` 升序。名称与扩展名采用 SQLite 的 BINARY 顺序。
+
+[SQLite 查询](../src/main/index-db.ts)对所有匹配项应用同一排序后再取页，每次最多向 worker 返回 301 行，第 301 行只用于判断是否还有结果，无需另查总数。`AdvancedSearchPage` 返回最多 300 个 `entries`。有后续时 `hasMore` 为真，游标取自本页最后一条返回记录。最后一页的游标为空。
+
+**跨页比较**　游标只携带行号和版本。续查时按行号读回锚点。在同一类型内，升序取所选列值更大的行，降序取更小的行。列值相同时沿用名称和行号的升序规则。锚点是文件夹时还要包含所有满足条件的文件。标签索引和普通扫描使用同一规则。
+
+**游标失效**　每页在短读事务中核对游标并读取结果，用户浏览期间不保持事务。游标版本绑定当前连接的文件索引版本、SQLite `data_version`、目录范围、查询条件、排序字段、方向和最后一行的行号。切换排序需从第一页开始。每批文件增删改提交后，当前连接的文件索引版本失效。无变化的扫描、同连接的 EXIF 和全文元数据写入不会重置分页。连接重开、worker 重启和其他连接的提交会使旧游标失效，其他连接仅修改元数据时也可能要求刷新。锚点消失或版本不匹配时，返回 `indexChanged: true`、空结果与空游标。对话框清除已加载的旧页，提示用户从第一页刷新。
+
+保存搜索沿用同一分页流程，游标只用于当前查询。提醒等原有调用方继续使用 `index:advanced`，按默认顺序返回最多 300 个条目的数组。MCP 沿用该接口，子目录范围仍在截取前生效。
+
+### 查询条件
 
 [src/renderer/components/AdvancedSearchDialog.tsx](../src/renderer/components/AdvancedSearchDialog.tsx) 按 **SearchQuery** 类型([src/shared/search-query.ts](../src/shared/search-query.ts))组合:
 
@@ -82,15 +102,34 @@ loadExifProcessed(rootPath)                 // 查询(IPC `exif:load-processed`)
 - 每个可查标签(非空且不含空格)用 `LIMIT N+1` 的 `count` 探测候选数,任何探测都不会读过上界。候选数不大时改为「`file_tags` 按主键取候选路径 → 逐个按主键回 `files` 查行」:`all` 取最稀有的那个标签驱动(探测上界随之收紧),`any` 要求全部标签可查且各集合之和也在上限内(重复给出的标签只算一个集合)。
 - 上限 `TAG_DRIVE_LIMIT = 4000`。驱动成本只跟候选数有关(约 0.4 µs/行),全表扫描最好情况约 0.27 µs/行、最坏走完整张表。实测(20 万行,真实 `advancedQuery`,箭头为「改动前 → 改动后」):100 候选 53 ms → 0.11 ms,2000:6.1 → 1.0 ms,4000:3.2 → 1.9 ms;超过上限的标签保持原查询,只多一次有界探测(8000 候选:1.7 → 1.9 ms)。所以上限取 4000:命中稀疏时省下最多约 50 ms,命中全排在排序索引最前面(扫描的最好情况,4000 候选约 1.1 ms)时最多慢不到 1 ms。
 - 驱动查询**保留原 WHERE 的全部条件**(含标签 LIKE 本身),候选集只需是超集:两种计划返回同一批行;`file_tags` 里残留的过期行会被 WHERE 滤掉,只有缺行才会让结果变少(触发器与 `files` 的写入在同一事务里;`files` 的写路径只有一处 upsert 和两处按路径删除,更新触发器同时盯着 `tags` 与 `path`,以后即使出现就地改路径也不会留下旧行)。写成 `path IN (子查询)` 时优化器会把它翻回 `files` 的扫描(42.8 ms,驱动写法 0.026 ms),所以用 `CROSS JOIN` 钉住循环顺序。
-- `ORDER BY is_dir DESC, name, rowid`:末尾的 `rowid` 让同名条目(不同文件夹里的同名文件)固定按写入顺序排列。两种计划访问 `files` 的顺序不同,没有它时 `ADV_LIMIT` 的截断可能落在并列组的不同行上;`files_dir_name` 对相等键本来就按 rowid 排,执行计划与耗时不变。
+- 默认顺序 `ORDER BY is_dir DESC, name, rowid` 可利用 `files_dir_name` 索引。其他排序可能需要 SQLite 临时排序。两种计划访问 `files` 的顺序不同，所有排序都以 `rowid` 收尾，确保并列组在同一位置分页。
 - 不驱动的情形:无标签;标签含空格(`"a b"` 对 LIKE 的含义是「token a 和 b 相邻」——可能是两个相邻的标签,也可能是一个带空格的标签,而 `file_tags` 只有逐 token 的行,查不了这一对;`all` 下只要另有一个可查标签即可驱动,`any` 下则必须全部可查);候选过多;标签索引建不出来。
 
-## 6. 保存的搜索
+<a id="smart-collections"></a>
 
-[src/renderer/reducers/savedsearches.ts](../src/renderer/reducers/savedsearches.ts):
+## 6. 保存的搜索与智能集合
 
-- state 形状是 `savedsearches: { items: SavedSearch[] }`,整个 slice 走 redux-persist
-- Save / 调用 / 列表管理 UI
+[高级搜索](../src/renderer/components/AdvancedSearchDialog.tsx)提供两种保存方式，共用 [SearchQuery](../src/shared/search-query.ts)。空条件不能固定。
+
+| 操作 | 保存内容 | 再次打开 |
+|---|---|---|
+| 保存搜索 | 名称和条件，存放在 `savedsearches.items` | 在高级搜索中点选，使用当时打开的位置 |
+| 固定为智能集合 | 名称、条件、位置 ID 与根路径、视图和排序，存放在 `savedsearches.collections` | 在侧栏的「智能集合」中点选，核对绑定后在指定位置重新查询 |
+
+- [持久化](../src/renderer/reducers/savedsearches.ts)复用 redux-persist 通道。旧配置可缺少 `collections` 和 `collectionRecovery`。普通保存搜索与集合分别增删。集合定义不缓存命中项、分页游标、选区或打开状态。缺少必要字段、条件损坏和重复 ID 的后续条目不进入可用列表。
+- **待处理记录**　`savedsearches.collectionRecovery` 按集合 ID、位置 ID 和根路径匹配，每个集合最多一批。写入前记录操作编号，重启时[合并主进程回执](./02-file-io.md#collection-receipt)。[恢复校验](../src/renderer/domain/collection-recovery.ts)排除重复批次、缺失标识的失败项、越界或重复路径、相互冲突的标签操作。失败项保留原文件快照、错误和增删意图。成功项只计数，待刷新或回执不明的路径没有可重试操作。全部解决、删除集合、移除位置、位置改路径或重新绑定后清除对应记录。
+- **旧索引自动补全**　[集合分页](../src/main/collection-page.ts)从查询命中中提取缺少标识的路径，每页最多 300 条。主进程筛选本机可写路径，工作进程在该位置的写队列中重新读取文件类型、大小、修改时间、标识和标签。只读[标签归属](../src/main/sidecar.ts)检查遇到冲突时跳过，补全不迁移或改写标签，也不递归扫描命中目录。[SQLite 事务](../src/main/index-db.ts)只更新仍然缺少标识的原有行，避免覆盖其他进程新写入的快照。未核实项继续可浏览，禁止打标。
+- **补全后分页**　首页变更后重新查询一次，使用新命中、排序和游标。续页补全改变索引时，[集合窗口](../src/renderer/components/collection/useCollectionPage.ts)丢弃旧页与选区，从第一页重新加载到原范围加当前页，最多自动重启两次。若仍在变化，提示用户手动刷新。其他索引变更继续沿用普通游标失效提示。
+- **浏览**　固定时记录目录当前排序，画廊记录为画廊，其他视图记录为列表。点击集合按需打开[集合窗口](../src/renderer/components/collection/CollectionDialog.tsx)。列表显示已加载的全部命中，画廊从同一批结果中筛出图片和视频。两者共用已加载页、路径选区和焦点，不改文件夹的 `wsm.json`。通过「搜索条件」打开独立高级搜索表单，可调整条件另存，原集合和普通搜索草稿保持不变。
+- **批量编辑后**　[主进程](../src/main/collection-tags.ts)只对已提交路径调用定向索引刷新，并检查绑定位置的刷新结果。[集合窗口](../src/renderer/components/collection/useCollectionPage.ts)丢弃旧游标，从首条重新执行同一查询和排序，恢复之前加载的结果范围或在到达末页时停止。不再匹配的条目自动移出，仍匹配的条目按新结果显示。失败详情独立于当前页面。 若[索引工作进程](../src/main/index-worker.ts)无法读取部分路径或标签，会回报 `incomplete`，由[写后同步](../src/main/index-write-sync.ts)记录为刷新失败。
+- **重启核对**　[核对请求](../src/main/collection-tags.ts)只为提交摘要匹配的路径和回执中明确已保存但待刷新的路径调用 `index:refreshPaths`。`collectionOnly: 'verify'` 在位置写队列中每批最多处理 300 条，只更新本次成功读取的行，不递归、不清理缺失的子树、不迁移标签、不创建缺失的索引。部分成功时只保留尚未同步的路径。已打开的集合按原查询和排序重载。
+- **手动刷新**　[回执提示](../src/renderer/components/collection/CollectionTagFeedback.tsx)提供「刷新索引」。已有凭据或待同步的路径走 `collection:refreshIndex`。缺少凭据的旧项走定向刷新，只重读指定路径，不展开目录或迁移标签，仍保留待办。索引已删除时需先从工具栏重新构建。
+- **旧记录核对**　[按页读取](../src/main/collection-tags.ts)使用 `collection:reviewTags`，一次最多 20 条。按完整路径读取当前文件标识、类型、大小、修改时间和有效标签，不依赖当前查询是否命中。用户[确认单项](../src/renderer/components/collection/useCollectionTags.ts)时先定向刷新该路径，再重新读取并比对展示时的快照。对象或标签发生变化、索引未能刷新、核对期间记录被替换时保留待办。人工确认不增加历史写入成功数，也不产生重试。
+- **排序和分页**　按名称、类型（扩展名）、大小或修改时间升降序时，索引对全部匹配项排序，目录在前。[分页请求](../src/renderer/components/collection/useCollectionPage.ts)从首条重新开始，清空旧选区并忽略旧请求的响应。切换展示方式和更改排序只更新当前集合的展示偏好。继续加载沿用[查询游标](#结果范围)，保留已加载项和选区。续页请求失败可重试，游标失效则清空旧页并提示刷新。
+- **定位**　[集合会话](../src/renderer/hooks/SmartCollectionContext.tsx)按完整路径在父目录选中目标，文件夹也在父目录高亮。先显示文件浏览区并清除当前标签筛选。若目录的原视图不支持定位，临时使用列表。扩展标签及未保存的修改留在原窗口内，可点标签返回。
+- **位置核对**　[侧栏](../src/renderer/components/SmartCollectionList.tsx)要求位置 ID 与根路径同时匹配，等待位置注册完成后再[检查可用性](./13-security.md#collection-root)。移除后再添加同路径、同一 ID 改路径、目录不可用都需要用户处理。恢复连接后可再次打开，也可在「重新关联位置」中明确选择已注册的位置，确认后再点集合。没有自动选定的替代位置。
+- **索引状态**　每次加载核对绑定目录可用性与 `indexStatus.exists`。未建索引时提示从工具栏构建，已有空索引正常查询并显示无结果。位置不可用、查询出错和画廊暂无媒体分别提示。切换位置或关闭入口后，迟到的响应不能重新打开集合。
+- **恢复与删除**　启动时恢复侧栏条目和待处理数，点击才加载结果。确认删除集合会移除定义和对应的待处理记录，文件、标签和普通保存搜索均保留。关闭「设置 → 通用 → 智能集合」会隐藏固定按钮和侧栏入口，重新开启后恢复。
 
 ## 7. 文本抽取
 

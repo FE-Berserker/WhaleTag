@@ -1,92 +1,49 @@
 import path from 'path';
+import { randomBytes } from 'crypto';
 import { promises as fsp } from 'fs';
 import { canonicalPathKey } from './path-fold';
 
 /**
- * Monotonic counter making each temp filename unique within this process. Two
- * concurrent writes to the SAME target would otherwise share `${target}.${pid}.tmp`
- * (same pid), and the first rename would leave the second renaming a vanished
- * temp (ENOENT). The counter gives every in-flight write its own temp file.
+ * Independent hosts and worker threads can share a PID and counter. Use a
+ * fresh name for every write and create it exclusively, even after a crash.
+ * Keep the basename short even when the target fills a filesystem component.
  */
-let tmpCounter = 0;
-function tmpPathFor(filePath: string): string {
-  tmpCounter += 1;
-  return `${filePath}.${process.pid}.${tmpCounter}.tmp`;
+function tmpPathFor(filePath: string, receipt: boolean): string {
+  const nonce = randomBytes(16).toString('hex');
+  const key = path.basename(filePath, '.json');
+  if (receipt && !/^collection-[0-9a-f]{32}$/.test(key)) throw new Error('Invalid receipt target');
+  const owner = receipt ? `${key}-${process.pid}-` : '';
+  return path.join(path.dirname(filePath), `.whale-${owner}${nonce}.tmp`);
 }
-
-/**
- * Targets whose stale temps have already been swept this session. The sweep
- * `readdir`s the whole target directory (expensive in high-cardinality dirs
- * like `.whale/thumbs/`), and atomic writes are extremely frequent (every
- * sidecar / index / thumbnail / folder-meta write) — so re-sweeping the same
- * target on every write is O(n) per write, O(n²) over n thumbnails. Stale temps
- * only arise from actual crashes (a normal write renames/removes its own temp),
- * and a lingering temp from a LATER crash has a unique name (pid + counter) and
- * can't collide with future writes — it just waits for the next session's first
- * sweep. So memoizing per-target is safe.
- */
-const sweptTargets = new Set<string>();
-const sweptDirectories = new Set<string>();
-/** Live temps in this process must survive another target's directory sweep. */
-const activeTemps = new Set<string>();
 
 /** Serialize writes per canonical target; unrelated targets still run in parallel. */
 const pendingWrites = new Map<string, Promise<void>>();
 
 /**
- * `pendingWrites` / `sweptTargets` are keyed by {@link canonicalPathKey}: one
- * key per target regardless of `.`/separator/case spelling or symlink alias.
+ * Only a failed write in this module proves its temp is no longer in flight.
+ * A paused writer may have closed its descriptor before rename. Neither a
+ * legacy PID/counter nor a local PID probe identifies its owner on a share.
+ * Leave untracked files (including crash leftovers) alone. This also avoids
+ * scanning a potentially huge thumbnail directory on the normal write path.
  */
+type FailedTemp = { tmp: string; identity: string };
+const failedCleanups = new Map<string, Set<FailedTemp>>();
 
-/**
- * Removes stale temp files left by previous crashed writes of the same target.
- * The caller serializes same-target writes, so every matching temp here is from
- * an earlier crash rather than another in-flight write in this process.
- */
-async function removeStaleTempsFor(
-  filePath: string,
-  scope: 'target' | 'directory'
-): Promise<void> {
-  const dir = path.dirname(filePath);
-  // A thumbnail batch shares the directory sweep. Avoid resolving each
-  // not-yet-created output (and its parent) again for the unused target key.
-  const directory = scope === 'directory';
-  const swept = directory ? sweptDirectories : sweptTargets;
-  const key = canonicalPathKey(directory ? dir : filePath);
-  if (swept.has(key)) return;
-  const base = path.basename(filePath);
+async function removeFailedTemp(key: string, tmp: string, expected?: string): Promise<void> {
+  // On a delayed retry the name could have been reused, or its parent
+  // redirected. Refuse to retry if the file changed or has no stable ID.
+  const stat = await fsp.lstat(tmp, { bigint: true }).catch(() => null);
+  if (!stat?.isFile()) return;
+  const identity = `${stat.dev}:${stat.ino}:${stat.birthtimeNs}:${stat.mtimeNs}:${stat.size}`;
+  if (expected !== undefined && expected !== identity) return;
   try {
-    const entries = await fsp.readdir(dir);
-    await Promise.all(
-      entries
-        .filter((entry) => {
-          if (scope === 'directory') {
-            const match = /^(.*)\.(\d+)\.\d+\.tmp$/.exec(entry);
-            if (!match) return false;
-            const tempPath = path.join(dir, entry);
-            if (activeTemps.has(canonicalPathKey(tempPath))) return false;
-            const pid = Number(match[2]);
-            if (pid === process.pid) return true;
-            try {
-              process.kill(pid, 0);
-              return false; // A live app instance may still be writing this temp.
-            } catch (error) {
-              // EPERM also means a process exists; only ESRCH proves it is gone.
-              return (error as NodeJS.ErrnoException).code === 'ESRCH';
-            }
-          }
-          if (!entry.startsWith(`${base}.`)) return false;
-          // Match only `${target}.${pid}.${counter}.tmp`. A plain prefix +
-          // suffix check would also treat `foo.jpg.123.1.tmp` as a stale temp
-          // for target `foo` and could delete that other target's live write.
-          return /^\d+\.\d+\.tmp$/.test(entry.slice(base.length + 1));
-        })
-        .map((entry) => fsp.rm(path.join(dir, entry), { force: true }))
-    );
-    swept.add(key);
+    await fsp.rm(tmp, { force: true });
   } catch {
-    // Directory may not exist or be unreadable; ignore. The actual write will
-    // surface any real permission problem.
+    // Preserve the write error and retry this exact file on a later write.
+    if (stat.ino === 0n) return;
+    const temps = failedCleanups.get(key) ?? new Set<FailedTemp>();
+    temps.add({ tmp, identity });
+    failedCleanups.set(key, temps);
   }
 }
 
@@ -110,13 +67,15 @@ export interface AtomicWriteOptions {
    * Windows ignores the mode; the option is a no-op there.
    */
   mode?: number;
+  /** Only for the local collection journal. Its startup cleanup can tie
+   * even an interrupted write to a specific operation and owner process. */
+  collectionReceipt?: boolean;
   /**
-   * High-cardinality cache directories (thumbnails) can sweep all dead temps
-   * once per session instead of rescanning the directory for every new target.
-   * Ordinary document writes retain the narrower target-only sweep.
+   * Retry failed temp removals for this target or, for thumbnails, across
+   * this cache directory. Both scopes act only on our own failed writes.
    */
   sweepScope?: 'target' | 'directory';
-  /** Synchronous final guard, run with no intervening await before rename. */
+  /** Synchronous final guard before every rename attempt, including retries. */
   beforePublish?: (filePath: string) => void;
 }
 
@@ -140,8 +99,13 @@ function isTransientRenameError(error: NodeJS.ErrnoException): boolean {
   return error.code === 'EPERM' || error.code === 'EBUSY' || error.code === 'EACCES';
 }
 
-async function renameWithRetry(tmp: string, filePath: string): Promise<void> {
+async function renameWithRetry(
+  tmp: string, filePath: string, beforePublish: AtomicWriteOptions['beforePublish']
+): Promise<void> {
   for (let attempt = 0; ; attempt += 1) {
+    // A replacement or permission change can occur during the backoff.
+    // Guard failures are definitive, even if their code resembles a busy file.
+    beforePublish?.(filePath);
     try {
       await fsp.rename(tmp, filePath);
       return;
@@ -161,16 +125,22 @@ async function renameWithRetry(tmp: string, filePath: string): Promise<void> {
 
 async function atomicWriteNow(
   filePath: string,
+  targetKey: string,
   write: (fd: fsp.FileHandle) => Promise<void>,
   options: AtomicWriteOptions
 ): Promise<void> {
-  const tmp = tmpPathFor(filePath);
-  const tmpKey = canonicalPathKey(tmp);
-  activeTemps.add(tmpKey);
-  let fd: fsp.FileHandle | undefined;
+  const key = options.sweepScope === 'directory' ? path.dirname(targetKey) : targetKey;
+  const pending = failedCleanups.get(key);
+  if (pending) {
+    // Claim this batch before awaiting. Concurrent thumbnails must not retry
+    // the same cleanup or lose new failures while it is in progress.
+    failedCleanups.delete(key);
+    await Promise.all(Array.from(pending, ({ tmp, identity }) => removeFailedTemp(key, tmp, identity)));
+  }
+  const tmp = tmpPathFor(filePath, options.collectionReceipt === true);
+  // An exclusive open failure conveys no ownership. Never remove that path.
+  let fd: fsp.FileHandle | undefined = await fsp.open(tmp, 'wx', options.mode);
   try {
-    await removeStaleTempsFor(filePath, options.sweepScope ?? 'target');
-    fd = await fsp.open(tmp, 'w', options.mode);
     await write(fd);
     if (options.mode !== undefined) {
       // Harden the same open descriptor before publishing the temp file. A
@@ -181,33 +151,18 @@ async function atomicWriteNow(
     await fd.datasync();
     await fd.close();
     fd = undefined;
-    options.beforePublish?.(filePath);
-    await renameWithRetry(tmp, filePath);
+    await renameWithRetry(tmp, filePath, options.beforePublish);
   } catch (e) {
     if (fd) {
       await fd.close().catch(() => undefined);
     }
-    const removed = await fsp.rm(tmp, { force: true }).then(
-      () => true,
-      () => false
-    );
-    if (!removed) {
-      // The temp outlives this write. The stale-temp sweep runs once per
-      // target (or directory) per session and has already run, so forget that
-      // it did: the next write here sweeps again and picks this one up.
-      const scope = options.sweepScope ?? 'target';
-      const swept = scope === 'directory' ? sweptDirectories : sweptTargets;
-      swept.delete(canonicalPathKey(scope === 'directory' ? path.dirname(filePath) : filePath));
-    }
+    await removeFailedTemp(key, tmp);
     throw e;
-  } finally {
-    activeTemps.delete(tmpKey);
   }
 }
 
 /**
- * Queue writes to the same target. Besides keeping the stale-temp sweep away
- * from live temp files, this avoids Windows EPERM when two renames race to
+ * Queue writes to the same target to avoid Windows EPERM when two renames race to
  * replace one destination. A failed write does not poison the next queued one.
  */
 async function atomicWrite(
@@ -219,7 +174,7 @@ async function atomicWrite(
   const previous = pendingWrites.get(key) ?? Promise.resolve();
   const run = previous
     .catch(() => undefined)
-    .then(() => atomicWriteNow(filePath, write, options));
+    .then(() => atomicWriteNow(filePath, key, write, options));
   pendingWrites.set(key, run);
   try {
     await run;

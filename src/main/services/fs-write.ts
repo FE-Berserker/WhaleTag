@@ -19,7 +19,7 @@ import { shell } from 'electron';
 import { execFile, type ExecFileOptions } from 'child_process';
 import { nextAvailableName } from '../../shared/dedupe-name';
 import { TRASH_UNAVAILABLE } from '../../shared/trash';
-import { removeSidecar, moveSidecar, copySidecar } from '../sidecar';
+import { assertNoPendingOwnership, removeSidecar, moveSidecar, copySidecar } from '../sidecar';
 import { removeThumbnail, moveThumbnail, copyThumbnail } from '../thumbnail';
 import { invalidateRecursiveScan } from '../recursive-cache';
 import { atomicWriteBytes, atomicWriteText } from '../atomic-write';
@@ -190,6 +190,7 @@ export function assertDeletable(targetPath: string): void {
 
 export async function deletePath(targetPath: string, useTrash = true): Promise<void> {
   assertDeletable(targetPath);
+  await assertNoPendingOwnership(targetPath);
   // App-internal metadata (sidecar entry + thumbnail) is removed best-effort —
   // it need not be recoverable the way user data is. Failures are logged (a
   // stale sidecar would otherwise resurrect tags for a deleted path on the
@@ -662,6 +663,7 @@ export async function renameEntry(oldPath: string, newPath: string): Promise<voi
   // contents just as much as deleting would — refuse both ends.
   assertWritable(oldPath);
   assertWritable(newPath);
+  if (path.dirname(oldPath) !== path.dirname(newPath)) await assertNoPendingOwnership(oldPath);
   // Serialize check+rename per destination folder: two concurrent renames into
   // the same folder could both pass the exists check and the loser would be
   // silently replaced (the renderer batches, and MCP clients parallelize calls).
@@ -710,6 +712,7 @@ export async function moveEntry(oldPath: string, newPath: string): Promise<void>
   // Moving is a write on both sides — see renameEntry.
   assertWritable(oldPath);
   assertWritable(newPath);
+  if (path.dirname(oldPath) !== path.dirname(newPath)) await assertNoPendingOwnership(oldPath);
   // Check+move is serialized per destination folder — see renameEntry.
   await withLock(path.dirname(newPath), async () => {
     if (existsSync(newPath)) {

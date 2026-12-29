@@ -19,9 +19,9 @@
  * Trigger: first non-empty `fs:setAllowedRoots` push (`triggerStartupMigration`
  * below) — main-process bootstrap runs before the renderer mounts, so the
  * root set is always still empty there (the original bootstrap-time call
- * silently never ran; see docs/09-known-issues.md §24). Per-file writes are
- * wrapped in `withLock` + `atomicWriteJson`; one file's failure does not
- * abort the rest of the migration.
+ * silently never ran; see docs/09-known-issues.md §24). Each migration uses
+ * the corresponding writer's lock and `atomicWriteJson`. One file's failure
+ * does not abort the rest of the migration.
  *
  * Idempotency: a second pass over an already-migrated file finds nothing to
  * change — the prefix-strip regex doesn't match the bare form, the exclusion
@@ -41,6 +41,7 @@ import { META_DIR, FOLDER_SIDECAR_FILE, FOLDER_META_FILE, MIGRATION_STATE_FILE }
 import { atomicWriteJson } from './atomic-write';
 import { logInfo } from './log';
 import { withLock } from './dir-lock';
+import { withSidecarWriteLock } from './sidecar-lock';
 import { isReadOnlyPath } from './allowed-roots';
 import { assertRealMetaPath } from './meta-dir';
 import {
@@ -150,6 +151,8 @@ interface FileMigrationReport {
   scanned: number;
   migrated: number;
   backups: number;
+  /** Retry the first-pass backup if a sidecar writer was still busy. */
+  deferred?: boolean;
   errors: { path: string; message: string }[];
 }
 
@@ -197,7 +200,7 @@ async function migrateSidecarFile(
     // lock, so a snapshot read before acquiring it can be stale by the time
     // we write — and the atomic write below replaces the whole file, silently
     // dropping tags the user applied while the migration was queued.
-    await withLock(path.dirname(dir), async () => {
+    await withSidecarWriteLock(path.dirname(dir), async () => {
       const raw = await fsp.readFile(filePath, 'utf-8');
       let parsed: unknown;
       try {
@@ -245,6 +248,7 @@ async function migrateSidecarFile(
       report.migrated += 1;
     });
   } catch (err) {
+    report.deferred = (err as NodeJS.ErrnoException).code === 'EBUSY';
     report.errors.push({
       path: filePath,
       message: (err as Error).message,
@@ -338,6 +342,7 @@ export async function runMigration(
     if (isReadOnlyPath(root)) continue;
     const flag = await readMigrationState(root);
     let rootWalked = false;
+    let deferred = false;
     for await (const dir of walkDirs(root)) {
       if (dir === root) rootWalked = true;
       const wsdPath = path.join(dir, META_DIR, FOLDER_SIDECAR_FILE);
@@ -346,6 +351,7 @@ export async function runMigration(
         migrateIfPresent(wsdPath, () => migrateSidecarFile(wsdPath, flag)),
         migrateIfPresent(wsmPath, () => migrateFolderMetaFile(wsmPath, flag)),
       ]);
+      if (wsd?.deferred) deferred = true;
       for (const rep of [wsd, wsm].filter(Boolean) as FileMigrationReport[]) {
         result.totalScanned += rep.scanned;
         result.totalMigrated += rep.migrated;
@@ -356,7 +362,9 @@ export async function runMigration(
     }
     // An unreachable root (offline drive, removed folder) has nothing to
     // migrate. Do not write its flag: that would re-create the folder.
-    if (!rootWalked) continue;
+    // Marking a timed-out first pass as complete would skip the backup
+    // when a later run first gets to read the contended sidecar.
+    if (!rootWalked || deferred) continue;
     // After the first pass over this root, persist the flag so subsequent
     // runs skip the backup. Even an all-skipped pass is fine to mark — the
     // next run will also skip the backup (idempotent).

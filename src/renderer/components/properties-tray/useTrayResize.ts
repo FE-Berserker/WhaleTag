@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useLayoutEffect, useRef, useState } from 'react';
 
 export const MIN_WIDTH = 260;
 export const MAX_WIDTH = 600;
@@ -12,10 +12,13 @@ export const RESIZE_KEYBOARD_STEP = 10;
  */
 export function useTrayResize({
   width,
+  maxWidth = MAX_WIDTH,
   onWidthChange,
 }: {
   /** The caller's persisted width; clamped to [MIN_WIDTH, MAX_WIDTH]. */
   width: number;
+  /** Temporary workspace constraint. Never persist it on a viewport resize. */
+  maxWidth?: number;
   /** Receives the final width once per pointer gesture, or once per key press. */
   onWidthChange: (width: number) => void;
 }) {
@@ -35,17 +38,20 @@ export function useTrayResize({
   // Guard against persisted widths from before MIN_WIDTH/MAX_WIDTH existed or
   // any out-of-band state. During a drag only the local preview changes; the
   // caller's persisted setting is committed once on pointerup.
-  const effectiveWidth = Math.max(MIN_WIDTH, Math.min(MAX_WIDTH, width));
-  const displayedWidth = previewWidth ?? effectiveWidth;
+  const widthLimit = Math.min(MAX_WIDTH, Math.max(MIN_WIDTH, maxWidth));
+  const clamp = useCallback(
+    (value: number) => Math.max(MIN_WIDTH, Math.min(widthLimit, value)),
+    [widthLimit]
+  );
+  const effectiveWidth = clamp(width);
+  const displayedWidth = clamp(previewWidth ?? width);
 
   const previewResize = useCallback((e: React.PointerEvent<HTMLElement>) => {
     const drag = resizingRef.current;
     if (!drag || drag.pointerId !== e.pointerId) return;
     const delta = drag.startX - e.clientX;
-    setPreviewWidth(
-      Math.max(MIN_WIDTH, Math.min(MAX_WIDTH, drag.startWidth + delta))
-    );
-  }, []);
+    setPreviewWidth(clamp(drag.startWidth + delta));
+  }, [clamp]);
 
   const finishResize = useCallback(
     (
@@ -56,10 +62,7 @@ export function useTrayResize({
       const drag = resizingRef.current;
       if (!drag || drag.pointerId !== e.pointerId) return;
       const delta = drag.startX - e.clientX;
-      const finalWidth = Math.max(
-        MIN_WIDTH,
-        Math.min(MAX_WIDTH, drag.startWidth + delta)
-      );
+      const finalWidth = clamp(drag.startWidth + delta);
       if (drag.fallbackListeners) {
         window.removeEventListener(
           'pointerup',
@@ -84,7 +87,7 @@ export function useTrayResize({
         onWidthChange(finalWidth);
       }
     },
-    [onWidthChange]
+    [clamp, onWidthChange]
   );
 
   const startResize = useCallback(
@@ -117,6 +120,8 @@ export function useTrayResize({
 
   const handleResizeKeyDown = useCallback(
     (e: React.KeyboardEvent<HTMLElement>) => {
+      // Let MUI handle Escape when this separator is inside the compact drawer.
+      if (e.key === 'Escape' && e.currentTarget.closest('[role="dialog"]')) return;
       // The tray lives inside FileList's keyboard container. Keep list-level
       // open/delete/rename/view shortcuts away from the focused separator;
       // Tab still keeps its native focus traversal below.
@@ -125,15 +130,16 @@ export function useTrayResize({
       e.preventDefault();
       const delta =
         e.key === 'ArrowLeft' ? RESIZE_KEYBOARD_STEP : -RESIZE_KEYBOARD_STEP;
-      onWidthChange(
-        Math.max(MIN_WIDTH, Math.min(MAX_WIDTH, effectiveWidth + delta))
-      );
+      const next = clamp(effectiveWidth + delta);
+      if (next !== effectiveWidth || width === effectiveWidth) onWidthChange(next);
     },
-    [effectiveWidth, onWidthChange]
+    [clamp, effectiveWidth, onWidthChange, width]
   );
 
-  useEffect(
-    () => () => {
+  // A drag in the old layout must not commit a stale width on release.
+  useLayoutEffect(() => {
+    setPreviewWidth(null);
+    return () => {
       const drag = resizingRef.current;
       resizingRef.current = null;
       if (drag) {
@@ -154,11 +160,11 @@ export function useTrayResize({
           // The element may already have lost capture during unmount.
         }
       }
-    },
-    []
-  );
+    };
+  }, [widthLimit]);
 
   return {
+    widthLimit,
     displayedWidth,
     handleResizeKeyDown,
     startResize,

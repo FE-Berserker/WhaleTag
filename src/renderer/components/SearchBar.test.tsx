@@ -18,7 +18,7 @@ import { createStore } from 'redux';
 const require_ = createRequire(__filename);
 const { inject, restore: restoreInjectedModules } = createModuleInjector(require_);
 const queries: string[] = [];
-const navigation: string[][] = [];
+const navigation: ('showFileBrowser' | string[])[] = [];
 let hits: { path: string; name: string; isDir: boolean }[] = [];
 let componentId = '';
 let cleanupDom: (() => void) | undefined;
@@ -56,6 +56,9 @@ before(async () => {
       },
     }),
   });
+  inject('-/hooks/ExtensionContextProvider', {
+    useShowFileBrowser: () => () => navigation.push('showFileBrowser'),
+  });
   inject('-/hooks/CurrentLocationContextProvider', {
     useCurrentLocationContext: () => ({
       currentLocation: activeLocation,
@@ -76,7 +79,11 @@ before(async () => {
       return fulltextResult;
     },
   });
-  inject('-/services/ipc-api', { ipcApi: {} });
+  inject('-/services/ipc-api', {
+    ipcApi: {
+      openNative: async (path: string) => navigation.push(['openNative', path]),
+    },
+  });
 
   componentId = require_.resolve('./SearchBar');
   delete require_.cache[componentId];
@@ -126,8 +133,9 @@ describe('SearchBar IME search', () => {
 });
 
 describe('SearchBar navigation', () => {
-  for (const kind of ['folder', 'file', 'content']) {
-    it(`opens the right directory and only reveals files for a ${kind} hit`, async () => {
+  for (const kind of ['folder', 'file', 'content', 'external']) {
+    it(`only switches to the file list for in-app navigation (${kind})`, async () => {
+      const fulltext = kind === 'content' || kind === 'external';
       activeLocation = { id: 'one', path: '/one' };
       hits = [{ path: 'sub/needle', name: 'needle', isDir: kind === 'folder' }];
       fulltextResult = {
@@ -135,22 +143,86 @@ describe('SearchBar navigation', () => {
       };
       const store = createStore(() => ({
         settings: { fulltextPaths: ['/two'] },
-        locations: { items: [{ id: 'two', path: '/two' }] },
+        locations: { items: kind === 'external' ? [] : [{ id: 'two', path: '/two' }] },
       }));
       const view = render(<Provider store={store}>
         <I18nextProvider i18n={i18next}><SearchBarComponent /></I18nextProvider>
       </Provider>);
       const input = view.getByRole('textbox');
-      if (kind === 'content') fireEvent.click(view.getByRole('button', { name: 'searchContents' }));
+      if (fulltext) fireEvent.click(view.getByRole('button', { name: 'searchContents' }));
       fireEvent.change(input, { target: { value: 'needle' } });
       fireEvent.keyDown(input, { key: 'Enter' });
-      fireEvent.click(await view.findByText(kind === 'content' ? 'needle' : 'sub/needle'));
-      assert.deepEqual(navigation, [kind === 'folder' ? ['/one/sub/needle']
-        : kind === 'file' ? ['/one/sub', '/one/sub/needle']
-        : ['two', '/two/sub', '/two/sub/needle']]);
+      const path = fulltext ? '/two/sub/needle' : '/one/sub/needle';
+      const choice = await view.findByRole('button', { name: path });
+      assert.equal(choice.title, path);
+      assert.equal(view.getByTestId('search-result-parent').textContent, 'sub');
+      assert.deepEqual(navigation, [], 'showing suggestions keeps the editor active');
+      fireEvent.click(choice);
+      if (kind === 'external') {
+        assert.deepEqual(navigation, [['openNative', path]]);
+      } else {
+        assert.deepEqual(navigation, ['showFileBrowser',
+          kind === 'folder' ? [path]
+            : kind === 'file' ? ['/one/sub', path] : ['two', '/two/sub', path]]);
+      }
       await waitFor(() => assert.ok(!view.queryByRole('list')));
     });
   }
+
+  it('disambiguates root and nested filename hits and opens the keyboard choice on Windows', async () => {
+    activeLocation = { id: 'photos', path: 'C:\\Photos' };
+    hits = ['same.txt', 'one/same.txt', 'two/archive/same.txt'].map((path) => ({
+      path, name: 'same.txt', isDir: false,
+    }));
+    const store = createStore(() => ({
+      settings: { fulltextPaths: [] }, locations: { items: [] },
+    }));
+    const view = render(<Provider store={store}>
+      <I18nextProvider i18n={i18next}><SearchBarComponent /></I18nextProvider>
+    </Provider>);
+    const input = view.getByRole('textbox');
+    fireEvent.change(input, { target: { value: 'same' } });
+    fireEvent.keyDown(input, { key: 'Enter' });
+    const path = 'C:\\Photos\\two\\archive\\same.txt';
+    const choice = await view.findByRole('button', { name: path });
+    assert.equal(choice.title, path);
+    assert.equal(choice.querySelector('mark')?.textContent, 'same');
+    assert.deepEqual(view.getAllByTestId('search-result-parent').map((el) => el.textContent),
+      ['.', 'one', 'two/archive']);
+    choice.focus();
+    fireEvent.keyDown(choice, { key: 'Enter' });
+    assert.deepEqual(navigation, ['showFileBrowser', ['C:\\Photos\\two\\archive', path]]);
+    await waitFor(() => assert.ok(view.queryByRole('list') === null));
+  });
+
+  it('identifies overlapping names from distinct full-text roots without losing the snippet', async () => {
+    const roots = ['/a/photos', '/b/photos'];
+    fulltextResult.hits = roots.map((root) => ({
+      path: root + '/album/same.md', name: 'same.md', snippet: 'a <mark>note</mark>',
+    }));
+    const store = createStore(() => ({
+      settings: { fulltextPaths: roots },
+      locations: { items: roots.map((path) => ({ id: path, name: 'Photos', path })) },
+    }));
+    const view = render(<Provider store={store}>
+      <I18nextProvider i18n={i18next}><SearchBarComponent /></I18nextProvider>
+    </Provider>);
+    const input = view.getByRole('textbox');
+    fireEvent.click(view.getByRole('button', { name: 'searchContents' }));
+    fireEvent.change(input, { target: { value: 'note' } });
+    fireEvent.keyDown(input, { key: 'Enter' });
+    const path = '/b/photos/album/same.md';
+    const choice = await view.findByRole('button', { name: path, description: 'a note' });
+    assert.equal(choice.title, path);
+    assert.equal(choice.querySelector('mark')?.textContent, 'note');
+    assert.deepEqual(view.getAllByTestId('search-result-parent').map((el) => el.textContent),
+      ['album', 'album']);
+    assert.deepEqual(view.getAllByTestId('search-result-root').map((el) => el.textContent), roots);
+    choice.focus();
+    fireEvent.keyDown(choice, { key: 'Enter' });
+    assert.deepEqual(navigation, ['showFileBrowser', ['/b/photos', '/b/photos/album', path]]);
+    await waitFor(() => assert.ok(view.queryByRole('list') === null));
+  });
 });
 
 describe('SearchBar pending query invalidation', () => {

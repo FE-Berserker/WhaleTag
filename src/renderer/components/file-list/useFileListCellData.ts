@@ -72,6 +72,7 @@ export interface UseFileListCellDataOptions {
     FileCellData,
     | 'columnWidths'
     | 'hiddenColumns'
+    | 'recursiveRoot'
     | 'listZebra'
     | 'listDateFormat'
     | 'focusStore'

@@ -54,6 +54,7 @@ import { DND_TYPE_LOCATION, type LocationDragItem } from '-/services/dnd';
 import type { WhaleLocation } from '../../shared/ipc-types';
 import { useSettingsDialog } from '-/components/SettingsDialogProvider';
 import { useConfirm } from '-/components/ConfirmDialogProvider';
+import SmartCollectionList from './SmartCollectionList';
 import TagGroups from '-/components/TagGroups';
 import TagLibrary from '-/components/TagLibrary';
 
@@ -342,6 +343,9 @@ export default function Sidebar({
   // location (activeId) re-rendered just to read `items`, and any settings
   // toggle re-rendered just to read `defaultLocationId`.
   const items = useSelector((s: RootState) => s.locations.items);
+  const collectionsEnabled = useSelector(
+    (s: RootState) => s.settings?.smartCollectionsEnabled !== false
+  );
   const defaultLocationId = useSelector(
     (s: RootState) => s.settings.defaultLocationId
   );
@@ -470,25 +474,25 @@ export default function Sidebar({
         </Box>
       )}
       <Box
-        sx={{ flex: 1, minHeight: 160, overflowY: 'auto' }}
+        sx={{ flex: 1, minHeight: 160, display: 'flex', flexDirection: 'column' }}
         onContextMenu={(e) => {
           // Only react to right-clicks that land on the empty area itself, not
           // on a location row (rows have their own context menu).
-          if ((e.target as HTMLElement).closest('[data-loc-row]')) return;
+          if ((e.target as HTMLElement).closest('[data-loc-row], [data-smart-collections]')) return;
           e.preventDefault();
           setCtxMenu(null); // close the per-location menu if open
           setEmptyCtxMenu({ x: e.clientX, y: e.clientY });
         }}
       >
         {items.length === 0 ? (
-          <Typography variant="body2" color="text.secondary" sx={{ p: 2 }}>
+          <Typography variant="body2" color="text.secondary" sx={{ p: 2, flex: 1, overflowY: 'auto' }}>
             {t('noLocationsHint')}
           </Typography>
         ) : (
           /* Rows are Boxes (drag + context-menu target) wrapping a ListItemButton,
              not <li>s, so render the List as a div: a <ul> with <div> children is
              invalid markup and confuses some screen readers' list navigation. */
-          <List dense component="div">
+          <List dense component="div" sx={{ flex: 1, minHeight: 0, overflowY: 'auto' }}>
             {items.map((loc, index) => (
               <LocationRow
                 key={loc.id}
@@ -511,6 +515,7 @@ export default function Sidebar({
             ))}
           </List>
         )}
+        {collectionsEnabled ? <SmartCollectionList /> : null}
       </Box>
       <TagGroups location={currentLocation} />
       <TagLibrary />

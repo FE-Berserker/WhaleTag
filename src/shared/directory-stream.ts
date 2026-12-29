@@ -2,11 +2,14 @@ import type { DirEntry } from './ipc-types';
 
 /** A flat scan has one parent and a sorted tail of ordinary directories,
  * then ordinary files. Special files / links use the full-snapshot path. */
-export interface DirectoryPreview {
-  head: DirEntry[];
+export interface DirectoryNames {
   prefix: string;
   names: string[];
   directoryCount: number;
+}
+
+export interface DirectoryPreview extends DirectoryNames {
+  head: DirEntry[];
 }
 
 export interface DirectoryAttributes {
@@ -24,7 +27,13 @@ export interface DirectoryEnd {
   messages: number;
 }
 
-export type DirectoryResult = DirEntry[] | DirectoryEnd;
+/** A complete, non-progressive listing of ordinary entries in display order. */
+export interface CompactDirectory extends DirectoryNames {
+  sizes: number[];
+  modified: string[];
+}
+
+export type DirectoryResult = DirEntry[] | DirectoryEnd | CompactDirectory;
 
 export function entryFromName(prefix: string, name: string): DirEntry {
   return {
@@ -38,6 +47,28 @@ export function entryFromName(prefix: string, name: string): DirEntry {
       ? name.slice(name.lastIndexOf('.') + 1).toLowerCase()
       : '',
   };
+}
+
+export function expandDirectory(snapshot: CompactDirectory): DirEntry[] {
+  const { prefix, names, directoryCount, sizes, modified } = snapshot;
+  if (typeof prefix !== 'string' || !Array.isArray(names) || !Array.isArray(sizes) ||
+      !Array.isArray(modified) || sizes.length !== names.length || modified.length !== names.length ||
+      !Number.isInteger(directoryCount) || directoryCount < 0 || directoryCount > names.length) {
+    throw new Error('Invalid directory snapshot');
+  }
+  return names.map((name, i) => {
+    if (typeof name !== 'string' || !Number.isSafeInteger(sizes[i]) || sizes[i] < 0 ||
+        typeof modified[i] !== 'string') throw new Error('Invalid directory entry');
+    const entry = entryFromName(prefix, name);
+    if (i < directoryCount) {
+      entry.isDirectory = true;
+      entry.isFile = false;
+      entry.extension = '';
+    }
+    entry.size = sizes[i];
+    entry.modified = modified[i];
+    return entry;
+  });
 }
 
 /** The tree has no display cap. Send the parent only once for large

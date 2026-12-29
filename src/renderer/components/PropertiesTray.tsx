@@ -27,7 +27,7 @@ import { useIOActionsContext } from '-/hooks/IOActionsContextProvider';
 import { fileInSharedFolder } from '-/domain/share-network';
 import { useTagDisplayLabels } from '-/hooks/useTagDisplayLabels';
 import { useTagActions } from './properties-tray/useTagActions';
-import { useTrayResize, MAX_WIDTH, MIN_WIDTH } from './properties-tray/useTrayResize';
+import { useTrayResize, MIN_WIDTH } from './properties-tray/useTrayResize';
 import { useTrayEditBuffers } from './properties-tray/useTrayEditBuffers';
 import { commonTagsOf } from './properties-tray/visible-tags';
 import { EntryHeader } from './properties-tray/EntryHeader';
@@ -42,6 +42,7 @@ interface PropertiesTrayProps {
   thumbCache: Map<string, string>;
   readOnly: boolean;
   width: number;
+  maxWidth?: number;
   onClose: () => void;
   onWidthChange: (width: number) => void;
   onOpen: (entry: DirEntry) => void;
@@ -55,6 +56,7 @@ export default function PropertiesTray({
   thumbCache,
   readOnly,
   width,
+  maxWidth,
   onClose,
   onWidthChange,
   onOpen,
@@ -90,12 +92,13 @@ export default function PropertiesTray({
   // there's one dialog surface for both entry points.
   const [editingTag, setEditingTag] = useState<string | null>(null);
   const {
+    widthLimit,
     displayedWidth,
     handleResizeKeyDown,
     startResize,
     previewResize,
     finishResize,
-  } = useTrayResize({ width, onWidthChange });
+  } = useTrayResize({ width, maxWidth, onWidthChange });
 
   const single = entries.length === 1 ? entries[0] : null;
 
@@ -201,7 +204,7 @@ export default function PropertiesTray({
         aria-label={t('columnResizeHandle', { column: t('fileProperties') })}
         aria-orientation="vertical"
         aria-valuemin={MIN_WIDTH}
-        aria-valuemax={MAX_WIDTH}
+        aria-valuemax={widthLimit}
         aria-valuenow={Math.round(displayedWidth)}
         onKeyDown={handleResizeKeyDown}
         onPointerDown={startResize}

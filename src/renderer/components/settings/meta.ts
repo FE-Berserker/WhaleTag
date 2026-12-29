@@ -146,6 +146,14 @@ export const SEARCH_ENTRIES: SettingsSearchEntry[] = [
     keywords: ['hidden', 'dotfile', '隐藏文件', '点文件'],
   },
   {
+    id: 'smart-collections',
+    section: 'general',
+    titleKey: 'smartCollections',
+    hintKey: 'smartCollectionsHint',
+    anchor: 'settings-anchor-smart-collections',
+    keywords: ['collection', 'sidebar', 'saved search', '智能集合', '侧栏', '保存搜索'],
+  },
+  {
     id: 'lunar-calendar',
     section: 'general',
     titleKey: 'showLunar',
@@ -275,6 +283,14 @@ export const SEARCH_ENTRIES: SettingsSearchEntry[] = [
     titleKey: 'fulltextSearch',
     hintKey: 'fulltextHint',
     keywords: ['fulltext', 'index', 'search', '全文', '索引'],
+  },
+  {
+    id: 'receipt-temps',
+    section: 'advanced',
+    titleKey: 'receiptTempTitle',
+    hintKey: 'receiptTempHint',
+    anchor: 'settings-anchor-receipt-temps',
+    keywords: ['temp', 'tmp', 'recovery', 'cleanup', 'quarantine', '强退', '清理', '隔离', '回执', '臨時'],
   },
   {
     id: 'updates',

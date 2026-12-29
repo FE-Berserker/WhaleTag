@@ -57,7 +57,8 @@ function loadExtensionViewPanel() {
  */
 function ExtensionStage({ theme }: { theme: 'light' | 'dark' }) {
   const { t } = useTranslation();
-  const { tabs, activeTabId, activateTab, closeTab } = useExtensionContext();
+  const { tabs, activeTabId, activateTab, closeTab, showFileBrowser } =
+    useExtensionContext();
   const [extensionAttempt, setExtensionAttempt] = useState(0);
   const extensionFailedRef = useRef(false);
   // A rejected React.lazy stays rejected forever. Keep the same lazy component
@@ -74,73 +75,55 @@ function ExtensionStage({ theme }: { theme: 'light' | 'dark' }) {
   }, []);
   useEffect(() => {
     // Switching between still-open tabs must not remount every healthy iframe
-    // after a descendant render error. Retry is explicit; closing all tabs is
-    // safe and rearms the next extension view automatically.
+    // after a descendant render error. Leaving a failed editor for the
+    // directory rearms it automatically.
     if (!activeTabId && extensionFailedRef.current) retryExtension();
   }, [activeTabId, retryExtension]);
 
+  if (tabs.length === 0) return null;
+
   return (
-    <Box
-      sx={{
-        flex: 1,
-        minHeight: 0,
-        display: 'flex',
-        flexDirection: 'column',
-      }}
-    >
-      <ErrorBoundary
-        resetKey={extensionAttempt}
-        onError={() => {
-          extensionFailedRef.current = true;
+    <>
+      <ExtensionTabBar
+        tabs={tabs}
+        activeTabId={activeTabId}
+        onShowFiles={showFileBrowser}
+        onActivate={activateTab}
+        onClose={(id) => void closeTab(id)}
+      />
+      <Box
+        sx={{
+          flex: 1,
+          minHeight: 0,
+          display: activeTabId ? 'flex' : 'none',
+          flexDirection: 'column',
+          bgcolor: 'background.default',
         }}
-        fallback={
-          <Box
-            sx={{
-              flex: 1,
-              minHeight: 0,
-              display: 'flex',
-              flexDirection: 'column',
-              bgcolor: 'background.default',
-            }}
-          >
-            <ExtensionTabBar
-              tabs={tabs}
-              activeTabId={activeTabId}
-              onActivate={activateTab}
-              onClose={(id) => void closeTab(id)}
-            />
+      >
+        <ErrorBoundary
+          resetKey={extensionAttempt}
+          onError={() => {
+            extensionFailedRef.current = true;
+          }}
+          fallback={
             <Alert
               severity="error"
               action={
-                <Button
-                  color="inherit"
-                  size="small"
-                  onClick={retryExtension}
-                >
+                <Button color="inherit" size="small" onClick={retryExtension}>
                   {t('retry')}
                 </Button>
               }
             >
               {t('errorOccurred')}
             </Alert>
-          </Box>
-        }
-      >
-        <Suspense
-          fallback={
-            <Box
-              sx={{
-                flex: 1,
-                minHeight: 0,
-                bgcolor: 'background.default',
-              }}
-            />
           }
         >
-          <ExtensionViewPanel theme={theme} />
-        </Suspense>
-      </ErrorBoundary>
-    </Box>
+          <Suspense fallback={null}>
+            <ExtensionViewPanel theme={theme} />
+          </Suspense>
+        </ErrorBoundary>
+      </Box>
+    </>
   );
 }
 
@@ -335,12 +318,9 @@ export default function MainLayout() {
                 {currentLocation ? (
                   <>
                     <FileToolbar />
-                    {/* FileList stays mounted at the base layer (its
-                        MediaLightbox is driven by lightboxEntry and must
-                        survive tab open/close). When a tab is open, the
-                        ExtensionViewPanel overlays it absolutely; closing
-                        every tab drops the overlay and FileList shows
-                        through. */}
+                    {/* Keep both surfaces mounted: FileList owns the lightbox
+                        and editor iframes own unsaved buffers. The tab strip
+                        stays reachable when search reveals a file. */}
                     <Box
                       sx={{
                         flex: 1,
@@ -349,6 +329,7 @@ export default function MainLayout() {
                         flexDirection: 'column',
                       }}
                     >
+                      <ExtensionStage theme={resolvedThemeMode} />
                       <Box
                         sx={{
                           flex: 1,
@@ -358,9 +339,6 @@ export default function MainLayout() {
                       >
                         <FileList />
                       </Box>
-                      {hasActiveView ? (
-                        <ExtensionStage theme={resolvedThemeMode} />
-                      ) : null}
                     </Box>
                   </>
                 ) : (

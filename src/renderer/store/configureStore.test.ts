@@ -10,6 +10,10 @@ import { after, before, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 
 import i18n from '-/i18n';
+import { emptyQuery } from '../../shared/search-query';
+import {
+  addSmartCollection, removeSmartCollection, selectSmartCollections, selectCollectionRecovery, setCollectionRecovery,
+} from '../reducers/savedsearches';
 import { setLanguage } from '../reducers/settings/appearance';
 
 const require_ = createRequire(__filename);
@@ -37,7 +41,9 @@ function injectMock(moduleName: string, exports: Record<string, unknown>): void 
 const memoryStorage = {
   getItem: async (key: string): Promise<string | null> =>
     key.endsWith('whale-root') && persisted ? JSON.stringify(persisted) : null,
-  setItem: async (): Promise<void> => undefined,
+  setItem: async (key: string, value: string): Promise<void> => {
+    if (key.endsWith('whale-root')) persisted = JSON.parse(value);
+  },
   removeItem: async (): Promise<void> => undefined,
 };
 
@@ -63,6 +69,14 @@ before(() => {
 });
 
 after(() => cleanupDom?.());
+
+async function restartStore() {
+  delete require_.cache[require_.resolve('./configureStore')];
+  const { store, persistor, whenLanguageSettled } = await import('./configureStore');
+  await bootstrapped(persistor);
+  await whenLanguageSettled();
+  return { store, persistor };
+}
 
 describe('configureStore startup language', () => {
   it('switches i18next to the persisted language before the tree is released', async (context) => {
@@ -112,5 +126,72 @@ describe('configureStore startup language', () => {
     });
     await Promise.resolve();
     assert.equal(settled, true);
+  });
+});
+
+describe('configureStore saved searches', () => {
+  it('restores rejected edits after flushing and forgets a resolved batch on the next restart', async (context) => {
+    context.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
+    persisted = null;
+    const first = await restartStore();
+    const pin = addSmartCollection({
+      name: 'Review', locationId: 'photos', rootPath: '/photos',
+      query: { ...emptyQuery(), tags: ['待审'] }, viewMode: 'list', sort: { key: 'name', dir: 'asc' },
+    });
+    first.store.dispatch(pin);
+    const batch = {
+      saved: 1, add: ['已审'], remove: ['待审'], indexErrors: [], uncertain: [],
+      failures: [{
+        filePath: '/photos/B/same.jpg', identity: 'f'.repeat(64), tags: ['待审'],
+        isDir: false, size: 12, mtime: 456, error: 'busy',
+      }],
+    };
+    first.store.dispatch(setCollectionRecovery(pin.payload, batch));
+    await first.persistor.flush();
+    first.persistor.pause();
+    const second = await restartStore();
+    const [restored] = selectSmartCollections(second.store.getState());
+    assert.deepEqual(selectCollectionRecovery(second.store.getState(), restored), {
+      ...batch, version: 1, collectionId: restored.id, locationId: 'photos', rootPath: '/photos',
+    });
+    second.store.dispatch(setCollectionRecovery(restored, { ...batch, saved: 2, failures: [] }));
+    await second.persistor.flush();
+    second.persistor.pause();
+    const third = await restartStore();
+    assert.equal(selectCollectionRecovery(third.store.getState(), restored), undefined);
+    assert.deepEqual(selectSmartCollections(third.store.getState()), [pin.payload]);
+    context.mock.timers.tick(10_000);
+  });
+
+  it('restores a pinned collection alongside a legacy search across flush and restart', async (context) => {
+    context.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
+    const existing = { id: 'old', name: 'Notes', query: { ...emptyQuery(), text: 'note' } };
+    persisted = {
+      savedsearches: JSON.stringify({ items: [existing] }),
+      _persist: JSON.stringify({ version: 2, rehydrated: true }),
+    };
+    const first = await restartStore();
+    assert.deepEqual(first.store.getState().savedsearches, { items: [existing] });
+    const pin = addSmartCollection({
+      name: '待审图片', locationId: 'removed', rootPath: '/photos',
+      query: { ...emptyQuery(), tags: ['待审'], extensions: ['jpg'], modifiedAfter: 1001 },
+      viewMode: 'gallery', sort: { key: 'modified', dir: 'desc' },
+    });
+    first.store.dispatch(pin);
+    await first.persistor.flush();
+    first.persistor.pause();
+
+    // The source is absent at startup. Keep its identity for an explicit relink.
+    const second = await restartStore();
+    assert.deepEqual(selectSmartCollections(second.store.getState()), [pin.payload]);
+    assert.deepEqual(second.store.getState().savedsearches.items, [existing]);
+    second.store.dispatch(removeSmartCollection(pin.payload.id));
+    await second.persistor.flush();
+    second.persistor.pause();
+
+    const third = await restartStore();
+    assert.deepEqual(selectSmartCollections(third.store.getState()), []);
+    assert.deepEqual(third.store.getState().savedsearches.items, [existing]);
+    context.mock.timers.tick(10_000);
   });
 });

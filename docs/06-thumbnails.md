@@ -99,7 +99,7 @@ type ThumbKind = 'image' | 'svg' | 'video' | 'pdf' | 'font';
 | DWG / DXF (`dwg`, `dxf`) | AutoCAD 红 | `ArchitectureIcon` |
 | 通用 stl/obj/glb/gltf/ply/step/stp/iges/igs/brep/fbx/dae/3ds/3mf | — | `ViewInArIcon` |
 
-接入点:`ThumbIcon.tsx`(列表 / 网格 / 画廊 / 属性托盘 / 搜索结果行的回退分支)/ `SearchBar.tsx` / `AdvancedSearchDialog.tsx` 结果行(`size={20}` 对齐 small)。
+使用此图标的组件有 `ThumbIcon.tsx`（列表、网格、画廊和属性托盘的回退分支）和三种搜索共用的 [SearchResultButton.tsx](../src/renderer/components/SearchResultButton.tsx)（`size={20}` 对齐 small）。
 
 文件夹图标保持 `FolderIcon`,不被 FileTypeIcon 接管。
 

@@ -8,9 +8,29 @@ import {
   isSameOrDescendant,
   CASE_INSENSITIVE_FS,
   parentDir,
+  relativeParentPath,
 } from './path-util';
 
 describe('renderer path-util', () => {
+  describe('relativeParentPath', () => {
+    it('shows a relative parent for files in the current folder and its descendants', () => {
+      assert.equal(relativeParentPath('/work/', '/work/file.txt'), '.');
+      assert.equal(relativeParentPath('/', '/file.txt'), '.');
+      assert.equal(relativeParentPath('/work', '/work/甲/定稿/photo.jpg'), '甲/定稿');
+      assert.equal(relativeParentPath('/', '/work/甲/photo.jpg'), 'work/甲');
+      assert.equal(relativeParentPath('C:\\', 'C:\\work/甲/photo.jpg'), 'work/甲');
+      assert.equal(relativeParentPath('\\\\nas\\share\\', '//nas/share/a/file.txt'), 'a');
+    });
+
+    it('keeps index paths relative and does not strip the wrong root', () => {
+      assert.equal(relativeParentPath('/work', 'file.txt'), '.');
+      assert.equal(relativeParentPath('C:\\work', '甲\\docs/photo.jpg'), '甲/docs');
+      assert.equal(relativeParentPath('/work', '/work-old/d/file'), '/work-old/d');
+      assert.equal(relativeParentPath('D:\\work', 'C:\\work\\file'), 'C:\\work');
+      assert.equal(relativeParentPath('/Photos', '/photos/a/item'), CASE_INSENSITIVE_FS ? 'a' : '/photos/a');
+    });
+  });
+
   describe('basename', () => {
     it('returns the final segment', () => {
       assert.equal(basename('/foo/bar/baz.txt'), 'baz.txt');

@@ -1,9 +1,10 @@
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import type { MutableRefObject } from 'react';
 
 import type { DirEntry } from '../../../shared/ipc-types';
 import {
   useFocusIndexStore,
+  type FocusIndexSetter,
   type FocusIndexStore,
 } from '../focus-store';
 
@@ -43,6 +44,7 @@ export interface FileListSelection {
   /** Visible entries that are selected (kept in `visible` order). */
   selectedEntries: DirEntry[];
   selectAllState: SelectAllState;
+  selectAll: () => void;
   toggleSelectAll: () => void;
   clearSelection: () => void;
   /**
@@ -56,7 +58,7 @@ export interface FileListSelection {
     mods: { shift: boolean; toggle: boolean }
   ) => void;
   focusIndex: number | null;
-  setFocusIndex: (index: number | null) => void;
+  setFocusIndex: FocusIndexSetter;
   /**
    * The same cursor as a store with a stable identity. It goes into the
    * per-cell data bag (see `focus-store.ts`): each row subscribes by itself,
@@ -107,6 +109,21 @@ export function useFileListSelection({
   // plain state so the value handed to rows keeps one identity: this component
   // still renders on every change, the rows that do not care do not.
   const { focusIndex, setFocusIndex, store: focusStore } = useFocusIndexStore();
+
+  // A gallery index and a list index can denote different files. Keep the
+  // cursor on the same path across a view switch, filter or re-sort, before
+  // keyboard commands can target the new row at the old numeric index.
+  const previousVisible = useRef(visible);
+  useLayoutEffect(() => {
+    const previous = previousVisible.current;
+    previousVisible.current = visible;
+    const index = focusStore.get();
+    if (previous === visible || index === null) return;
+    const path = previous[index]?.path;
+    if (path && path === visible[index]?.path) return;
+    const next = path ? entryIndex?.(path) ?? visible.findIndex((e) => e.path === path) : -1;
+    setFocusIndex(next < 0 ? null : next);
+  }, [visible, entryIndex, focusStore, setFocusIndex]);
 
   // Back-compat shim: a few call sites (notably `useListCommands`) update
   // selection by passing an `updater: (prev) => Set<string>` callback. We
@@ -241,14 +258,10 @@ export function useFileListSelection({
     ? 'unchecked'
     : selectedEntries.length === visible.length ? 'checked' : 'indeterminate';
 
-  const toggleSelectAll = useCallback(() => {
-    if (selectAllState === 'checked') {
-      // Fully checked → clear every selection (visible or not).
-      clearSelection();
-      return;
-    }
-    // Unchecked / indeterminate → fill every visible entry, preserving any
-    // out-of-visible selections.
+  const selectAll = useCallback(() => {
+    if (!visible.length) return;
+    ensureTrayVisible();
+    // Fill every visible entry, preserving any out-of-visible selections.
     const set = selectedPathsRef.current;
     let mutated = false;
     for (const e of visible) {
@@ -260,7 +273,9 @@ export function useFileListSelection({
     // After a fill, the shift-range anchor no longer points at a sensible row.
     selectAnchorPathRef.current = null;
     if (mutated) bumpSelection();
-  }, [selectAllState, visible, clearSelection, bumpSelection]);
+  }, [visible, ensureTrayVisible, bumpSelection]);
+
+  const toggleSelectAll = selectAllState === 'checked' ? clearSelection : selectAll;
 
   return {
     selectedPathsRef,
@@ -271,6 +286,7 @@ export function useFileListSelection({
     subscribeSelection,
     selectedEntries,
     selectAllState,
+    selectAll,
     toggleSelectAll,
     clearSelection,
     selectRow,

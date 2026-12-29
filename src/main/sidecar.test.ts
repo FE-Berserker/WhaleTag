@@ -1,4 +1,4 @@
-import { describe, it } from 'node:test';
+import { describe, it, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'path';
 import os from 'os';
@@ -25,6 +25,8 @@ import {
 } from '../shared/whale-meta';
 import { setReadOnlyRoots } from './allowed-roots';
 import { CASE_INSENSITIVE_FS } from './path-fold';
+import { entryIdentity } from './sidecar-identity';
+import { addWriterTag, runSidecarRace, writeRaceDir, type SidecarRace } from './test-support/write-race';
 
 /** Per-test scratch directory under the OS temp root. */
 async function tmpDir(): Promise<string> {
@@ -33,6 +35,105 @@ async function tmpDir(): Promise<string> {
 
 const filePath = (dir: string, name: string) => path.join(dir, name);
 const wsd = (dir: string) => path.join(dir, META_DIR, 'wsd.json');
+
+describe('concurrent sidecar writes in one directory', () => {
+  const a = 'a.txt';
+  const b = 'b.txt';
+  const original = {
+    [a]: { tags: ['old-a'], description: 'keep' },
+    [b]: { tags: ['old-b'] },
+  };
+  const updatedA = { ...original[a], tags: ['old-a', 'from-a'] };
+  const updatedB = { tags: ['old-b', 'from-b'] };
+  const expected = { version: SIDECAR_VERSION, files: { [a]: updatedA, [b]: updatedB } };
+
+  async function fixture(t: TestContext) {
+    const dir = await writeRaceDir(t);
+    await fsp.writeFile(filePath(dir, a), 'A');
+    await fsp.writeFile(filePath(dir, b), 'B');
+    await fsp.mkdir(path.join(dir, META_DIR));
+    await fsp.writeFile(wsd(dir), JSON.stringify({ version: SIDECAR_VERSION, files: original }));
+    const read = async () => {
+      const { identities, ...data } = JSON.parse(await fsp.readFile(wsd(dir), 'utf8'));
+      for (const [name, id] of Object.entries(identities ?? {})) {
+        assert.ok(Object.hasOwn(original, name));
+        assert.equal(id, await entryIdentity(dir, name));
+      }
+      return data;
+    };
+    return { dir, read };
+  }
+
+  it('A2 — keeps both acknowledged edits in a single process (control)', async (t) => {
+    const { dir, read } = await fixture(t);
+    const replies = await Promise.all([addWriterTag(dir, 'a'), addWriterTag(dir, 'b')]);
+    const disk = await read();
+    t.diagnostic(JSON.stringify({ replies, disk }));
+    assert.deepEqual(replies, [[updatedA.tags], [updatedB.tags]]);
+    assert.deepEqual(disk, expected);
+  });
+
+  async function race(t: TestContext, scenario: SidecarRace) {
+    const { dir, read } = await fixture(t);
+    const temps = async () => (await fsp.readdir(path.dirname(wsd(dir)))).filter((n) => n.endsWith('.tmp'));
+    const replies = await runSidecarRace(dir, scenario, async () => {
+      assert.deepEqual(await temps(), [], 'isolate the stale read from the live-temp sweep');
+      assert.deepEqual(await read(), { version: SIDECAR_VERSION, files: original });
+    });
+    const disk = await read();
+    t.diagnostic(JSON.stringify({ ...replies, disk }));
+    assert.deepEqual(await temps(), []);
+    return { ...replies, disk };
+  }
+
+  it('A2 — keeps both edits when another process starts after the first read', async (t) => {
+    const { first, second, disk, waited } = await race(t, 'tags');
+    assert.deepEqual(first, { ok: true, tags: [updatedA.tags] });
+    assert.deepEqual(second, { ok: true, tags: [updatedB.tags] });
+    assert.deepEqual(disk, expected, 'both acknowledged patches must survive on disk');
+    assert.ok(waited, 'the second process must wait for the first commit');
+  });
+
+  it('A3 — merges independent tags added to the same file by two processes', async (t) => {
+    const { first, second, disk, waited } = await race(t, 'same-file');
+    const tags = [...updatedA.tags, 'from-b'];
+    assert.ok(waited);
+    assert.deepEqual(first, { ok: true, tags: [updatedA.tags] });
+    assert.deepEqual(second, { ok: true, tags: [tags] });
+    assert.deepEqual(disk, {
+      version: SIDECAR_VERSION, files: { ...original, [a]: { ...original[a], tags } },
+    });
+  });
+
+  it('A3 — patches a description without dropping a concurrent tag on the same file', async (t) => {
+    const { first, second, disk, waited } = await race(t, 'description');
+    assert.ok(waited);
+    assert.deepEqual(first, { ok: true, tags: [updatedA.tags] });
+    assert.deepEqual(second, { ok: true });
+    assert.deepEqual(disk, {
+      version: SIDECAR_VERSION, files: { ...original, [a]: { ...updatedA, description: 'from-b' } },
+    });
+  });
+
+  it('A3 — keeps only the latest workflow state while merging ordinary tags', async (t) => {
+    const { first, second, disk, waited } = await race(t, 'workflow');
+    const tags = [...updatedA.tags, 'from-b', 'completed'];
+    assert.ok(waited);
+    assert.deepEqual(first, { ok: true, tags: [[...updatedA.tags, 'in-progress']] });
+    assert.deepEqual(second, { ok: true, tags: [tags] });
+    assert.deepEqual(disk, {
+      version: SIDECAR_VERSION, files: { ...original, [a]: { ...original[a], tags } },
+    });
+  });
+
+  it('A3 — lets a waiting process commit after the lock holder is killed', async (t) => {
+    const { first, second, disk, waited } = await race(t, 'crash');
+    assert.ok(waited);
+    assert.equal(first, null);
+    assert.deepEqual(second, { ok: true, tags: [updatedB.tags] });
+    assert.deepEqual(disk, { version: SIDECAR_VERSION, files: { ...original, [b]: updatedB } });
+  });
+});
 
 describe('aggregated sidecar store (wsd.json)', () => {
   it('revalidates projected JSON by content and requested names, including own special keys', async (t) => {

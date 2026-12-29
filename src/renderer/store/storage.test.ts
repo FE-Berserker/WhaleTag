@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 
 import storage, { setPersistFailureHandler } from './storage';
+import type { CollectionRecovery } from '../../shared/collection-receipts';
 
 interface FakeWhale {
   persistRead: (key: string) => Promise<unknown>;
@@ -43,6 +44,135 @@ afterEach(() => {
   delete globalScope.window;
   delete globalScope.localStorage;
   setPersistFailureHandler(null);
+});
+
+describe('interrupted collection operations', () => {
+  const key = 'persist:whale-root';
+  const a = '/photos/a/same.jpg';
+  const b = '/photos/b/same.jpg';
+  const intent: CollectionRecovery = {
+    version: 1, operationId: 'a'.repeat(32), collectionId: 'c1', locationId: 'photos', rootPath: '/photos',
+    add: [], remove: [], failures: [], indexErrors: [], uncertain: [a, b], saved: 0,
+  };
+  const receiptKey = 'collection-' + intent.operationId;
+  const failure = {
+    filePath: b, tags: ['pending'], identity: '1'.repeat(64), size: 23, isDir: false, mtime: 100, error: 'lock',
+  };
+  const complete = { ...intent, saved: 1, add: ['done'], remove: ['pending'], uncertain: [], failures: [failure] };
+  function root(records: CollectionRecovery[]) {
+    return JSON.stringify({ savedsearches: JSON.stringify({ items: [], collectionRecovery: records }), settings: '{}' });
+  }
+  function fixture(receipt: unknown, initial = intent) {
+    const files = new Map([[key, root([initial])]]);
+    if (receipt !== null) files.set(receiptKey, JSON.stringify(receipt));
+    installWhale(noopWhale({
+      persistRead: async (name) => files.get(name) ?? null,
+      persistWrite: async (name, value) => { files.set(name, value); },
+      persistDelete: async (name) => { files.delete(name); },
+    }));
+    return files;
+  }
+  async function restored(): Promise<CollectionRecovery[]> {
+    const value = await storage.getItem(key);
+    return JSON.parse(JSON.parse(value).savedsearches).collectionRecovery;
+  }
+
+  it('survives repeated crashes before acknowledging an interrupted partial commit', async () => {
+    const partial = { ...intent, saved: 1, indexErrors: [{ filePath: a, error: 'pending' }], uncertain: [b] };
+    const files = fixture(partial);
+    const expected = { ...partial };
+    delete expected.operationId;
+    assert.deepEqual(await restored(), [expected]);
+    assert.deepEqual(await restored(), [expected]);
+    assert.ok(files.has(receiptKey));
+    await storage.setItem(key, root([expected]));
+    assert.ok(!files.has(receiptKey));
+    assert.deepEqual(await restored(), [expected]);
+  });
+
+  it('retains original identities without a journal, and never substitutes a receipt-supplied identity', async () => {
+    const proofs = [a, b].map((filePath, i) => ({
+      filePath, identity: String(i).repeat(64), operationId: intent.operationId!,
+    }));
+    const original = { ...intent, proofs };
+    const files = fixture(null, original);
+    const [before] = await restored();
+    assert.equal(before.operationId, undefined);
+    assert.deepEqual(before.proofs, proofs);
+    assert.deepEqual(before.failures, []);
+    files.set(receiptKey, JSON.stringify({
+      ...original, saved: 1, uncertain: [b], indexErrors: [{ filePath: a, error: 'pending' }],
+      proofs: [{ ...proofs[1], identity: 'e'.repeat(64) }],
+    }));
+    const [partial] = await restored();
+    assert.deepEqual(partial.proofs, [proofs[1]]);
+    await storage.setItem(key, root([partial]));
+    assert.deepEqual(await restored(), [partial]);
+    assert.ok(!files.has(receiptKey));
+  });
+
+  it('keeps a legacy manual review separate from a retry in the same checkpoint', async () => {
+    const proof = { filePath: b, identity: failure.identity, operationId: intent.operationId! };
+    const mixed = { ...intent, proofs: [proof] };
+    for (const invalid of [
+      complete,
+      { ...complete, saved: 0, uncertain: [a], failures: [{ ...failure, identity: '2'.repeat(64) }] },
+      { ...complete, saved: 0, uncertain: [b], failures: [{ ...failure, filePath: a }] },
+      { ...intent, saved: 1, uncertain: [b], indexErrors: [{ filePath: a, error: 'stale' }] },
+    ]) {
+      fixture(invalid, mixed);
+      const [pending] = await restored();
+      assert.deepEqual(pending.uncertain, [a, b]);
+      assert.deepEqual(pending.failures, []);
+      assert.deepEqual(pending.proofs, [proof]);
+      assert.equal(pending.saved, 0);
+    }
+    fixture({ ...complete, saved: 0, uncertain: [a] }, mixed);
+    const [valid] = await restored();
+    assert.deepEqual(valid.uncertain, [a]);
+    assert.deepEqual(valid.failures, [failure]);
+    assert.equal(valid.proofs, undefined);
+  });
+
+  it('restores only explicit failures, and removes fully acknowledged operations', async () => {
+    const files = fixture(complete);
+    const [result] = await restored();
+    assert.deepEqual(result.failures, [failure]);
+    assert.deepEqual(result.add, ['done']);
+    assert.equal(result.saved, 1);
+    assert.equal(result.operationId, undefined);
+    files.set(receiptKey, JSON.stringify({ ...intent, saved: 2, uncertain: [] }));
+    assert.deepEqual(await restored(), []);
+    await storage.setItem(key, root([]));
+    assert.ok(!files.has(receiptKey));
+  });
+
+  it('never invents a retry after a missing, corrupt, foreign or mismatched receipt', async () => {
+    for (const broken of [
+      null, {}, { ...complete, operationId: '0'.repeat(32) }, { ...complete, saved: 2 },
+      { ...complete, rootPath: '/elsewhere' }, { ...complete, locationId: 'other' },
+      { ...complete, failures: [{ ...failure, filePath: '/photos/other.jpg' }] },
+      { ...complete, failures: [{ ...failure, identity: undefined }] },
+    ]) {
+      fixture(broken);
+      const [pending] = await restored();
+      assert.deepEqual(pending.failures, []);
+      assert.deepEqual(pending.uncertain, [a, b]);
+      assert.equal(pending.operationId, undefined);
+    }
+  });
+
+  it('keeps the receipt until the replacement profile reaches disk, even on a rejected write', async () => {
+    const files = fixture(complete);
+    const result = await restored();
+    globalScope.window!.whale.persistWrite = async () => { throw new Error('disk full'); };
+    await assert.rejects(storage.setItem(key, root(result)), /disk full/);
+    assert.ok(files.has(receiptKey));
+    assert.deepEqual(await restored(), result);
+    globalScope.window!.whale.persistWrite = async (name, value) => { files.set(name, value); };
+    await storage.setItem(key, root(result));
+    assert.ok(!files.has(receiptKey));
+  });
 });
 
 describe('renderer persist storage adapter', () => {

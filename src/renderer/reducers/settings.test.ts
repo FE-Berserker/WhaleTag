@@ -5,6 +5,7 @@ import settingsReducer, {
   clampViewDepth,
   initialState,
   setViewDepth,
+  setSmartCollectionsEnabled,
   setThemeMode,
   setThemePreset,
   setListRowDensity,
@@ -20,6 +21,18 @@ import settingsReducer, {
 import type { SettingsState } from './settings';
 import { migrateAppearance } from './settings/appearance';
 import { DEFAULT_KEYBINDINGS } from '../domain/keybindings';
+
+describe('settings.smartCollectionsEnabled', () => {
+  it('defaults on for existing profiles and preserves explicit opt-out across rehydration', () => {
+    const old = { ...initialState };
+    Reflect.deleteProperty(old, 'smartCollectionsEnabled');
+    const migrated = settingsReducer(old, { type: 'init' });
+    assert.equal(migrated.smartCollectionsEnabled, true);
+    const disabled = settingsReducer(migrated, setSmartCollectionsEnabled(false));
+    assert.equal(disabled.smartCollectionsEnabled, false);
+    assert.equal(settingsReducer(disabled, { type: 'persist/REHYDRATE' }), disabled);
+  });
+});
 
 describe('settings.viewDepth constants', () => {
   it('bounds are 1-5', () => {

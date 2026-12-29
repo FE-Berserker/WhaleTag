@@ -25,6 +25,7 @@ import { ipcApi } from '-/services/ipc-api';
 import { errorMessage } from '-/services/errors';
 import ExtensionsSection from '../ExtensionsSection';
 import { SettingsGroup } from './primitives';
+import ReceiptTempSettings from './ReceiptTempSettings';
 
 type BuildState = 'unbuilt' | 'building' | 'ready' | 'error';
 interface FtStatus {
@@ -283,6 +284,7 @@ export function AdvancedSection() {
     <Stack sx={{ gap: 2 }}>
       <ExtensionsSection />
       <FulltextSettings />
+      <ReceiptTempSettings />
     </Stack>
   );
 }

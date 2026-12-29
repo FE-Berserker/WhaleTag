@@ -23,6 +23,7 @@ type HeaderModule = typeof import('./FileListHeader');
 let cleanup: TestingLibrary['cleanup'];
 let fireEvent: TestingLibrary['fireEvent'];
 let render: TestingLibrary['render'];
+let waitFor: TestingLibrary['waitFor'];
 let I18nextProvider: ReactI18next['I18nextProvider'];
 let Header: HeaderModule['default'];
 let cleanupDom: (() => void) | undefined;
@@ -66,6 +67,9 @@ before(async () => {
       en: {
         translation: Object.fromEntries<string>([
           ['clearSelection', 'Clear selection'],
+          ['settingsAppearance', 'Appearance'],
+          ['actionSwitchView', 'Switch view'],
+          ['sortBy', 'Sort by'],
           ['name', 'NAME'],
           ['size', 'SIZE'],
           ['modified', 'MODIFIED'],
@@ -92,7 +96,7 @@ before(async () => {
     },
     interpolation: { escapeValue: false },
   });
-  ({ cleanup, fireEvent, render } = await import('@testing-library/react'));
+  ({ cleanup, fireEvent, render, waitFor } = await import('@testing-library/react'));
   ({ I18nextProvider } = await import('react-i18next'));
   ({ default: Header } = await import('./FileListHeader'));
 });
@@ -306,5 +310,64 @@ describe('FileListHeader toolbar', () => {
 
     const plain = renderHeader({ viewMode: 'list' });
     assert.equal(plain.view.getByTestId('view-overflow').getAttribute('aria-label'), 'More');
+  });
+
+  it('keeps both counts, clear, sort and all views available in a 180px header', async () => {
+    headerWidth = 180;
+    const { view, calls } = renderHeader({
+      selectedCount: 10000, hiddenSelectedCount: 20000, workbench: true,
+    });
+    const summary = view.getByTestId('selection-summary');
+    assert.ok(summary.textContent?.includes('10000 selected'));
+    assert.ok(summary.textContent?.includes('20000 hidden by the current filter'));
+    fireEvent.click(view.getByRole('button', { name: 'Clear selection' }));
+    assert.deepEqual(calls.toggles, ['clearSelection']);
+    fireEvent.click(view.getByRole('button', { name: 'Sort by' }));
+    fireEvent.click(await view.findByRole('menuitem', { name: 'MODIFIED' }));
+    await waitFor(() => assert.ok(view.queryByRole('menu') === null));
+    assert.deepEqual(calls.setSort, [{ key: 'modified', dir: 'asc' }]);
+    fireEvent.click(view.getByRole('button', { name: 'Switch view' }));
+    assert.equal(view.getAllByRole('menuitem').length, 10);
+    fireEvent.click(view.getByRole('menuitem', { name: 'Gallery' }));
+    await waitFor(() => assert.ok(view.queryByRole('menu') === null));
+    assert.deepEqual(calls.setViewMode, ['gallery']);
+  });
+
+  for (const width of [300, 484]) {
+    it(`keeps primary views inline and moves secondary controls into Appearance at ${width}px`, async () => {
+      headerWidth = width;
+      const { view, calls } = renderHeader({ hiddenSelectedCount: 10000 });
+      for (const name of ['List', 'Grid', 'Gallery', 'Clear selection']) {
+        view.getByRole('button', { name });
+      }
+      view.getByText('0 selected');
+      view.getByText('10000 hidden by the current filter');
+      assert.ok(absent(view, 'button', 'Zebra stripes'));
+      fireEvent.click(view.getByRole('button', { name: 'Appearance' }));
+      const panel = await view.findByRole('dialog', { name: 'Appearance' });
+      fireEvent.click(view.getByRole('button', { name: 'Compact' }));
+      fireEvent.click(view.getByRole('button', { name: 'Zebra stripes' }));
+      fireEvent.click(view.getByRole('button', { name: 'Date format' }));
+      assert.deepEqual(calls.density, ['compact']);
+      assert.deepEqual(calls.toggles, ['zebra', 'dateFormat']);
+      fireEvent.keyDown(panel, { key: 'Escape' });
+      await waitFor(() => assert.ok(view.queryByRole('dialog') === null));
+    });
+  }
+
+  it('keeps zoom and tag overlay actions in the compact gallery, without an empty panel in other views', async () => {
+    headerWidth = 300;
+    const { view, calls } = renderHeader({ viewMode: 'gallery' });
+    fireEvent.click(view.getByRole('button', { name: 'Appearance' }));
+    const panel = await view.findByRole('dialog', { name: 'Appearance' });
+    fireEvent.click(view.getByRole('button', { name: 'Zoom in' }));
+    fireEvent.click(view.getByRole('button', { name: 'Show gallery tags' }));
+    assert.deepEqual(calls.setEntrySize, [130]);
+    assert.deepEqual(calls.toggles, ['galleryTags']);
+    fireEvent.keyDown(panel, { key: 'Escape' });
+    await waitFor(() => assert.ok(view.queryByRole('dialog') === null));
+    view.unmount();
+    const calendar = renderHeader({ viewMode: 'calendar' });
+    assert.ok(absent(calendar.view, 'button', 'Appearance'));
   });
 });

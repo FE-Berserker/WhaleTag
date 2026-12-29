@@ -15,6 +15,7 @@
 import type { ExifProcessedRecord } from '../shared/ipc-types';
 import type { SearchQuery } from '../shared/search-query';
 import type {
+  IndexWorkerArg,
   IndexWorkerMessage,
   IndexWorkerRequest,
   IndexWorkerEvent,
@@ -177,7 +178,34 @@ async function dispatch(req: IndexWorkerRequest): Promise<void> {
       return;
     }
     case 'index:refreshPaths': {
-      const { rootPath, paths } = req.arg as { rootPath: string; paths: string[] };
+      const { rootPath, paths, collectionOnly } = req.arg as Extract<
+        IndexWorkerArg, { op: 'index:refreshPaths' }
+      >['arg'];
+      if (collectionOnly) {
+        await enqueueBuild(rootPath, async () => {
+          if (collectionOnly === 'verify') {
+            if (!paths.length || paths.length > 300 || paths.includes('')) throw new Error('Invalid verification paths');
+            const report = await indexer.buildCollectionReport(rootPath, paths);
+            if (!db.indexStatus(rootPath).exists) throw new Error('The collection index is missing');
+            // Recovery can refresh an existing identified row. Never purge a
+            // missing subtree or manufacture an empty index on this path.
+            if (report.entries.length) await db.ingestTouchedPaths(rootPath, {
+              entries: report.entries, removed: [], replaced: [], unreadable: [],
+            });
+            const count = report.entries.length;
+            const incomplete = count !== paths.length;
+            post({ reqId: req.reqId, ok: true, result: {
+              count, incomplete, ...(incomplete && { refreshed: report.entries.map((entry) => entry.path) }),
+            } });
+            return;
+          }
+          const candidates = db.collectionCandidates(rootPath, paths);
+          const report = await indexer.buildCollectionReport(rootPath, candidates);
+          const result = db.ingestCollectionPaths(rootPath, report);
+          post({ reqId: req.reqId, ok: true, result });
+        });
+        return;
+      }
       // The watcher turns a blanket "anything may have changed" marker into
       // an `index:build` itself; this keeps any other caller honest.
       if (paths.includes('')) {
@@ -195,7 +223,10 @@ async function dispatch(req: IndexWorkerRequest): Promise<void> {
           );
         }
         await db.ingestTouchedPaths(rootPath, report);
-        post({ reqId: req.reqId, ok: true, result: { count: report.entries.length } });
+        const incomplete = report.unreadable.length > 0 || report.entries.some((entry) => entry.tagsUnreadable);
+        post({ reqId: req.reqId, ok: true, result: {
+          count: report.entries.length, ...(incomplete && { incomplete }),
+        } });
       });
       return;
     }
@@ -271,6 +302,17 @@ async function dispatch(req: IndexWorkerRequest): Promise<void> {
         reqId: req.reqId,
         ok: true,
         result: db.advancedQuery(rootPath, q, pathPrefix),
+      });
+      return;
+    }
+    case 'index:advancedPage': {
+      const { rootPath, q, cursor, sort } = req.arg as Extract<
+        IndexWorkerArg, { op: 'index:advancedPage' }
+      >['arg'];
+      post({
+        reqId: req.reqId,
+        ok: true,
+        result: db.advancedQueryPage(rootPath, q, '', cursor, sort),
       });
       return;
     }

@@ -3,8 +3,10 @@ import globalJsdom from 'global-jsdom';
 import { after, afterEach, before, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'module';
+import type { CompactDirectory } from '../../shared/directory-stream';
 import type { DirEntry, SidecarIssue, SidecarReadResult } from '../../shared/ipc-types';
 import type { DirectoryContentContextValue } from './DirectoryContentContextProvider';
+import type { CurrentLocationContextValue } from './CurrentLocationContextProvider';
 
 const require_ = createRequire(__filename);
 type TestingLibrary = typeof import('@testing-library/react');
@@ -18,6 +20,7 @@ let Provider!: typeof import('./DirectoryContentContextProvider').DirectoryConte
 let useContent!: typeof import('./DirectoryContentContextProvider').useDirectoryContentContext;
 let observed: DirectoryContentContextValue | undefined;
 let currentDir = 'C:\\root';
+let reveal: CurrentLocationContextValue['reveal'];
 let depth = 1;
 /** The "show hidden files" setting the mocked store hands to the provider. */
 let showHiddenFiles = false;
@@ -42,7 +45,7 @@ let dirChangedListeners: Array<(ev: { rootPath: string; paths: string[] }) => vo
 let listDirectoryImpl: (
   dirPath: string,
   options?: { limit?: number }
-) => Promise<DirEntry[] | { complete: number }> = async () => entries;
+) => Promise<DirEntry[] | CompactDirectory | { complete: number }> = async () => entries;
 /** Folder-meta writes issued by the provider (view mode / entry size). */
 let metaWrites: { dirPath: string; patch: Record<string, unknown> }[] = [];
 /** When set, writeFolderMeta rejects with this error. */
@@ -83,6 +86,19 @@ function corrupt(dir: string): SidecarIssue {
     sidecarPath: `${dir}\\.whale\\wsd.json`,
     sha256: 'a'.repeat(64),
     size: 4,
+  };
+}
+
+function ownership(dir: string): SidecarIssue {
+  return {
+    kind: 'ownership',
+    dirPath: dir,
+    sidecarPath: dir + '\\.whale\\wsd.json',
+    sourceName: '02.txt',
+    targetName: 'renamed.txt',
+    token: 'a'.repeat(64),
+    tags: ['approved'],
+    readOnly: false,
   };
 }
 
@@ -145,7 +161,7 @@ before(async () => {
     },
   });
   injectMock('./CurrentLocationContextProvider', {
-    useCurrentLocationContext: () => ({ currentDirectoryPath: currentDir }),
+    useCurrentLocationContext: () => ({ currentDirectoryPath: currentDir, reveal }),
   });
   injectMock('react-redux', {
     useSelector: (selector: (state: unknown) => unknown) =>
@@ -165,6 +181,7 @@ afterEach(() => {
   cleanup();
   observed = undefined;
   currentDir = 'C:\\root';
+  reveal = undefined;
   depth = 1;
   showHiddenFiles = false;
   entries = [];
@@ -249,6 +266,51 @@ describe('DirectoryContentContextProvider flat listing cap', () => {
     entries = [...files.slice(0, 511), entry(parent, 'renamed [extra].txt')];
     await act(() => observed!.refresh());
     assert.deepEqual(observed!.tagsByName.get(entries[511].path), ['extra']);
+  });
+
+  it('refreshes compact attributes and external tags together without publishing pending rows', async () => {
+    entries = Array.from({ length: 512 }, (_, i) => entry(currentDir, 'a' + i + '.txt'));
+    const first = entries[0];
+    renderProvider();
+    await waitFor(() => assert.equal(observed?.entries.length, 512));
+    const changed = { ...first, size: 445, modified: '2001-02-03T12:00:00.000Z' };
+    const fresh = [changed, ...entries.slice(1, -1), entry(currentDir, 'renamed.txt')];
+    let request: unknown;
+    listDirectoryImpl = async (dir, options) => {
+      request = options;
+      return {
+        prefix: dir + '\\', directoryCount: 0, names: fresh.map((e) => e.name),
+        sizes: fresh.map((e) => e.size), modified: fresh.map((e) => e.modified),
+      };
+    };
+    let finish!: (result: SidecarReadResult) => void;
+    readSidecarsDetailedImpl = () => new Promise((resolve) => { finish = resolve; });
+    let refresh!: Promise<void>;
+    act(() => { refresh = observed!.refresh(); });
+    await waitFor(() => assert.equal(depthCalls.length, 2));
+    assert.deepEqual(request, { limit: MAX_DIRECTORY_ENTRIES + 1, showHiddenFiles: false, compact: true });
+    assert.equal(previews[1], undefined);
+    assert.deepEqual(depthCalls[1], [currentDir, fresh.map((e) => e.name)]);
+    assert.deepEqual(observed!.entries, entries);
+    finish({ sidecars: { [first.name]: { tags: ['external'] } }, issues: [] });
+    await act(() => refresh);
+    assert.deepEqual(observed!.entries, fresh);
+    assert.deepEqual(observed!.tagsByName.get(first.path), ['external']);
+    assert.equal(observed!.loading, false);
+  });
+
+  it('rejects an incomplete compact refresh before looking up tags', async () => {
+    entries = [entry(currentDir, 'a.txt')];
+    renderProvider();
+    await waitFor(() => assert.equal(observed?.entries.length, 1));
+    listDirectoryImpl = async () => ({
+      prefix: currentDir + '\\', directoryCount: 0, names: ['a.txt'], sizes: [], modified: [],
+    });
+    await act(() => observed!.refresh());
+    assert.equal(observed!.error, 'Invalid directory snapshot');
+    assert.equal(observed!.loading, false);
+    assert.equal(observed!.entries.length, 0);
+    assert.equal(depthCalls.length, 1);
   });
 
   it('does not present untagged rows if bulk attributes finish before tags', async () => {
@@ -409,6 +471,85 @@ describe('DirectoryContentContextProvider flat listing cap', () => {
 });
 
 describe('DirectoryContentContextProvider sidecar issues', () => {
+  it('rechecks a cached large listing when a watcher only reports the new name', async () => {
+    const old = entry(currentDir, '02.txt');
+    const target = entry(currentDir, 'renamed.txt');
+    entries = [old, target, ...Array.from({ length: 510 }, (_, i) => entry(currentDir, 'other-' + i))];
+    depthSidecars = { [old.name]: { tags: ['approved'] } };
+    renderProvider();
+    await waitFor(() => assert.deepEqual(observed?.tagsByName.get(old.path), ['approved']));
+
+    issues = [ownership(currentDir)];
+    depthSidecars = { [target.name]: { tags: ['existing'] } };
+    let resume!: (rows: DirEntry[]) => void;
+    listDirectoryImpl = () => new Promise<DirEntry[]>((resolve) => { resume = resolve; });
+    act(() => dirChangedListeners[0]({ rootPath: currentDir, paths: [target.name] }));
+    await waitFor(() => assert.deepEqual(observed?.sidecarIssues, issues));
+    assert.deepEqual(changedNames, [[target.name]]);
+    assert.equal(previews.length, 2, 'an issue forces a complete projection');
+    assert.equal(observed?.loading, true);
+    assert.equal(observed?.tagsByName.has(old.path), false, 'hide the old approval even during a slow scan');
+    listDirectoryImpl = async () => entries;
+    await act(async () => resume(entries));
+    assert.equal(observed?.tagsByName.has(old.path), false);
+    assert.deepEqual(observed?.tagsByName.get(target.path), ['existing']);
+    act(() => observed!.applySidecarUpdates([{ path: old.path, meta: { tags: ['approved'] } }]));
+    assert.equal(observed?.tagsByName.has(old.path), false, 'a delayed reply cannot reapply old tags');
+
+    issues = [];
+    depthSidecars = { [target.name]: { tags: ['existing', 'approved'] } };
+    await act(async () => observed!.refresh());
+    assert.deepEqual(observed?.sidecarIssues, []);
+    assert.equal(observed?.tagsByName.has(old.path), false);
+    assert.deepEqual(observed?.tagsByName.get(target.path), ['existing', 'approved']);
+  });
+
+  it('preserves independent metadata at the new spelling of a case-only rename', async () => {
+    const target = entry(currentDir, '02.TXT');
+    entries = [target];
+    const issue = ownership(currentDir);
+    assert.ok(issue.kind === 'ownership');
+    issues = [{ ...issue, targetName: target.name }];
+    depthSidecars = { [target.name]: { tags: ['existing'] } };
+    renderProvider();
+    await waitFor(() => assert.deepEqual(observed?.sidecarIssues, issues));
+    assert.deepEqual(observed?.tagsByName.get(target.path), ['existing']);
+  });
+
+  it('keeps only the affected recursive path on hold after an in-flight save', async () => {
+    depth = 2;
+    const parent = currentDir + '\\one';
+    const old = entry(parent, '02.txt');
+    const peer = entry(currentDir + '\\two', old.name);
+    entries = [old, entry(parent, 'renamed.txt'), peer];
+    issues = [ownership(parent)];
+    bulkSidecars = { [peer.path]: { tags: ['peer'] } };
+    renderProvider();
+    await waitFor(() => assert.deepEqual(observed?.sidecarIssues, issues));
+    act(() => observed!.applySidecarUpdates([
+      { path: old.path, meta: { tags: ['approved'], description: 'original' } },
+      { path: peer.path, meta: { description: 'keep' } },
+    ]));
+    assert.equal(observed?.tagsByName.has(old.path), false);
+    assert.equal(observed?.descByName.has(old.path), false);
+    assert.deepEqual(observed?.tagsByName.get(peer.path), ['peer']);
+    assert.equal(observed?.descByName.get(peer.path), 'keep');
+  });
+
+  it('drops a stale patch acknowledged while an ownership check is in flight', async () => {
+    const old = entry(currentDir, '02.txt');
+    entries = [old, entry(currentDir, 'renamed.txt')];
+    let finish!: (result: SidecarReadResult) => void;
+    readSidecarsDetailedImpl = () => new Promise((resolve) => { finish = resolve; });
+    renderProvider();
+    await waitFor(() => assert.ok(finish));
+    act(() => observed!.applySidecarUpdates([{ path: old.path, meta: { tags: ['approved'] } }]));
+    issues = [ownership(currentDir)];
+    await act(async () => finish({ sidecars: {}, issues }));
+    assert.deepEqual(observed?.sidecarIssues, issues);
+    assert.equal(observed?.tagsByName.has(old.path), false);
+  });
+
   it('exposes depth-one issues and healthy tags, then clears issues on refresh', async () => {
     entries = [entry(currentDir, 'a.txt')];
     depthSidecars = { 'a.txt': { tags: ['healthy'] } };
@@ -899,6 +1040,39 @@ describe('DirectoryContentContextProvider sidecar issues', () => {
     );
     assert.equal(observed?.tagsByName.get(entries[0].path), undefined);
     sidecarsFailure = null;
+  });
+
+  it('reveals a file in a temporary list without changing the saved folder view', async () => {
+    const target = entry(currentDir, 'note.txt');
+    entries = [target];
+    const view = renderProvider();
+    await waitFor(() => assert.equal(observed?.entries[0]?.path, target.path));
+    const navigate = (next: CurrentLocationContextValue['reveal']) => {
+      reveal = next;
+      view.rerender(<Provider><Probe /></Provider>);
+    };
+    const savedGallery = { dirPath: currentDir, patch: { perspective: 'gallery' } };
+    act(() => observed!.setViewMode('gallery'));
+    assert.equal(observed?.viewMode, 'gallery');
+    navigate({ path: target.path });
+    assert.equal(observed?.viewMode, 'list');
+    assert.deepEqual(metaWrites, [savedGallery]);
+
+    // Explicitly picking a perspective dismisses only the current request.
+    act(() => observed!.setViewMode('gallery'));
+    navigate(reveal);
+    assert.equal(observed?.viewMode, 'gallery');
+    navigate({ path: target.path });
+    assert.equal(observed?.viewMode, 'list', 'same file, fresh reveal');
+    navigate(undefined);
+    assert.equal(observed?.viewMode, 'gallery', 'leaving reveal restores the saved view');
+    assert.deepEqual(metaWrites, [savedGallery, savedGallery]);
+
+    act(() => observed!.setViewMode('grid'));
+    navigate({ path: target.path });
+    assert.equal(observed?.viewMode, 'grid', 'a grid can already reveal non-media');
+    assert.deepEqual(metaWrites[2], { dirPath: currentDir, patch: { perspective: 'grid' } });
+    assert.equal(metaWrites.length, 3);
   });
 
   it('reports a folder-meta write failure without undoing the optimistic view', async () => {

@@ -97,7 +97,12 @@ folder/
 ```
 CurrentLocation → DirectoryContent → DirectoryTreeRefresh
   → ConfirmDialog → IOActions → LocationIndex → TagMeta → LocationTagLibrary → ExtensionContext
+    → SmartCollection（MainLayout）
 ```
+
+[SmartCollectionProvider](../src/renderer/hooks/SmartCollectionContext.tsx) 在内存中保留当前会话的绑定，从状态树读取最新展示偏好。侧栏按需加载[集合窗口](../src/renderer/components/collection/CollectionDialog.tsx)，列表和画廊共用查询结果。关闭时释放结果、选区与游标。[集合定义和待处理记录](./04-search-index.md#smart-collections)分别随 `savedsearches` 持久化。重启后由用户核对并发起重试。
+
+智能集合和普通目录的标签改动按[文件路径排队](../src/renderer/hooks/TagMetaContextProvider.tsx)。集合编辑先[持久化](../src/renderer/components/collection/useCollectionTags.ts)操作编号、路径与文件标识。[主进程](../src/main/collection-journal.ts)核对磁盘记录，随标签原子保存提交摘要，再按目录保存进度和最终回执。重启时先在后台按[隔离与还原意图](../src/main/collection-move-intent.ts)核对中断的移动，再[清理](../src/main/collection-receipt-cleanup.ts)与移动无关且可核实归属的临时回执。加载配置时先[合并回执](../src/renderer/store/collection-journal.ts)，位置注册后再[自动核对](../src/renderer/hooks/useCollectionRecoveryCheck.ts)有凭据的提交并刷新索引。没有凭据的旧项由用户[逐项核对](../src/renderer/components/collection/CollectionTagFeedbackLegacy.tsx)。正常关闭窗口时仍会[等待在途操作](../src/renderer/services/collection-save-flush.ts)，详见[持久化与强退恢复](./02-file-io.md#collection-receipt)。在设置中发起的[临时回执核对](../src/main/collection-receipt-review.ts)由主进程串行处理，隔离、还原及中断后选择保留位置均不会更新标签或恢复记录。
 
 `DirectoryContentContextProvider` 是**单一数据源**,统一供给所有 9 个常规文件视角,详见 [docs/08-data-depth.md](./08-data-depth.md)。
 
@@ -216,7 +221,7 @@ npm run build:extensions       # 重新生成 release/app/dist/extensions/<id>/
 **重渲染(§12)**
 
 - `ExtensionContextProvider.tsx` 的 context `value` 使用 `useMemo`；选择集由 `useFileListSelection` 管理，不要再引入无读者的镜像 context。
-- `ExtensionContextProvider.tsx` 额外发布 `useExtensionHasActiveView`（布尔，仅扩展页开/关时变化）；`MainLayout` 只订阅它，把标签栏 + `ErrorBoundary` + `Suspense` + 懒加载 `ExtensionViewPanel` 拆到 `ExtensionStage`，标签切换/内容更新只重渲 `ExtensionStage`，不重渲 `FileList` / `DirectoryTree`。`openWithExtension` 乐观插入 `contentPending` 标签（见 [docs/07](./07-extensions.md)）。
+- `ExtensionContextProvider.tsx` 额外发布 `useExtensionHasActiveView` 布尔值。切换扩展页和文件浏览区才会改变它。`MainLayout` 据此切换可见区域，`ExtensionStage` 管理标签栏与懒加载的 `ExtensionViewPanel`。未关闭的编辑器在文件浏览区显示期间保持挂载。标签间切换与内容更新无需重新渲染文件列表和目录树。[扩展页生命周期](./07-extensions.md)另述。
 - `file-list/useVisibleEntries.ts` 仅在 `date:` / `smart:*` 鲜度过滤下通过 `useNowWhen(freshnessFilter)` 订阅分钟时钟；其他过滤使用 `FROZEN_NOW`，`smartFunctionalityOfTag` 显式接收 `now`。`useFileListTagActions.handleAddTag` 在调用时读取 `getNowSnapshot()`，避免把 `now` 放进回调依赖。
 - `FileToolbar.tsx` 用 `useDirectoryUI()` 单片订阅(combined hook 会连数据片一起订,每次 rescan 白重渲工具栏)。
 

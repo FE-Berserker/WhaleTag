@@ -5,15 +5,19 @@ import assert from 'node:assert/strict';
 import { createElement } from 'react';
 import { createRequire } from 'module';
 import { createModuleInjector } from '../test-support/module-cache';
-import { cleanup, render, waitFor } from '@testing-library/react';
 import { createTheme } from '@mui/material/styles';
 import type { McpAddLocationRequest } from '../../shared/mcp-types';
 import type { WhaleLocation } from '../../shared/ipc-types';
 import { ADD_LOCATION, REMOVE_LOCATION } from '-/reducers/locations';
+import type { SavedSearchesState } from '-/reducers/savedsearches';
+import { emptyQuery } from '../../shared/search-query';
 
 const require_ = createRequire(__filename);
 const { inject, restore: restoreInjectedModules } = createModuleInjector(require_);
 let cleanupDom: (() => void) | undefined;
+let render: typeof import('@testing-library/react').render;
+let waitFor: typeof import('@testing-library/react').waitFor;
+let cleanup: typeof import('@testing-library/react').cleanup;
 let Root: typeof import('./Root').default;
 const languageChanges: string[] = [];
 /** Gates `ensureLanguageBundle` in the stub: when set, the next call waits on it. */
@@ -37,6 +41,7 @@ const i18nStub = {
 let state: {
   settings: { themeMode: string; language: string };
   locations: { defaultLocation: null; items: WhaleLocation[] };
+  savedsearches?: SavedSearchesState;
 } = {
   settings: { themeMode: 'light', language: 'en' },
   locations: { defaultLocation: null, items: [] },
@@ -48,6 +53,8 @@ let addLocationListener: ((req: McpAddLocationRequest) => void) | null = null;
 let persistFlushCount = 0;
 let failNextRootPush = false;
 let nextRootPushError: Error | null = null;
+let registration: Promise<void> | undefined;
+const verifiedRoots: string[] = [];
 
 function Empty(): null {
   return null;
@@ -55,7 +62,10 @@ function Empty(): null {
 
 before(async () => {
   cleanupDom = globalJsdom();
+  ({ render, waitFor, cleanup } = await import('@testing-library/react'));
+  const store = { getState: () => state };
   inject('react-redux', {
+    useStore: () => store,
     useSelector: (selector: (value: typeof state) => unknown) => selector(state),
     useDispatch: () => (action: unknown) => {
       dispatchedActions.push(action);
@@ -84,6 +94,7 @@ before(async () => {
   });
   inject('-/i18n', { __esModule: true, default: i18nStub, ensureLanguageBundle: i18nStub.ensureLanguageBundle });
   inject('-/services/allowed-roots', {
+    waitForAllowedRoots: async () => registration,
     setAllowedRootsAndWait: async (roots: string[], readOnlyRoots: string[]) => {
       if (failNextRootPush) {
         failNextRootPush = false;
@@ -92,10 +103,15 @@ before(async () => {
         throw error;
       }
       rootPushes.push({ roots, readOnlyRoots });
+      return registration;
     },
   });
   inject('-/services/ipc-api', {
     ipcApi: {
+      verifyCollectionTags: async (root: string) => {
+        verifiedRoots.push(root);
+        return { confirmed: [], indexErrors: [{ filePath: root + '/a', error: 'pending' }] };
+      },
       syncFulltextPaths: async () => undefined,
       cleanupRevisions: async () => undefined,
       onMcpAddLocationRequest: (cb: (req: McpAddLocationRequest) => void) => {
@@ -111,7 +127,7 @@ before(async () => {
     },
   });
   inject('-/store/configureStore', {
-    store: { getState: () => state },
+    store,
     persistor: {
       flush: async () => {
         persistFlushCount += 1;
@@ -163,6 +179,8 @@ beforeEach(() => {
   nextRootPushError = null;
   addLocationListener = null;
   bundleGate = null;
+  registration = undefined;
+  verifiedRoots.length = 0;
   bundleRequests.length = 0;
   i18nStub.language = 'en';
   state = {
@@ -172,7 +190,7 @@ beforeEach(() => {
   document.documentElement.lang = '';
 });
 
-afterEach(cleanup);
+afterEach(() => cleanup());
 
 after(() => {
   cleanupDom?.();
@@ -219,6 +237,36 @@ describe('Root document language', () => {
 
     release();
     await waitFor(() => assert.deepEqual(languageChanges, ['ko']));
+  });
+});
+
+describe('Root collection recovery', () => {
+  it('mounts without opening a collection and verifies only after the location push settles', async () => {
+    const location = {
+      id: 'local', path: '/photos', name: 'Photos', isReadOnly: false, type: 'local' as const, createdAt: '',
+    };
+    const binding = { locationId: location.id, rootPath: location.path };
+    state.locations.items = [location];
+    state.savedsearches = {
+      items: [],
+      collections: [{
+        id: 'pinned', name: 'Review', ...binding, query: { ...emptyQuery(), tags: ['review'] },
+        viewMode: 'list', sort: { key: 'name', dir: 'asc' },
+      }],
+      collectionRecovery: [{
+        version: 1, collectionId: 'pinned', ...binding, saved: 1, add: [], remove: [],
+        failures: [], indexErrors: [{ filePath: '/photos/a', error: 'pending' }], uncertain: [],
+      }],
+    };
+    let release!: () => void;
+    registration = new Promise<void>((resolve) => { release = resolve; });
+    render(createElement(Root));
+    await waitFor(() => assert.ok(addLocationListener));
+    assert.deepEqual(rootPushes, [{ roots: ['/photos'], readOnlyRoots: [] }]);
+    assert.deepEqual(verifiedRoots, []);
+    release();
+    await waitFor(() => assert.deepEqual(verifiedRoots, ['/photos']));
+    assert.equal(persistFlushCount, 0);
   });
 });
 

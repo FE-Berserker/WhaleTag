@@ -21,6 +21,7 @@ let render: TestingLibrary['render'];
 
 import type { DirEntry } from '../../../shared/ipc-types';
 import { useFileListCellData } from './useFileListCellData';
+import { useVisibleEntries } from './useVisibleEntries';
 import {
   useCellSelected,
   useFileListSelection,
@@ -216,6 +217,88 @@ describe('useFileListSelection — gestures', () => {
     assert.deepEqual(selectedNames(() => seen.current!), ['b.txt']);
     assert.equal(seen.current!.selectedPathsRef.current.has(C.path), false);
     assert.equal(seen.current!.focusIndex, 1);
+  });
+});
+
+describe('gallery selection in the file list', () => {
+  const first = entry('01.png');
+  const text = entry('02.txt');
+  const last = entry('03.png');
+  const clip = entry('04.mp4');
+  const entries = [first, text, last, clip];
+  const tagsByName = new Map([[first.path, ['red']], [text.path, ['red']], [clip.path, ['red']]]);
+  const plain = { shift: false, toggle: false };
+  const shift = { shift: true, toggle: false };
+  const toggle = { shift: false, toggle: true };
+  function mountScope(gallery = true) {
+    let selection!: FileListSelection;
+    let scope!: ReturnType<typeof useVisibleEntries>;
+    function Scope(props: { gallery: boolean; entries: DirEntry[]; activeTag?: string }) {
+      scope = useVisibleEntries({ ...props, tagsByName, activeTag: props.activeTag ?? null });
+      selection = useFileListSelection({
+        visible: scope.visible, entryIndex: scope.entryIndex,
+        currentDirectoryPath: '/root', ensureTrayVisible: () => undefined,
+      });
+      return null;
+    }
+    const view = render(<Scope entries={entries} gallery={gallery} />);
+    return {
+      show: (media: boolean, items = entries, tag?: string) =>
+        view.rerender(<Scope entries={items} gallery={media} activeTag={tag} />),
+      click: (item: DirEntry, mods = plain) =>
+        act(() => selection.selectRow(scope.entryIndex(item.path), mods)),
+      current: () => selection,
+      scope: () => scope,
+    };
+  }
+
+  it('uses the media order in both directions, including offscreen media', () => {
+    const { click, current, scope, show } = mountScope();
+    click(first);
+    click(last, shift);
+    assert.deepEqual(current().selectedEntries, [first, last]);
+    assert.equal(scope().resolveEntry(text.path), undefined);
+    assert.equal(current().selectedPathsRef.current.has(text.path), false);
+    click(clip);
+    click(first, shift);
+    assert.deepEqual(current().selectedEntries, [first, last, clip]);
+    const many = Array.from({ length: 250 }, (_, i) => entry(`image${i}.jpg`));
+    show(true, [first, ...many, text, last]);
+    click(last);
+    click(first, shift);
+    assert.deepEqual(current().selectedEntries, [first, ...many, last]);
+    assert.equal(current().selectAllState, 'checked');
+  });
+
+  it('keeps hidden paths separate when switching views, toggling and selecting all', () => {
+    const { click, current, show } = mountScope(false);
+    click(text);
+    show(true);
+    assert.deepEqual(current().selectedEntries, []);
+    assert.equal(current().focusIndex, null);
+    assert.equal(current().selectedPathsRef.current.size, 1);
+    click(last, toggle);
+    assert.deepEqual(current().selectedEntries, [last]);
+    act(() => current().selectAll());
+    act(() => current().selectAll());
+    assert.deepEqual(current().selectedEntries, [first, last, clip]);
+    assert.equal(current().selectedPathsRef.current.size, 4);
+    show(false);
+    assert.deepEqual(current().selectedEntries, entries);
+    assert.equal(current().focusIndex, 2, 'the cursor follows the same file back to the list');
+  });
+
+  it('resolves the anchor by path after sorting, then drops a filtered anchor', () => {
+    const { click, current, show, scope } = mountScope();
+    click(last);
+    show(true, [clip, first, text, last]);
+    click(first, shift);
+    assert.deepEqual(current().selectedEntries, [first, last]);
+    show(true, entries, 'red');
+    assert.deepEqual(scope().visible, [first, clip]);
+    click(clip, shift);
+    assert.deepEqual(current().selectedEntries, [clip]);
+    assert.equal(current().selectedPathsRef.current.size, 1);
   });
 });
 

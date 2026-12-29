@@ -2,10 +2,12 @@ import { useCallback, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   Button,
+  IconButton,
   ListItemIcon,
   ListItemText,
   Menu,
   MenuItem,
+  Tooltip,
 } from '@mui/material';
 import SortIcon from '@mui/icons-material/Sort';
 import ArrowUpwardIcon from '@mui/icons-material/ArrowUpward';
@@ -24,6 +26,7 @@ export function SortControl({
   sort,
   setSort,
   sortKeys,
+  compact = false,
 }: {
   sort: SortState;
   /** Called with the same shape used to update the context. The component
@@ -31,6 +34,7 @@ export function SortControl({
   setSort: (next: SortState) => void;
   /** List of sortable keys; rendered in the sort menu in this order. */
   sortKeys: readonly SortKey[];
+  compact?: boolean;
 }) {
   const { t } = useTranslation();
   const [sortAnchor, setSortAnchor] = useState<HTMLElement | null>(null);
@@ -53,22 +57,36 @@ export function SortControl({
 
   return (
     <>
-      <Button
-        size="small"
-        color="inherit"
-        startIcon={<SortIcon fontSize="small" />}
-        endIcon={
-          sort.dir === 'asc' ? (
-            <ArrowUpwardIcon fontSize="small" />
-          ) : (
-            <ArrowDownwardIcon fontSize="small" />
-          )
-        }
-        onClick={(e) => setSortAnchor(e.currentTarget)}
-        sx={{ textTransform: 'none' }}
-      >
-        {t(sort.key)}
-      </Button>
+      {compact ? (
+        <Tooltip title={t(sort.key)} describeChild>
+          <IconButton
+            size="small"
+            aria-label={t('sortBy')}
+            aria-haspopup="menu"
+            aria-expanded={Boolean(sortAnchor)}
+            onClick={(e) => setSortAnchor(e.currentTarget)}
+          >
+            <SortIcon fontSize="small" />
+          </IconButton>
+        </Tooltip>
+      ) : (
+        <Button
+          size="small"
+          color="inherit"
+          startIcon={<SortIcon fontSize="small" />}
+          endIcon={
+            sort.dir === 'asc' ? (
+              <ArrowUpwardIcon fontSize="small" />
+            ) : (
+              <ArrowDownwardIcon fontSize="small" />
+            )
+          }
+          onClick={(e) => setSortAnchor(e.currentTarget)}
+          sx={{ textTransform: 'none' }}
+        >
+          {t(sort.key)}
+        </Button>
+      )}
       <Menu
         open={sortAnchor !== null}
         anchorEl={sortAnchor}

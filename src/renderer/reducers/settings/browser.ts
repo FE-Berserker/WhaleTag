@@ -30,6 +30,8 @@ export interface BrowserFields {
    * Hidden by default to keep the browser uncluttered.
    */
   showHiddenFiles: boolean;
+  /** Controls both entry points without dropping any saved definitions. */
+  smartCollectionsEnabled: boolean;
   /**
    * Show Chinese-lunar day labels in the Calendar perspective (zh locale only).
    * Off by default — opt-in, since it's culturally specific and the labels add
@@ -57,6 +59,7 @@ export const browserInitial: BrowserFields = {
   defaultViewMode: 'list',
   deleteToTrash: true,
   showHiddenFiles: false,
+  smartCollectionsEnabled: true,
   showLunar: false,
   viewDepth: DEFAULT_VIEW_DEPTH,
   fulltextPaths: [],
@@ -66,6 +69,7 @@ export const browserInitial: BrowserFields = {
 export const SET_DEFAULT_VIEW_MODE = 'settings/SET_DEFAULT_VIEW_MODE';
 export const SET_DELETE_TO_TRASH = 'settings/SET_DELETE_TO_TRASH';
 export const SET_SHOW_HIDDEN_FILES = 'settings/SET_SHOW_HIDDEN_FILES';
+export const SET_SMART_COLLECTIONS_ENABLED = 'settings/SET_SMART_COLLECTIONS_ENABLED';
 export const SET_SHOW_LUNAR = 'settings/SET_SHOW_LUNAR';
 export const SET_VIEW_DEPTH = 'settings/SET_VIEW_DEPTH';
 export const ADD_FULLTEXT_PATH = 'settings/ADD_FULLTEXT_PATH';
@@ -114,6 +118,10 @@ export function setShowHiddenFiles(enabled: boolean): SetShowHiddenFilesAction {
   return { type: SET_SHOW_HIDDEN_FILES, payload: enabled };
 }
 
+export function setSmartCollectionsEnabled(enabled: boolean) {
+  return { type: SET_SMART_COLLECTIONS_ENABLED, payload: enabled } as const;
+}
+
 export function setShowLunar(enabled: boolean): SetShowLunarAction {
   return { type: SET_SHOW_LUNAR, payload: enabled };
 }
@@ -138,6 +146,8 @@ export function migrateBrowser<T extends BrowserFields>(base: T): T {
   if (next.deleteToTrash === undefined) next = { ...next, deleteToTrash: true };
   if (next.showHiddenFiles === undefined)
     next = { ...next, showHiddenFiles: false };
+  if (next.smartCollectionsEnabled === undefined)
+    next = { ...next, smartCollectionsEnabled: true };
   if (next.showLunar === undefined) next = { ...next, showLunar: false };
   if (next.fulltextPaths === undefined) next = { ...next, fulltextPaths: [] };
   // H.24: viewDepth lands in the same release as the data-layer change; the
@@ -169,6 +179,8 @@ export function reduceBrowser<T extends BrowserFields>(
       return { ...state, deleteToTrash: action.payload };
     case SET_SHOW_HIDDEN_FILES:
       return { ...state, showHiddenFiles: action.payload };
+    case SET_SMART_COLLECTIONS_ENABLED:
+      return { ...state, smartCollectionsEnabled: action.payload };
     case SET_SHOW_LUNAR:
       return { ...state, showLunar: action.payload };
     case SET_VIEW_DEPTH:

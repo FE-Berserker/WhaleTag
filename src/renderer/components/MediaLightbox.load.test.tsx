@@ -9,7 +9,6 @@ import globalJsdom from 'global-jsdom';
 
 import { after, afterEach, before, beforeEach, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { act, cleanup, fireEvent, render, waitFor } from '@testing-library/react';
 import i18next from 'i18next';
 import { I18nextProvider, initReactI18next } from 'react-i18next';
 
@@ -17,6 +16,12 @@ import type { DirEntry } from '../../shared/ipc-types';
 
 let cleanupDom: (() => void) | undefined;
 let MediaLightbox: typeof import('./MediaLightbox').default;
+type TestingLibrary = typeof import('@testing-library/react');
+let act: TestingLibrary['act'];
+let cleanup: TestingLibrary['cleanup'];
+let fireEvent: TestingLibrary['fireEvent'];
+let render: TestingLibrary['render'];
+let waitFor: TestingLibrary['waitFor'];
 
 /** Pending `whale-file://` fetches per file name, oldest first. */
 const inFlight = new Map<string, Array<(response: Response) => void>>();
@@ -81,6 +86,7 @@ function lightbox(entries: DirEntry[], initialIndex: number, open = true) {
 
 before(async () => {
   cleanupDom = globalJsdom();
+  ({ act, cleanup, fireEvent, render, waitFor } = await import('@testing-library/react'));
   await i18next.use(initReactI18next).init({
     lng: 'en',
     fallbackLng: 'en',

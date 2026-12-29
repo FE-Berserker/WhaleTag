@@ -1,12 +1,24 @@
-import { describe, it } from 'node:test';
+import { describe, it, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { promises as fs, realpathSync, type Dirent } from 'fs';
 import os from 'os';
 import path from 'path';
 import { compareNames } from '../../shared/name-collator';
-import { expandTree } from '../../shared/directory-stream';
+import { expandTree, type DirectoryProgress } from '../../shared/directory-stream';
+import type { DirEntry } from '../../shared/ipc-types';
 import { compactTree, directorySelection, invalidateSelection, selectChildren, takeTree } from './directory-selection';
+import { readDirectorySnapshot } from './directory-snapshot';
 import { listDirectoryLimited, treeSnapshot } from './fs-read';
+
+async function desktopFixture(t: TestContext): Promise<string> {
+  const root = await fs.mkdtemp(path.join(realpathSync.native(os.tmpdir()), 'whale-revisit-'));
+  t.after(() => {
+    invalidateSelection(root);
+    return fs.rm(root, { recursive: true, force: true });
+  });
+  for (let i = 0; i < 512; i++) await fs.writeFile(path.join(root, i + '.txt'), 'old');
+  return root;
+}
 
 describe('bounded directory order', () => {
   it('matches full stable sort and slice across late folders, ties, mixed scripts and hidden entries', () => {
@@ -96,25 +108,82 @@ describe('bounded directory order', () => {
     now += 10001;
     await visit(1);
     assert.equal(readdir.mock.callCount(), 6, 'expiry forces a new scan');
-    invalidateSelection(root);
-    changeDuringScan = true;
-    await visit(0);
-    changeDuringScan = false;
-    await visit(0);
-    assert.equal(readdir.mock.callCount(), 8, 'an invalidated scan cannot repopulate the cache');
+    for (const mode of [true, 'refresh'] as const) {
+      invalidateSelection(root);
+      const before = readdir.mock.callCount();
+      changeDuringScan = true;
+      await directorySelection(dirs[0], 10001, false, mode);
+      changeDuringScan = false;
+      await visit(0);
+      assert.equal(readdir.mock.callCount(), before + 2, 'an invalidated scan cannot repopulate the cache');
+    }
   });
 
-  it('reuses only unchanged desktop names and keeps file stats and tree contents fresh', async (t) => {
-    const root = await fs.mkdtemp(path.join(realpathSync.native(os.tmpdir()), 'whale-revisit-'));
+  it('only seeds a preview from an eligible complete desktop scan and always bypasses old names', async (t) => {
+    const root = await fs.mkdtemp(path.join(realpathSync.native(os.tmpdir()), 'whale-refresh-'));
     t.after(() => {
       invalidateSelection(root);
       return fs.rm(root, { recursive: true, force: true });
     });
+    const items: Pick<Dirent, 'name' | 'isDirectory' | 'isFile'>[] = Array.from({ length: 512 }, (_, i) => ({
+      name: String(i), isDirectory: () => false, isFile: () => true,
+    }));
+    const readdir = t.mock.method(fs, 'readdir', async () => items);
+    const stat = t.mock.method(fs, 'stat');
+    const access = t.mock.method(fs, 'access');
+    await directorySelection(root, 10001, false, false);
+    await directorySelection(root, 10001, undefined, 'refresh');
+    await directorySelection(root, 10000, false, 'refresh');
+    await directorySelection('relative', 10001, false, 'refresh');
+    await directorySelection('//server/share', 10001, false, 'refresh');
+    assert.equal(stat.mock.callCount(), 0, 'non-desktop, nonstandard and remote scans skip cache probes');
+
+    const refresh = () => directorySelection(root, 10001, false, 'refresh');
+    const preview = () => directorySelection(root, 10001, false, true);
+    await refresh();
+    const before = readdir.mock.callCount();
+    items.push({ name: 'new', isDirectory: () => false, isFile: () => true });
+    assert.equal((await refresh()).total, 513, 'refresh must enumerate even when the stamp matches');
+    assert.ok(await takeTree(root) === undefined, 'refresh does not prepare a tree');
+    assert.equal((await preview()).total, 513);
+    assert.equal(readdir.mock.callCount(), before + 1, 'only the preview reuses the refreshed names');
+    assert.equal(access.mock.callCount(), 1, 'cache hit checks read permission');
+
+    items.length = 511;
+    const probes = stat.mock.callCount();
+    await refresh();
+    assert.equal(stat.mock.callCount(), probes + 1, 'a small folder skips the second stamp');
+    items.push({ name: 'link', isDirectory: () => false, isFile: () => false });
+    await refresh();
+    await preview();
+    assert.equal(readdir.mock.callCount(), before + 4, 'special entries cannot seed previews');
+  });
+
+  it('drops refreshed names if the attribute pass finds a missing child or a different type', async (t) => {
+    const root = await desktopFixture(t);
+    const file = path.join(root, '0.txt');
+    const stale = await fs.readdir(root, { withFileTypes: true });
+    await fs.unlink(file);
+    for (const replaced of [false, true]) {
+      if (replaced) await fs.mkdir(file);
+      // Simulate a stale enumeration but keep the directory stamp stable
+      // throughout the request. Only the attribute pass can detect the race.
+      const readdir = t.mock.method(fs, 'readdir', async () => stale);
+      const result = await readDirectorySnapshot(root, { limit: 10001, showHiddenFiles: false });
+      readdir.mock.restore();
+      const entries = JSON.parse(result) as DirEntry[];
+      assert.equal(entries.find((e) => e.path === file)?.isDirectory, replaced ? true : undefined);
+      const next = await directorySelection(root, 10001, false, true);
+      assert.equal(next.selected.find((d) => d.name === '0.txt')?.isDirectory(), replaced ? true : undefined);
+    }
+  });
+
+  it('reuses only unchanged desktop names and keeps file stats and tree contents fresh', async (t) => {
+    const root = await desktopFixture(t);
     const file = path.join(root, '0.txt');
     await fs.mkdir(path.join(root, '.whale'));
     await fs.mkdir(path.join(root, 'Folder'));
     await fs.writeFile(path.join(root, '.hidden'), 'hidden');
-    for (let i = 0; i < 512; i++) await fs.writeFile(path.join(root, i + '.txt'), 'old');
     const tree = await treeSnapshot(root);
     assert.ok(!Array.isArray(tree));
     const rows = expandTree(JSON.parse(JSON.stringify(tree)));
@@ -124,10 +193,18 @@ describe('bounded directory order', () => {
 
     const readdir = t.mock.method(fs, 'readdir');
     const visit = () => listDirectoryLimited(root, 10001, false, () => {});
-    const first = await visit();
-    assert.equal(first.total, 513);
-    assert.equal(first.entries[1].size, 3);
+    const options = { limit: 10001, showHiddenFiles: false };
+    const first = JSON.parse(await readDirectorySnapshot(root, options)) as DirEntry[];
+    assert.equal(first.length, 513);
+    assert.equal(first[1].size, 3);
     await fs.writeFile(file, 'changed');
+    await fs.writeFile(first[96].path, 'tail');
+    const messages: DirectoryProgress[] = [];
+    const end = await readDirectorySnapshot(root, options, (json) => messages.push(JSON.parse(json)));
+    assert.deepEqual(JSON.parse(end), { complete: 513, messages: 2 });
+    assert.ok('head' in messages[0] && messages[0].head[1].size === 7);
+    assert.ok('sizes' in messages[1] && messages[1].sizes[0] === 4);
+    assert.equal(readdir.mock.callCount(), 1, 'the complete snapshot seeds the next preview');
     assert.equal((await visit()).entries[1].size, 7);
     assert.equal(readdir.mock.callCount(), 1, 'no second enumeration');
     assert.equal((await directorySelection(root, 10001, true, true)).total, 514);

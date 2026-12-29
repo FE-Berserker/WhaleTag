@@ -3,11 +3,13 @@
  * runtime — shared between the parent (main process) and the utility
  * process child (`index-worker.ts`).
  *
- * See `docs/15-perf-audit.md` §P0-2 for the design rationale. The plan is
- * minimum viable: 15 ops, lazy spawn, no progress push (deferred).
+ * See `docs/15-perf-audit.md` §P0-2 for the design rationale.
  */
 
 import type {
+  AdvancedSearchCursor,
+  AdvancedSearchPage,
+  AdvancedSearchSort,
   IndexEntry,
   FulltextHit,
   ExifProcessedRecord,
@@ -25,6 +27,7 @@ export type IndexWorkerOp =
   | 'index:refreshPaths'
   | 'index:query'
   | 'index:advanced'
+  | 'index:advancedPage'
   | 'index:tags'
   | 'index:status'
   | 'index:close'
@@ -46,12 +49,17 @@ export type IndexWorkerOp =
  */
 export type IndexWorkerArg =
   | { op: 'index:build'; arg: { rootPath: string } }
-  /** Targeted rebuild: only the given root-relative paths are re-checked. */
-  | { op: 'index:refreshPaths'; arg: { rootPath: string; paths: string[] } }
+  /** true upgrades legacy rows. 'verify' refreshes exact confirmed paths only.
+   * Neither mode descends into folders or migrates tag metadata. */
+  | { op: 'index:refreshPaths'; arg: { rootPath: string; paths: string[]; collectionOnly?: boolean | 'verify' } }
   | { op: 'index:query'; arg: { rootPath: string; q: string; pathPrefix?: string } }
   | {
       op: 'index:advanced';
       arg: { rootPath: string; q: SearchQuery; pathPrefix?: string };
+    }
+  | {
+      op: 'index:advancedPage';
+      arg: { rootPath: string; q: SearchQuery; cursor?: AdvancedSearchCursor; sort?: AdvancedSearchSort };
     }
   | { op: 'index:tags'; arg: { rootPath: string } }
   | { op: 'index:status'; arg: { rootPath: string } }
@@ -78,9 +86,17 @@ export type IndexWorkerArg =
 /** Per-op return type. Same discriminated-union shape as `IndexWorkerArg`. */
 export type IndexWorkerResult =
   | { op: 'index:build'; result: { count: number } }
-  | { op: 'index:refreshPaths'; result: { count: number } }
+  | {
+      op: 'index:refreshPaths';
+      result: {
+        count: number; incomplete?: boolean; changed?: boolean; conflicts?: string[];
+        /** Exact relative paths committed by a partially successful startup refresh. */
+        refreshed?: string[];
+      };
+    }
   | { op: 'index:query'; result: IndexEntry[] }
   | { op: 'index:advanced'; result: IndexEntry[] }
+  | { op: 'index:advancedPage'; result: AdvancedSearchPage }
   | { op: 'index:tags'; result: string[] }
   /** `error` is set when `.whale` is a link: the index reads as not built
    *  (`exists: false`) and the message says what to fix (meta-dir.ts). */

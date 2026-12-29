@@ -14,9 +14,10 @@ import assert from 'node:assert/strict';
 import { createRequire } from 'module';
 import type { TFunction } from 'i18next';
 
-import type { RecoverCorruptSidecarResult } from '../../../shared/ipc-types';
+import type {
+  RecoverCorruptSidecarResult, ResolveSidecarOwnershipResult, SidecarIssue,
+} from '../../../shared/ipc-types';
 import { createModuleInjector } from '../../test-support/module-cache';
-import type { CorruptSidecarIssue } from './SidecarIssuesAlert';
 // Type-only on purpose: the module itself is loaded after the stub is in.
 import type { HandleRecoverSidecar } from './useSidecarRecovery';
 
@@ -31,7 +32,7 @@ const require_ = createRequire(__filename);
 const { inject, restore } = createModuleInjector(require_);
 let useSidecarRecovery: HookModule['useSidecarRecovery'];
 
-const ISSUE: CorruptSidecarIssue = {
+const ISSUE: SidecarIssue = {
   kind: 'corrupt',
   reason: 'invalid-json',
   dirPath: 'C:\\photos',
@@ -39,7 +40,19 @@ const ISSUE: CorruptSidecarIssue = {
   sha256: 'a'.repeat(64),
   size: 10,
 };
+const RENAME = {
+  kind: 'ownership',
+  dirPath: ISSUE.dirPath,
+  sidecarPath: ISSUE.sidecarPath,
+  sourceName: '02.txt',
+  targetName: 'renamed.txt',
+  tags: ['custom-approved'],
+  readOnly: false,
+  token: 'a'.repeat(64),
+} satisfies SidecarIssue;
 
+let resolveResult: ResolveSidecarOwnershipResult = { status: 'conflict' };
+const resolveArgs: unknown[] = [];
 let recoverResult: RecoverCorruptSidecarResult = {
   status: 'recovered',
   backupPath: 'C:\\photos\\.whale\\wsd.json.bak',
@@ -59,6 +72,7 @@ const t = ((key: string) => key) as unknown as TFunction;
 
 function Probe({ seen }: { seen: { current: HandleRecoverSidecar | null } }) {
   seen.current = useSidecarRecovery({
+    workflowValues: ['custom-review', 'custom-approved'],
     refresh: async () => {
       refreshed += 1;
     },
@@ -83,6 +97,11 @@ before(async () => {
   ({ cleanup, render } = await import('@testing-library/react'));
   inject('-/services/ipc-api', {
     ipcApi: {
+      resolveSidecarOwnership: async (args: unknown) => {
+        resolveArgs.push(args);
+        if (recoverError) throw recoverError;
+        return resolveResult;
+      },
       recoverCorruptSidecar: async (args: unknown) => {
         recoverArgs.push(args);
         if (recoverError) throw recoverError;
@@ -100,6 +119,8 @@ afterEach(() => {
   recoverResult = { status: 'recovered', backupPath: 'C:\\photos\\.whale\\wsd.json.bak' };
   recoverError = null;
   recoverArgs.length = 0;
+  resolveResult = { status: 'conflict' };
+  resolveArgs.length = 0;
   refreshed = 0;
   notices.length = 0;
 });
@@ -109,6 +130,39 @@ after(() => {
 });
 
 describe('useSidecarRecovery', () => {
+  it('submits only the confirmed identity and active workflow, then offers the backup and refreshes', async () => {
+    const backupPath = 'C:\\photos\\.whale\\original.bak';
+    resolveResult = { status: 'resolved', backupPath };
+    await mount().current()(RENAME);
+    assert.deepEqual(resolveArgs, [{
+      dirPath: RENAME.dirPath, sourceName: RENAME.sourceName, targetName: RENAME.targetName,
+      token: RENAME.token, workflowValues: ['custom-review', 'custom-approved'],
+    }]);
+    assert.deepEqual(recoverArgs, []);
+    assert.deepEqual(notices, [
+      { text: 'sidecarOwnershipResolved', severity: 'success', opts: { backupPath } },
+    ]);
+    assert.equal(refreshed, 1);
+  });
+
+  it('refreshes a stale ownership conflict without retrying the merge', async () => {
+    await mount().current()(RENAME);
+    assert.equal(resolveArgs.length, 1);
+    assert.deepEqual(notices, [
+      { text: 'sidecarOwnershipConflict', severity: 'warning', opts: undefined },
+    ]);
+    assert.equal(refreshed, 1);
+  });
+
+  it('keeps the pending issue on a failed merge', async () => {
+    recoverError = new Error('EBUSY');
+    await mount().current()(RENAME);
+    assert.deepEqual(notices, [
+      { text: 'sidecarOwnershipFailed EBUSY', severity: 'error', opts: undefined },
+    ]);
+    assert.equal(refreshed, 0);
+  });
+
   it('recovers with the expected bytes, reports the backup and re-reads the directory', async () => {
     await mount().current()(ISSUE);
     assert.deepEqual(recoverArgs, [

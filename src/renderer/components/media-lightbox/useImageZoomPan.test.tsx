@@ -17,6 +17,7 @@ type Props = UseImageZoomPanOptions;
 
 let act: TestingLibrary['act'];
 let cleanup: TestingLibrary['cleanup'];
+let render: TestingLibrary['render'];
 let renderHook: TestingLibrary['renderHook'];
 let useImageZoomPan: ZoomPanModule['useImageZoomPan'];
 let cleanupDom: (() => void) | undefined;
@@ -25,30 +26,24 @@ const initial: Props = {
   open: true,
   mediaKey: '/album/a.jpg',
   isVideo: false,
-  objectUrl: 'blob:a',
 };
 
 before(async () => {
   cleanupDom = globalJsdom();
-  ({ act, cleanup, renderHook } = await import('@testing-library/react'));
+  ({ act, cleanup, render, renderHook } = await import('@testing-library/react'));
   ({ useImageZoomPan } = await import('./useImageZoomPan'));
 });
 
 afterEach(() => cleanup());
 after(() => cleanupDom?.());
 
-/**
- * Mount the hook the way the lightbox does: the `<img>` is attached to the
- * ref after the first render, and the wheel listener binds on the next
- * render that sees the element (keyed on the object URL, as in the viewer).
- */
+/** Give the hook an image as React would when the loaded node commits. */
 function mount(props: Partial<Props> = {}) {
   const view = renderHook((p: Props) => useImageZoomPan(p), {
     initialProps: { ...initial, ...props },
   });
   const img = document.createElement('img');
-  view.result.current.imgRef.current = img;
-  view.rerender({ ...initial, ...props, objectUrl: 'blob:b' });
+  view.result.current.imgRef(img);
   return { view, img };
 }
 
@@ -76,6 +71,27 @@ function near(actual: number, expected: number): void {
 }
 
 describe('useImageZoomPan wheel', () => {
+  it('follows the actual image node, including a remount with the same URL', () => {
+    function Viewer({ id, open = true }: { id: string; open?: boolean }) {
+      const { imgRef, zoom } = useImageZoomPan({ ...initial, open });
+      return <img key={id} ref={imgRef} src="blob:a" alt="preview" data-zoom={zoom} />;
+    }
+    const view = render(<Viewer id="first" />);
+    const first = view.getByAltText('preview') as HTMLImageElement;
+    view.rerender(<Viewer id="replacement" />);
+    const replacement = view.getByAltText('preview') as HTMLImageElement;
+    assert.ok(first !== replacement);
+    assert.ok(!wheel(first, -1).defaultPrevented, 'detached nodes must not consume input');
+    assert.ok(wheel(replacement, -1).defaultPrevented);
+    assert.equal(replacement.dataset.zoom, '1.15', 'one notch must have exactly one effect');
+    view.rerender(<Viewer id="replacement" open={false} />);
+    assert.ok(!wheel(replacement, -1).defaultPrevented, 'closing must release the wheel');
+    view.rerender(<Viewer id="replacement" />);
+    assert.ok(wheel(replacement, 1).defaultPrevented);
+    view.unmount();
+    assert.ok(!wheel(replacement, -1).defaultPrevented);
+  });
+
   it('zooms by 1.15 per notch and owns the wheel on images', () => {
     const { view, img } = mount();
     assert.equal(zoomOf(view), 1);

@@ -10,16 +10,25 @@ import { useTranslation } from 'react-i18next';
 export function SelectionSummary({
   selectedCount,
   hiddenSelectedCount,
+  ownLine = false,
 }: {
   selectedCount: number;
   hiddenSelectedCount: number;
+  ownLine?: boolean;
 }) {
   const { t } = useTranslation();
   if (selectedCount + hiddenSelectedCount === 0) return null;
   return (
     <Box
+      role="status"
+      data-testid="selection-summary"
       sx={{
-        minWidth: 132,
+        minWidth: 0,
+        maxWidth: '100%',
+        flexBasis: ownLine ? '100%' : 'auto',
+        ml: 'auto',
+        overflowWrap: 'anywhere',
+        fontVariantNumeric: 'tabular-nums',
         display: 'flex',
         flexDirection: 'column',
         alignItems: 'flex-end',

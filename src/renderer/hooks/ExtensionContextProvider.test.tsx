@@ -3,6 +3,7 @@ import { after, afterEach, before, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'module';
 import { createElement, useEffect, useRef } from 'react';
+import type { ConfirmDiscardChoice } from '-/components/ConfirmDiscardDialog';
 import type { DirEntry } from '../../shared/ipc-types';
 import type { ExtensionManifest } from '../../shared/extension-types';
 
@@ -19,6 +20,7 @@ let Provider: ProviderModule['ExtensionContextProvider'];
 let useExtensionContext: ProviderModule['useExtensionContext'];
 let useExtensionActions: ProviderModule['useExtensionActions'];
 let useExtensionTabs: ProviderModule['useExtensionTabs'];
+let useShowFileBrowser: ProviderModule['useShowFileBrowser'];
 
 const require_ = createRequire(__filename);
 const BINARY_BASE64 = 'AAECf4D+/w=='; // 7 bytes
@@ -36,6 +38,9 @@ let readTextFileImpl: (filePath: string) => Promise<string>;
 let probeCtx: ExtensionContextValue | null = null;
 let probeActions: ExtensionActions | null = null;
 let probeTabs: ExtensionTabs | null = null;
+let showFiles: () => void;
+let confirmClose: ((choice: ConfirmDiscardChoice) => void) | null = null;
+let flushEditors: (() => Promise<void>) | null = null;
 
 const location = {
   id: 'loc-1',
@@ -49,7 +54,7 @@ const fakeState = {
     registry: null,
     userDefaults: {},
     enabledOverrides: {},
-    editState: {},
+    editState: {} as Record<string, { dirty: boolean }>,
   },
 };
 
@@ -104,6 +109,7 @@ function injectMock(moduleName: string, exports: unknown): void {
 function Probe(props: { onReady?: (ctx: ExtensionContextValue) => void }) {
   const ctx = useExtensionContext();
   probeCtx = ctx;
+  showFiles = useShowFileBrowser();
   const onReadyRef = useRef(props.onReady);
   onReadyRef.current = props.onReady;
   useEffect(() => {
@@ -166,7 +172,9 @@ before(async () => {
     },
   });
   injectMock('-/services/extension-save-flush', {
-    registerExtensionSaveFlush: () => () => {},
+    registerExtensionSaveFlush: (handler: typeof flushEditors) => {
+      flushEditors = handler;
+    },
   });
   injectMock('-/services/extension-dispatch', {
     selectExtension: () => null,
@@ -176,8 +184,10 @@ before(async () => {
   });
   injectMock('-/components/ConfirmDiscardDialog', {
     __esModule: true,
-    default: () => null,
-    ConfirmDiscardChoice: undefined,
+    default: (props: { open: boolean; onChoose: typeof confirmClose }) => {
+      confirmClose = props.open ? props.onChoose : null;
+      return null;
+    },
   });
   injectMock('react-redux', {
     useDispatch: () => mockDispatch,
@@ -198,6 +208,7 @@ before(async () => {
   useExtensionContext = mod.useExtensionContext;
   useExtensionActions = mod.useExtensionActions;
   useExtensionTabs = mod.useExtensionTabs;
+  useShowFileBrowser = mod.useShowFileBrowser;
 
   ({ cleanup, render, act } = await import('@testing-library/react'));
 });
@@ -207,6 +218,9 @@ afterEach(() => {
   probeCtx = null;
   probeActions = null;
   probeTabs = null;
+  confirmClose = null;
+  flushEditors = null;
+  fakeState.extensions.editState = {};
   dispatched.length = 0;
   notices.length = 0;
   readFileBase64Calls.length = 0;
@@ -225,13 +239,137 @@ after(() => {
   }
 });
 
-describe('ExtensionContextProvider file reads', () => {
-  const textManifest: ExtensionManifest = {
-    ...savedManifest,
-    id: 'text-editor',
-    fileTypes: ['txt'],
-  };
+const textManifest: ExtensionManifest = {
+  ...savedManifest,
+  id: 'text-editor',
+  fileTypes: ['txt'],
+};
 
+describe('ExtensionContextProvider file browser', () => {
+  async function closeDirty(id: string, choice: ConfirmDiscardChoice) {
+    let closing!: ReturnType<ExtensionContextValue['closeTab']>;
+    act(() => {
+      assert.ok(probeCtx);
+      closing = probeCtx.closeTab(id);
+    });
+    assert.equal(probeCtx?.activeTabId, id, 'show the document being closed');
+    await act(async () => {
+      assert.ok(confirmClose, 'dirty tab must prompt');
+      confirmClose(choice);
+      await closing;
+    });
+    assert.equal(probeCtx?.activeTabId, null, 'return to the located file');
+    return closing;
+  }
+
+  it('keeps hidden tabs available for window save and reactivation without a reread', async () => {
+    render(createElement(Provider, null, createElement(Probe, {})));
+    assert.ok(probeCtx);
+    const reveal = showFiles;
+    const file = makeEntry('notes.txt', 'txt');
+    await act(async () => probeCtx!.openWithExtension(file, textManifest));
+    const tab = probeCtx.tabs[0];
+    const saves: string[] = [];
+    fakeState.extensions.editState[tab.id] = { dirty: true };
+    probeCtx.registerSaveCurrent(tab.id, async () => {
+      saves.push(tab.id);
+      return true;
+    });
+
+    act(reveal);
+    assert.equal(showFiles, reveal);
+    assert.equal(probeCtx.activeTabId, null);
+    assert.equal(probeCtx.activeView, null);
+    assert.ok(probeCtx.tabs[0] === tab);
+    assert.deepEqual(saves, []);
+    assert.ok(flushEditors);
+    await flushEditors();
+    assert.deepEqual(saves, [tab.id]);
+    await act(async () => probeCtx!.openWithExtension(file, textManifest));
+    assert.equal(probeCtx.activeTabId, tab.id);
+    assert.deepEqual(readTextFileCalls, [file.path]);
+  });
+
+  for (const choice of ['save', 'discard'] as const) {
+    it(`returns to the browser after cancel, failed save and ${choice} of a hidden tab`, async () => {
+      render(createElement(Provider, null, createElement(Probe, {})));
+      assert.ok(probeCtx);
+      await act(async () => {
+        await probeCtx!.openWithExtension(makeEntry('keep.txt', 'txt'), textManifest);
+        await probeCtx!.openWithExtension(makeEntry('draft.txt', 'txt'), textManifest);
+      });
+      const id = probeCtx.tabs[0].id;
+      fakeState.extensions.editState[id] = { dirty: true };
+      act(showFiles);
+      assert.equal(await closeDirty(id, 'cancel'), 'cancelled');
+      probeCtx.registerSaveCurrent(id, async () => false);
+      assert.equal(await closeDirty(id, 'save'), 'cancelled');
+      assert.equal(probeCtx.tabs.length, 2);
+      let saved = false;
+      probeCtx.registerSaveCurrent(id, async () => {
+        saved = true;
+        fakeState.extensions.editState[id].dirty = false;
+        return true;
+      });
+      assert.equal(await closeDirty(id, choice), 'closed');
+      assert.equal(saved, choice === 'save');
+      assert.deepEqual(probeCtx.tabs.map((tab) => tab.title), ['keep.txt']);
+    });
+  }
+
+  it('does not obscure a result revealed while a save fails', async () => {
+    render(createElement(Provider, null, createElement(Probe, {})));
+    assert.ok(probeCtx);
+    await act(async () =>
+      probeCtx!.openWithExtension(makeEntry('draft.txt', 'txt'), textManifest)
+    );
+    const id = probeCtx.tabs[0].id;
+    fakeState.extensions.editState[id] = { dirty: true };
+    let finishSave!: (ok: boolean) => void;
+    probeCtx.registerSaveCurrent(id, () => new Promise<boolean>((resolve) => {
+      finishSave = resolve;
+    }));
+    let closing!: ReturnType<ExtensionContextValue['closeTab']>;
+    act(() => {
+      closing = probeCtx!.closeTab(id);
+    });
+    await act(async () => {
+      assert.ok(confirmClose);
+      confirmClose('save');
+    });
+    act(showFiles);
+    await act(async () => {
+      finishSave(false);
+      assert.equal(await closing, 'cancelled');
+    });
+    assert.equal(probeCtx.activeTabId, null);
+    assert.equal(probeCtx.tabs[0].id, id);
+  });
+
+  it('stays on files when a read fails either side of a reveal', async () => {
+    render(createElement(Provider, null, createElement(Probe, {})));
+    assert.ok(probeCtx);
+    await act(async () =>
+      probeCtx!.openWithExtension(makeEntry('keep.txt', 'txt'), textManifest)
+    );
+    const broken = makeEntry('broken.txt', 'txt');
+    readTextFileImpl = async () => {
+      throw new Error('denied');
+    };
+    await act(async () => {
+      const opening = probeCtx!.openWithExtension(broken, textManifest);
+      showFiles();
+      await opening;
+    });
+    assert.equal(probeCtx.activeTabId, null);
+    await act(async () => probeCtx!.openWithExtension(broken, textManifest));
+    assert.equal(probeCtx.activeTabId, null);
+    assert.equal(probeCtx.tabs.length, 1);
+    assert.equal(probeCtx.error, 'denied');
+  });
+});
+
+describe('ExtensionContextProvider file reads', () => {
   it('opens binary files through Main base64, never btoa/ArrayBuffer in the renderer', async () => {
     const view = render(
       createElement(

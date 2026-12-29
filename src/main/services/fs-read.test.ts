@@ -102,7 +102,9 @@ describe('directory browsing workload', () => {
     for (let i = 0; i < 512; i++) await fsp.writeFile(path.join(root, i + '.txt'), 'hello');
     const expected = (await listDirectoryLimited(root, 512, false)).entries;
     const phases: string[] = [];
+    let firstScreen: readonly unknown[] | undefined;
     const fast = await listDirectoryLimited(root, 512, false, (message) => {
+      if ('head' in message) firstScreen = message.head;
       phases.push('head' in message ? 'head' : 'tail');
     }, (prefix, names) => {
       phases.push('lookup');
@@ -111,6 +113,7 @@ describe('directory browsing workload', () => {
       return Float64Array.from(expected.slice(96).flatMap((e) => [e.size, Date.parse(e.modified)]));
     });
     assert.deepEqual(phases, ['head', 'lookup', 'tail']);
+    assert.equal(firstScreen?.length, 96, 'assembling the result must not mutate the published head');
     assert.deepEqual(fast.entries, expected);
     for (const pairs of [null, new Float64Array(4), new Float64Array(832).fill(-1),
       new Float64Array(832).fill(NaN)]) {

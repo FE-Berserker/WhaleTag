@@ -1,10 +1,11 @@
 import path from 'path';
-import { promises as fsp, type Stats } from 'fs';
+import { promises as fsp } from 'fs';
 import { mergeTags } from '../shared/tags';
 import type { IndexEntry } from '../shared/ipc-types';
-import { readSidecars } from './sidecar';
+import { readCollectionSidecars, readSidecars } from './sidecar';
+import { identityFromStat, isSafeSidecarName } from './sidecar-identity';
 import { mapWithConcurrency } from './concurrency';
-import { isSameOrDescendantPath } from './path-fold';
+import { foldPath, isSameOrDescendantPath } from './path-fold';
 
 /**
  * Walks a location root into a flat list of IndexEntry (relative paths,
@@ -32,26 +33,54 @@ function extOf(name: string): string {
     : '';
 }
 
-function makeEntry(
+// Get the full NTFS file ID and metadata in one snapshot. Linked files
+// are searchable but their targets never supply an identity for editing.
+async function readEntry(
   rootPath: string,
   fullPath: string,
   name: string,
-  isDir: boolean,
-  mtime: number,
-  size: number,
-  tags: string[],
-  tagsUnreadable = false
-): IndexEntry {
+  collectionDevice?: bigint
+): Promise<IndexEntry | null> {
+  const link = await fsp.lstat(fullPath, { bigint: true });
+  if (collectionDevice !== undefined && (link.dev !== collectionDevice || link.isSymbolicLink())) return null;
+  const stat = link.isSymbolicLink() ? await fsp.stat(fullPath, { bigint: true }) : link;
+  const isDir = stat.isDirectory();
+  // A junction can point back up the tree. Never recurse into a link.
+  if (isDir ? link.isSymbolicLink() : !stat.isFile()) return null;
+  const identity = identityFromStat(link);
+  // BigIntStats.mtime truncates. Keep the same millisecond rounding as
+  // Stats.mtime and the collection's pre-commit check.
+  const mtime = Math.round(Number(stat.mtimeMs) + Number(stat.mtimeNs % 1_000_000n) / 1_000_000);
   return {
     name,
     path: toRel(rootPath, fullPath),
     isDir,
-    size: isDir ? 0 : size,
+    size: isDir ? 0 : Number(stat.size),
     mtime,
+    ...(identity && { identity }),
     ext: isDir ? '' : extOf(name),
-    tags,
-    ...(tagsUnreadable ? { tagsUnreadable: true } : {}),
+    tags: [],
   };
+}
+
+/** A folder's own tags live beside its siblings in the parent wsd.json.
+ * Only files also have filename-embedded tags in the search index. */
+async function fillEntryTags(dir: string, entries: IndexEntry[]): Promise<void> {
+  if (!entries.length) return;
+  let sidecars: Awaited<ReturnType<typeof readSidecars>> = {};
+  try {
+    sidecars = await readSidecars(dir, entries.map((entry) => entry.name));
+  } catch (error) {
+    // An unreadable aggregate keeps the prior index tags. An ownership
+    // conflict instead omits just the disputed metadata in a successful read:
+    // the resulting empty tags must replace any approval on the old name.
+    console.warn('[indexer] Sidecar read failed; indexing without stored tags:', dir, error);
+    for (const entry of entries) entry.tagsUnreadable = true;
+  }
+  for (const entry of entries) {
+    const tags = sidecars[entry.name]?.tags ?? [];
+    entry.tags = entry.isDir ? tags : mergeTags(entry.name, tags);
+  }
 }
 
 /** Result of a walk: the entries plus whether every path could be read. */
@@ -97,6 +126,14 @@ interface WalkContext {
   entries: IndexEntry[];
   unreadable: string[];
   onProgress?: (scanned: number) => void;
+  /** In a watcher burst, a touched path may also occur in a touched subtree. */
+  pendingTags?: Map<string, IndexEntry[]>;
+}
+
+function queueTags(pending: Map<string, IndexEntry[]>, dir: string, entry: IndexEntry): void {
+  const siblings = pending.get(dir);
+  if (siblings) siblings.push(entry);
+  else pending.set(dir, [entry]);
 }
 
 /**
@@ -119,76 +156,29 @@ async function walkDir(ctx: WalkContext, dir: string, isRoot: boolean): Promise<
     }
     return 'vanished';
   }
-  // Stat with bounded concurrency, then split files / dirs so the directory's
-  // sidecars can be read once (wsd.json is a single aggregated file).
+  // Stat with bounded concurrency, then read the parent sidecar once.
   const stats = await mapWithConcurrency(names, 16, async (name) => {
     const full = path.join(dir, name);
     try {
-      const link = await fsp.lstat(full);
-      if (link.isSymbolicLink()) {
-        // Follow symlinked files (cheap, cannot recurse) but never a
-        // symlinked directory: a Windows junction can point back up the
-        // tree, turning this walk into unbounded recursion (ENAMETOOLONG)
-        // and latching `complete:false`, which disables the delete pass for
-        // the whole root. dir-watcher already refuses the same descent.
-        const target = await fsp.stat(full);
-        if (target.isDirectory()) return null;
-        return { name, full, stat: target };
-      }
-      return { name, full, stat: link };
+      return await readEntry(ctx.rootPath, full, name);
     } catch (error) {
       if (!isVanished(error)) ctx.unreadable.push(full);
       return null;
     }
   });
-  const dirs: { name: string; full: string; stat: Stats }[] = [];
-  const files: { name: string; full: string; stat: Stats }[] = [];
-  for (const s of stats) {
-    if (!s) continue;
-    if (s.stat.isDirectory()) {
-      if (!IGNORE_DIRS.has(s.name)) dirs.push(s);
-    } else if (s.stat.isFile()) {
-      files.push(s);
+  const dirs: string[] = [];
+  const entries: IndexEntry[] = [];
+  for (const entry of stats) {
+    if (!entry) continue;
+    if (entry.isDir) {
+      if (IGNORE_DIRS.has(entry.name)) continue;
+      dirs.push(path.join(dir, entry.name));
     }
+    ctx.entries.push(entry);
+    if (ctx.pendingTags) queueTags(ctx.pendingTags, dir, entry);
+    else entries.push(entry);
   }
-
-  for (const { name, full, stat } of dirs) {
-    ctx.entries.push(
-      makeEntry(ctx.rootPath, full, name, true, stat.mtime.getTime(), 0, [])
-    );
-  }
-
-  if (files.length) {
-    let sidecars: Awaited<ReturnType<typeof readSidecars>> = {};
-    let tagsUnreadable = false;
-    try {
-      sidecars = await readSidecars(dir, files.map((f) => f.name));
-    } catch (error) {
-      // A corrupt/unreadable wsd.json must not abort the whole location scan.
-      // Keep the error visible and index this directory without stored tags;
-      // write APIs still reject so the damaged metadata is never overwritten.
-      // `tagsUnreadable` tells the ingester to keep the tags already stored
-      // for these rows — a transient read failure must not erase the tag
-      // index (the sidecar itself is still intact on disk).
-      tagsUnreadable = true;
-      console.warn('[indexer] Sidecar read failed; indexing without stored tags:', dir, error);
-    }
-    for (const { name, full, stat } of files) {
-      const tags = mergeTags(name, sidecars[name]?.tags ?? []);
-      ctx.entries.push(
-        makeEntry(
-          ctx.rootPath,
-          full,
-          name,
-          false,
-          stat.mtime.getTime(),
-          stat.size,
-          tags,
-          tagsUnreadable
-        )
-      );
-    }
-  }
+  if (!ctx.pendingTags) await fillEntryTags(dir, entries);
 
   // Recurse into subdirs with bounded concurrency (was a serial
   // `for ... await`), so a wide location (many top-level subdirs) doesn't
@@ -196,7 +186,7 @@ async function walkDir(ctx: WalkContext, dir: string, isRoot: boolean): Promise<
   // so concurrent walks share it safely — JS async only interleaves at await
   // boundaries, never mid-statement. Insertion order becomes non-deterministic,
   // which is fine: the SQLite index is order-independent and queries re-sort.
-  await mapWithConcurrency(dirs, 8, ({ full }) => walkDir(ctx, full, false));
+  await mapWithConcurrency(dirs, 8, (full) => walkDir(ctx, full, false));
 
   // docs/04 §10 progress (scan phase): report after each directory; the
   // worker throttles the actual events.
@@ -256,14 +246,80 @@ async function passesThroughLink(
     if (isLink === undefined) {
       try {
         isLink = (await fsp.lstat(current)).isSymbolicLink();
-      } catch {
-        return false;
+      } catch (error) {
+        return !isVanished(error);
       }
       checked.set(current, isLink);
     }
     if (isLink) return true;
   }
   return false;
+}
+
+/** One page of exact rows. Never feed this report to the watcher's subtree
+ * purge: a directory result here says nothing about its descendants. */
+export interface CollectionReport {
+  entries: IndexEntry[];
+  removed: string[];
+  unreadable: string[];
+  conflicts: string[];
+}
+
+/** Main has checked local/writable roots and sharing policy. Recheck paths
+ * from the index before sampling them, without following links, descending
+ * into a selected directory or performing a sidecar migration. */
+export async function buildCollectionReport(
+  rootPath: string,
+  paths: readonly string[]
+): Promise<CollectionReport> {
+  const report: CollectionReport = { entries: [], removed: [], unreadable: [], conflicts: [] };
+  if (!paths.length) return report;
+  const root = path.resolve(rootPath);
+  const location = await fsp.lstat(root, { bigint: true });
+  if (!location.isDirectory() || foldPath(await fsp.realpath(root)) !== foldPath(root)) {
+    throw new Error('Refused: redirected collection location');
+  }
+  const checked = new Map<string, boolean>();
+  const groups = new Map<string, IndexEntry[]>();
+  await mapWithConcurrency(paths, 8, async (rel) => {
+    if (!rel.split('/').every((name) => isSafeSidecarName(name) && !IGNORE_DIRS.has(name)) ||
+        await passesThroughLink(root, rel, checked)) {
+      report.unreadable.push(rel);
+      return;
+    }
+    const full = path.join(root, rel);
+    try {
+      const item = await readEntry(root, full, path.basename(full), location.dev);
+      // lstat can still resolve an old spelling after a case-only rename.
+      if (!item?.identity || toRel(root, await fsp.realpath(full)) !== rel) {
+        report.unreadable.push(rel);
+        return;
+      }
+      queueTags(groups, path.dirname(full), item);
+    } catch (error) {
+      if (isVanished(error)) report.removed.push(rel);
+      else report.unreadable.push(rel);
+    }
+  });
+  await mapWithConcurrency([...groups], 4, async ([dir, siblings]) => {
+    try {
+      const ids = new Map(siblings.map((item) => [item.name, item.identity!]));
+      const { sidecars, blocked } = await readCollectionSidecars(dir, ids);
+      for (const item of siblings) {
+        if (blocked.has(item.name)) {
+          report.conflicts.push(item.path);
+          continue;
+        }
+        const tags = sidecars[item.name]?.tags ?? [];
+        item.tags = item.isDir ? tags : mergeTags(item.name, tags);
+        report.entries.push(item);
+      }
+    } catch (error) {
+      console.warn('[indexer] Could not verify collection sidecars:', dir, error);
+      report.unreadable.push(...siblings.map((item) => item.path));
+    }
+  });
+  return report;
 }
 
 /**
@@ -285,10 +341,22 @@ export async function buildTouchReport(
   relPaths: readonly string[]
 ): Promise<TouchReport> {
   const report: TouchReport = { entries: [], replaced: [], removed: [], unreadable: [] };
-  const ctx: WalkContext = { rootPath, entries: report.entries, unreadable: report.unreadable };
+  const pendingTags = new Map<string, IndexEntry[]>();
+  const ctx: WalkContext = { rootPath, entries: report.entries, unreadable: report.unreadable, pendingTags };
   const root = path.resolve(rootPath);
   const linkChecked = new Map<string, boolean>();
-  const pendingFiles: { entry: IndexEntry; full: string; name: string }[] = [];
+  // A case-only rename can make lstat succeed for both spellings. Ask for
+  // actual directory names only on such a collision. A case-sensitive
+  // volume can contain both entries, so folding alone never removes one.
+  const spellings = new Map<string, string>();
+  const collisions = new Set<string>();
+  const listings = new Map<string, Set<string>>();
+  for (const spelled of relPaths) {
+    const key = foldPath(spelled);
+    const prior = spellings.get(key);
+    if (prior !== undefined && prior !== spelled) collisions.add(key);
+    spellings.set(key, spelled);
+  }
 
   for (const spelled of relPaths) {
     const full = path.resolve(root, spelled);
@@ -304,18 +372,25 @@ export async function buildTouchReport(
       continue;
     }
 
-    let stat: Stats;
+    let entry: IndexEntry | null;
     try {
-      const link = await fsp.lstat(full);
-      if (link.isSymbolicLink()) {
-        const target = await fsp.stat(full);
-        if (target.isDirectory()) {
+      if (collisions.has(foldPath(spelled))) {
+        const parent = path.dirname(full);
+        let names = listings.get(parent);
+        if (!names) {
+          names = new Set(await fsp.readdir(parent));
+          listings.set(parent, names);
+        }
+        if (!names.has(path.basename(full))) {
           report.removed.push(rel);
           continue;
         }
-        stat = target;
-      } else {
-        stat = link;
+      }
+      entry = await readEntry(rootPath, full, path.basename(full));
+      if (!entry) {
+        // Linked directories, sockets, FIFOs… never belong in the index.
+        report.removed.push(rel);
+        continue;
       }
     } catch (error) {
       if (isVanished(error)) report.removed.push(rel);
@@ -323,56 +398,20 @@ export async function buildTouchReport(
       continue;
     }
 
-    if (stat.isDirectory()) {
+    if (entry.isDir) {
       const outcome = await walkDir(ctx, full, false);
-      if (outcome === 'walked') {
-        // The directory's own row too: a full walk gets it from the parent's
-        // listing, and `replaced` drops the stored one with its subtree.
-        ctx.entries.push(
-          makeEntry(rootPath, full, path.basename(full), true, stat.mtime.getTime(), 0, [])
-        );
-        report.replaced.push(rel);
-      } else if (outcome === 'vanished') report.removed.push(rel);
-    } else if (stat.isFile()) {
-      const name = path.basename(full);
-      const entry = makeEntry(
-        rootPath,
-        full,
-        name,
-        false,
-        stat.mtime.getTime(),
-        stat.size,
-        []
-      );
-      report.entries.push(entry);
-      pendingFiles.push({ entry, full, name });
-    } else {
-      // Sockets, FIFOs… are never indexed; a row stored for that path is stale.
-      report.removed.push(rel);
+      if (outcome !== 'walked') {
+        if (outcome === 'vanished') report.removed.push(rel);
+        continue;
+      }
+      report.replaced.push(rel);
     }
+    // Include a touched directory's own row, which a full walk derives from
+    // its parent's listing. Replacing the subtree drops that stored row too.
+    report.entries.push(entry);
+    queueTags(pendingTags, path.dirname(full), entry);
   }
 
-  // A watcher burst often contains many files from one directory. Read that
-  // directory's aggregate sidecar once, then apply it to each pending entry in
-  // its original position (walked directories keep their existing behaviour).
-  const filesByDir = new Map<string, typeof pendingFiles>();
-  for (const pending of pendingFiles) {
-    const dir = path.dirname(pending.full);
-    const siblings = filesByDir.get(dir);
-    if (siblings) siblings.push(pending);
-    else filesByDir.set(dir, [pending]);
-  }
-  for (const [dir, files] of filesByDir) {
-    try {
-      const sidecars = await readSidecars(dir, files.map((file) => file.name));
-      for (const file of files) {
-        file.entry.tags = mergeTags(file.name, sidecars[file.name]?.tags ?? []);
-      }
-    } catch (error) {
-      // Same degradation as a full walk: keep every stored tag on this batch.
-      console.warn('[indexer] Sidecar read failed; indexing without stored tags:', dir, error);
-      for (const file of files) file.entry.tagsUnreadable = true;
-    }
-  }
+  await mapWithConcurrency([...pendingTags], 8, ([dir, entries]) => fillEntryTags(dir, entries));
   return report;
 }

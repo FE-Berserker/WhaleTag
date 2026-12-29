@@ -104,6 +104,7 @@ before(async () => {
           enabled: 'Enabled',
           deleteToTrash: 'Move deleted files to trash',
           showHiddenFiles: 'Show hidden files',
+            smartCollections: 'Smart collections',
           showLunar: 'Show lunar calendar',
           taskReminder: 'Task reminder',
           close: 'Close',
@@ -165,12 +166,11 @@ after(async () => {
 });
 
 describe('SettingsDialog accessibility', () => {
-  it('names all three general Switches without a static Enabled label', () => {
+  it('names all general switches and enables smart collections for existing profiles', () => {
     const { getAllByRole, getByRole, queryByText } = renderDialog('general');
 
-    // The third switch is Delete to trash; all three expose their own checked
-    // state, so the two old always-on text labels were redundant and wrong.
-    assert.equal(getAllByRole('switch').length, 3);
+    assert.equal(getAllByRole('switch').length, 4);
+    getByRole('switch', { name: 'Smart collections', checked: true });
     getByRole('switch', { name: 'Move deleted files to trash' });
     getByRole('switch', { name: 'Show hidden files' });
     getByRole('switch', { name: 'Show lunar calendar' });

@@ -119,6 +119,7 @@ const whaleApi: WhaleApi = {
   // process can confine writes to them (defense-in-depth).
   setAllowedRoots: (roots, readOnlyRoots) =>
     invokeChannel('fs:setAllowedRoots', roots, readOnlyRoots),
+  checkLocationRoot: (rootPath) => invokeChannel('fs:checkLocationRoot', rootPath),
 
   // Mutations
   rename: (oldPath: string, newPath: string) =>
@@ -199,6 +200,13 @@ const whaleApi: WhaleApi = {
     invokeChannel('index:query', rootPath, q),
   advancedIndex: (rootPath: string, q: SearchQuery) =>
     invokeChannel('index:advanced', rootPath, q),
+  advancedIndexPage: (rootPath, q, cursor, sort, collection) => {
+    if (collection) return invokeChannel('index:advancedPage', rootPath, q, cursor, sort, true);
+    if (sort !== undefined) return invokeChannel('index:advancedPage', rootPath, q, cursor, sort);
+    return cursor === undefined
+      ? invokeChannel('index:advancedPage', rootPath, q)
+      : invokeChannel('index:advancedPage', rootPath, q, cursor);
+  },
   indexTags: (rootPath: string) =>
     invokeChannel('index:tags', rootPath),
   indexStatus: (rootPath: string) =>
@@ -223,12 +231,23 @@ const whaleApi: WhaleApi = {
     invokeChannel('sidecar:readForPathsDetailed', filePaths),
   recoverCorruptSidecar: (request: RecoverCorruptSidecarRequest) =>
     invokeChannel('sidecar:recoverCorrupt', request),
+  resolveSidecarOwnership: (request) =>
+    invokeChannel('sidecar:resolveOwnership', request),
   writeSidecar: (filePath: string, meta: SidecarMeta) =>
     invokeChannel('sidecar:write', filePath, meta),
   writeSidecars: (updates: { filePath: string; meta: SidecarMeta }[]) =>
     invokeChannel('sidecar:writeMany', updates),
   editTags: (edits, workflowValues) =>
     invokeChannel('sidecar:editTags', edits, workflowValues),
+  canEditCollection: (rootPath) => invokeChannel('collection:canEdit', rootPath),
+  editCollectionTags: (rootPath, edits, workflowValues, operationId) =>
+    invokeChannel('collection:editTags', rootPath, edits, workflowValues, operationId),
+  refreshCollectionIndex: (rootPath, paths) =>
+    invokeChannel('collection:refreshIndex', rootPath, paths),
+  reviewCollectionTags: (rootPath, paths) =>
+    invokeChannel('collection:reviewTags', rootPath, paths),
+  verifyCollectionTags: (rootPath, proofs, pendingIndex) =>
+    invokeChannel('collection:verifyTags', rootPath, proofs, pendingIndex),
 
   // Folder metadata
   readFolderMeta: (dirPath: string) =>
@@ -399,6 +418,8 @@ const whaleApi: WhaleApi = {
 
   // Redux-persist storage backed by main-process JSON file IO (async invoke).
   persistRead: (key) => invokeChannel('persist:read', key),
+  listCollectionReceiptTemps: () => invokeChannel('persist:listReceiptTemps'),
+  manageCollectionReceiptTemp: (token, action) => invokeChannel('persist:manageReceiptTemp', token, action),
   persistWrite: (key, value) => invokeChannel('persist:write', key, value),
   persistDelete: (key) => invokeChannel('persist:delete', key),
 

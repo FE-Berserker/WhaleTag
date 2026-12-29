@@ -52,7 +52,7 @@ async function persistApprovals(): Promise<void> {
   const file = approvalsFile();
   // tmp + rename: a torn write would silently drop approvals and ask again —
   // annoying, but a corrupt approvals file is worse (see AGENTS.md red line).
-  // The shared helper uses a pid+counter temp name and serializes writes per
+  // The shared helper creates a random temp exclusively and queues writes per
   // target; a bare `<file>.<pid>.tmp` collided when two approvals were granted
   // in the same tick (second rename hit ENOENT and was swallowed).
   await fsp.mkdir(path.dirname(file), { recursive: true });

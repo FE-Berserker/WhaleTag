@@ -3,7 +3,7 @@
  * Keep this file free of Node-only or DOM-only imports.
  */
 import type { LocationType, SidecarMeta, FolderMeta } from './whale-meta';
-import type { SearchQuery } from './search-query';
+import type { AdvancedSearchSort, SearchQuery } from './search-query';
 import type {
   SemanticPathInspection,
   SemanticPathKind,
@@ -51,6 +51,68 @@ export interface TagEdit {
 /** One result per input, in request order. Successful tags are the committed sidecar values. */
 export type TagEditResult = { tags: string[] } | { error: string };
 
+/** A collection edits the exact indexed entry selected by the user. */
+export interface CollectionTagEdit extends TagEdit {
+  size: number;
+  mtime: number;
+  isDir: boolean;
+  /** Send the original indexed identity on the first attempt and every
+   * retry. A missing legacy identity is rejected per path by main. */
+  identity?: string;
+  /** Effective tags, including filename-embedded tags, at selection time. */
+  tags: string[];
+}
+
+/** A failed index refresh must never invite another sidecar write. */
+export type CollectionTagResult =
+  | { filePath: string; tags: string[]; indexError?: string }
+  | { filePath: string; error: string; identity?: string };
+
+/** Read-only evidence to look up, never an instruction to change tags. */
+export interface CollectionProof {
+  filePath: string;
+  identity: string;
+  operationId: string;
+}
+
+/** A view of the current object. Never a historical commit or retry intent. */
+export interface CollectionReviewSnapshot {
+  filePath: string;
+  identity: string;
+  tags: string[];
+  isDir: boolean;
+  size: number;
+  mtime: number;
+}
+
+export type CollectionReview =
+  | CollectionReviewSnapshot
+  | { filePath: string; error: 'missing' | 'conflict' | 'unavailable' };
+
+/** Profile maintenance never accepts a path from a renderer. Only a token
+ * issued for an inspected file can authorize one of the offered actions. */
+export type ReceiptTempAction = 'isolate' | 'restore' | 'trash' | 'keepOriginal' | 'keepIsolated';
+
+export interface ReceiptTempReview {
+  /** Basename only. The payload, profile directory and file paths stay in main. */
+  name: string;
+  size: number;
+  mtime: number;
+  /** Interrupted moves have a verified name in both locations, with no inferred direction. */
+  state: 'verified' | 'unbound' | 'invalid' | 'active' | 'unavailable' | 'interrupted';
+  isolated: boolean;
+  token?: string;
+  actions: ReceiptTempAction[];
+  operationId?: string;
+  collectionName?: string;
+}
+
+export interface CollectionVerificationResult {
+  /** Newly proven commits only. Previously saved paths never count twice. */
+  confirmed: string[];
+  indexErrors: { filePath: string; error: string }[];
+}
+
 export interface DirEntry {
   /** Display name, e.g. "report.pdf". */
   name: string;
@@ -72,9 +134,9 @@ export interface DirEntry {
  * preload instead of cloning tens of thousands of objects twice. */
 export type DirectorySnapshotOptions =
   | { tree: true }
-  | { limit: number; showHiddenFiles: boolean };
+  | { limit: number; showHiddenFiles: boolean; compact?: boolean };
 
-/** A directory wsd.json that could not be returned as healthy metadata. */
+/** A failed aggregate read or an individual entry whose owner needs review. */
 export type SidecarIssue =
   | {
       kind: 'corrupt';
@@ -89,6 +151,18 @@ export type SidecarIssue =
       reason: 'io';
       dirPath: string;
       sidecarPath: string;
+    }
+  | {
+      kind: 'ownership';
+      dirPath: string;
+      sidecarPath: string;
+      sourceName: string;
+      targetName: string;
+      token: string;
+      tags: string[];
+      readOnly: boolean;
+      /** Ambiguous or cyclic evidence cannot be confirmed as a single rename. */
+      blocked?: boolean;
     };
 
 export interface SidecarReadResult {
@@ -106,6 +180,19 @@ export type RecoverCorruptSidecarResult =
   | { status: 'not-corrupt' }
   | { status: 'conflict' };
 
+/** The main process rechecks the evidence and loads the metadata from disk. */
+export interface ResolveSidecarOwnershipRequest {
+  dirPath: string;
+  sourceName: string;
+  targetName: string;
+  token: string;
+  workflowValues: string[];
+}
+
+export type ResolveSidecarOwnershipResult =
+  | { status: 'resolved'; backupPath: string }
+  | { status: 'conflict' };
+
 /** A flattened entry in a location's search index (`.whale/wsi.json`). */
 export interface IndexEntry {
   name: string;
@@ -115,6 +202,11 @@ export interface IndexEntry {
   size: number;
   /** Last modified, epoch milliseconds. */
   mtime: number;
+  /** Original scan's file identity, never inferred from a later lookup.
+   * Collection edits need this snapshot. Legacy rows and links lack it. */
+  identity?: string;
+  /** An old sidecar points at another object. Never adopt it implicitly. */
+  ownershipConflict?: boolean;
   ext: string;
   /** Effective tags (filename-embedded ∪ sidecar) — used for tag search. */
   tags: string[];
@@ -124,6 +216,27 @@ export interface IndexEntry {
    * row instead of overwriting them with this partial view (docs/04 §2).
    */
   tagsUnreadable?: boolean;
+}
+
+export type { AdvancedSearchSort };
+
+/** Opaque continuation for the same location, query and ordering. */
+export interface AdvancedSearchCursor {
+  rowid: number;
+  version: string;
+}
+
+/** Bounded advanced-search results for one location. */
+export interface AdvancedSearchPage {
+  entries: IndexEntry[];
+  /** True only when at least one additional matching entry was omitted. */
+  hasMore: boolean;
+  /** Pass back unchanged for the next page. Null when no continuation is available. */
+  nextCursor: AdvancedSearchCursor | null;
+  /** Discard prior pages and restart the search when this cursor is stale. */
+  indexChanged: boolean;
+  /** A collection upgrade invalidated this continuation. Re-read the prefix. */
+  repairedPageSize?: number;
 }
 
 /** A full-text search hit returned from a `wsft.jsonl` index. */
@@ -230,6 +343,7 @@ export interface IpcChannels {
   'fs:readTextFile': { args: [filePath: string]; result: string };
   'fs:readFileBase64': { args: [filePath: string]; result: string };
   'fs:parentDir': { args: [dirPath: string]; result: string };
+  'fs:checkLocationRoot': { args: [rootPath: string]; result: boolean };
   'fs:setAllowedRoots': {
     args: [roots: string[], readOnlyRoots?: string[]];
     result: void;
@@ -288,6 +402,10 @@ export interface IpcChannels {
   'index:build': { args: [rootPath: string]; result: { count: number } };
   'index:query': { args: [rootPath: string, q: string]; result: IndexEntry[] };
   'index:advanced': { args: [rootPath: string, q: SearchQuery]; result: IndexEntry[] };
+  'index:advancedPage': {
+    args: [rootPath: string, q: SearchQuery, cursor?: AdvancedSearchCursor, sort?: AdvancedSearchSort, collection?: boolean];
+    result: AdvancedSearchPage;
+  };
   'index:tags': { args: [rootPath: string]; result: string[] };
   'index:status': { args: [rootPath: string]; result: IndexStatus };
   'fulltext:build': { args: [rootPath: string]; result: { count: number } };
@@ -310,6 +428,10 @@ export interface IpcChannels {
     args: [request: RecoverCorruptSidecarRequest];
     result: RecoverCorruptSidecarResult;
   };
+  'sidecar:resolveOwnership': {
+    args: [request: ResolveSidecarOwnershipRequest];
+    result: ResolveSidecarOwnershipResult;
+  };
   /**
    * Applies a PATCH to one file's sidecar: the fields `meta` carries replace
    * their stored values (`''` / `[]` clears a field), the others keep theirs.
@@ -323,6 +445,17 @@ export interface IpcChannels {
   'sidecar:editTags': {
     args: [edits: TagEdit[], workflowValues: string[]];
     result: TagEditResult[];
+  };
+  'collection:canEdit': { args: [rootPath: string]; result: boolean };
+  'collection:editTags': {
+    args: [rootPath: string, edits: CollectionTagEdit[], workflowValues: string[], operationId: string];
+    result: CollectionTagResult[];
+  };
+  'collection:refreshIndex': { args: [rootPath: string, paths: string[]]; result: void };
+  'collection:reviewTags': { args: [rootPath: string, paths: string[]]; result: CollectionReview[] };
+  'collection:verifyTags': {
+    args: [rootPath: string, proofs: CollectionProof[], pendingIndex: string[]];
+    result: CollectionVerificationResult;
   };
   'folderMeta:read': { args: [dirPath: string]; result: FolderMeta };
   'folderMeta:write': { args: [dirPath: string, patch: Partial<FolderMeta>]; result: void };
@@ -393,6 +526,8 @@ export interface IpcChannels {
   'window:close': { args: []; result: void };
   'window:isMaximized': { args: []; result: boolean };
   'persist:read': { args: [key: string]; result: string | null };
+  'persist:listReceiptTemps': { args: []; result: ReceiptTempReview[] };
+  'persist:manageReceiptTemp': { args: [token: string, action: ReceiptTempAction]; result: void };
   'persist:write': { args: [key: string, value: string]; result: void };
   'persist:delete': { args: [key: string]; result: void };
   'app:getVersion': { args: []; result: string };
@@ -490,6 +625,8 @@ export interface WhaleApi {
 
   /** Register configured location roots so main can confine writes to them. */
   setAllowedRoots: IpcInvoke<'fs:setAllowedRoots'>;
+  /** True if this exact registered location still opens as its original directory target. */
+  checkLocationRoot: IpcInvoke<'fs:checkLocationRoot'>;
 
   // Mutations (reject on failure — never resolve success on error)
   rename: IpcInvoke<'fs:rename'>;
@@ -598,6 +735,8 @@ export interface WhaleApi {
   queryIndex: IpcInvoke<'index:query'>;
   /** Structured (advanced) search compiled to SQL. */
   advancedIndex: IpcInvoke<'index:advanced'>;
+  /** Structured search. Keep the sort unchanged when continuing a page. */
+  advancedIndexPage: IpcInvoke<'index:advancedPage'>;
   /** Distinct tags across the index (for the advanced-search tag picker). */
   indexTags: IpcInvoke<'index:tags'>;
   /** Index status: row count, whether it has content (`ready`), and whether an
@@ -631,10 +770,16 @@ export interface WhaleApi {
   // different subdirs don't collide. Missing entries are omitted.
   readSidecardsForPathsDetailed: IpcInvoke<'sidecar:readForPathsDetailed'>;
   recoverCorruptSidecar: IpcInvoke<'sidecar:recoverCorrupt'>;
+  resolveSidecarOwnership: IpcInvoke<'sidecar:resolveOwnership'>;
   writeSidecar: IpcInvoke<'sidecar:write'>;
   /** Batch form used by external import: avoids one wsd.json rewrite per file. */
   writeSidecars: IpcInvoke<'sidecar:writeMany'>;
   editTags: IpcInvoke<'sidecar:editTags'>;
+  canEditCollection: IpcInvoke<'collection:canEdit'>;
+  editCollectionTags: IpcInvoke<'collection:editTags'>;
+  refreshCollectionIndex: IpcInvoke<'collection:refreshIndex'>;
+  reviewCollectionTags: IpcInvoke<'collection:reviewTags'>;
+  verifyCollectionTags: IpcInvoke<'collection:verifyTags'>;
 
   // Folder metadata (`.whale/wsm.json`) — read returns {} if absent; write
   // merges the given keys (never clobbers untouched fields).
@@ -782,6 +927,8 @@ export interface WhaleApi {
   * writes to a JSON file synchronously on disk before returning.
    */
   persistRead: IpcInvoke<'persist:read'>;
+  listCollectionReceiptTemps: IpcInvoke<'persist:listReceiptTemps'>;
+  manageCollectionReceiptTemp: IpcInvoke<'persist:manageReceiptTemp'>;
   persistWrite: IpcInvoke<'persist:write'>;
   persistDelete: IpcInvoke<'persist:delete'>;
 

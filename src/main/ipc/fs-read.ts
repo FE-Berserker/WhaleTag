@@ -1,6 +1,6 @@
 import { promises as fsp } from 'fs';
 import { loadRecursiveScan } from '../recursive-cache';
-import { assertWithinAllowedRoot } from '../allowed-roots';
+import { assertWithinAllowedRoot, checkLocationRoot } from '../allowed-roots';
 import { desktopSnapshot, startDirectoryWorker } from '../directory-worker-host';
 import { MAX_DIRECTORY_ENTRIES, MAX_RECURSIVE_ENTRIES } from '../../shared/recursive-limits';
 import {
@@ -24,6 +24,7 @@ import { typedHandle } from './typed';
 
 export function registerFsReadHandlers(): void {
   startDirectoryWorker();
+  typedHandle('fs:checkLocationRoot', (_event, rootPath) => checkLocationRoot(rootPath));
   typedHandle('fs:directoryChanges', (_event, dirPath, names, showHiddenFiles) => {
     assertWithinAllowedRoot(dirPath);
     return listDirectoryChanges(dirPath, names, showHiddenFiles === true);
@@ -37,6 +38,7 @@ export function registerFsReadHandlers(): void {
     return desktopSnapshot(dirPath, {
       limit: Math.min(MAX_DIRECTORY_ENTRIES + 1, options.limit),
       showHiddenFiles: options.showHiddenFiles === true,
+      compact: options.compact === true && !Number.isSafeInteger(previewId),
     }, Number.isSafeInteger(previewId)
       ? (payload) => event.senderFrame?.send('fs:directoryPreview', previewId, payload)
       : undefined);

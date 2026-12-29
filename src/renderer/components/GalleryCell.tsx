@@ -240,9 +240,10 @@ export default function GalleryCell({
             checked={isSelected}
             onClick={(e) => {
               e.stopPropagation();
+              onFocus(index);
               onSelect?.(entry, {
                 shift: e.shiftKey,
-                toggle: e.ctrlKey || e.metaKey,
+                toggle: !e.shiftKey,
               });
             }}
             sx={{

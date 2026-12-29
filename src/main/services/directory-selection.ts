@@ -120,18 +120,20 @@ async function directoryStamp(dir: string): Promise<string | undefined> {
   return [s.dev, s.ino, s.mtimeNs, s.ctimeNs].join('/');
 }
 
+/** A desktop refresh always enumerates but can warm the next preview.
+ * Other reads (including recursive scans with the same limit) bypass both. */
 export async function directorySelection(
-  dir: string, limit: number, hidden: boolean | undefined, preview: boolean
+  dir: string, limit: number, hidden: boolean | undefined, preview: boolean | 'refresh'
 ): Promise<Selection> {
   const scan = async () => selectChildren(
     await fs.readdir(dir, { withFileTypes: true }), limit, hidden
   );
-  if (!preview || hidden === undefined || limit !== MAX_DIRECTORY_ENTRIES + 1 ||
+  if (preview === false || hidden === undefined || limit !== MAX_DIRECTORY_ENTRIES + 1 ||
       !path.isAbsolute(dir) || /^[\\/]{2}/.test(dir)) return scan();
 
   const start = generation;
   const stamp = await directoryStamp(dir);
-  const hit = recent.get(dir);
+  const hit = preview === true ? recent.get(dir) : undefined;
   recent.delete(dir);
   if (stamp && hit?.stamp === stamp && hit.hidden === hidden && hit.expires > performance.now()) {
     await fs.access(dir, constants.R_OK);
@@ -148,7 +150,7 @@ export async function directorySelection(
       stamp === await directoryStamp(dir) && start === generation) {
     recent.set(dir, { stamp, hidden, expires: performance.now() + LIFETIME_MS, value });
     if (recent.size > MAX_RECENT) recent.delete(recent.keys().next().value!);
-    if (children.length <= 120000) {
+    if (preview === true && children.length <= 120000) {
       const tree = compactTree(path.join(dir, '_').slice(0, -1), children, 2 * 1024 * 1024);
       if (tree) {
         clearTimeout(release);
