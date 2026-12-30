@@ -28,7 +28,7 @@ Whale：本地优先、离线、隐私安全的 Electron 文件管理与打标�
 - 框架：Node 内建 `node:test`（`import { describe, it } from 'node:test'`），断言用 `node:assert/strict`，经 Electron `--test` 执行。
 - **共置**：测试文件 `foo.test.ts` 放在被测文件旁边，不集中建 tests/ 目录。
 - **自动发现 + 并行**：`scripts/run-tests.cjs` 扫描 `src/` 与 `scripts/` 下所有 `*.test.ts(x)`，新增测试文件**无需登记清单**（旧的手工清单曾漏 8 个文件，勿走回头路）。runner 默认 `--test-concurrency = min(8, ceil(cpu/2))`，4 分钟无输出即树杀并自动改串行重跑（30 分钟硬上限）；测试之间不要共享进程级状态（端口用 `listen(0)`，临时目录用 `mkdtemp`）。临时目录的路径会被 realpath 后比较、或登记为位置根时，要建在 `fs.realpathSync.native(os.tmpdir())` 之下：GitHub runner 的 `os.tmpdir()` 是 8.3 短名拼写，按它登记、按长名核对，CI 上恒红而本地全绿（docs/09 §39）。
-- 现状 395 个测试文件（2026-12），覆盖 main/renderer/shared/extensions/scripts 五层；具体 suites / tests 数以 `npm test` 输出为准。
+- 现状 434 个测试文件（2026-12），覆盖 main/renderer/shared/extensions/scripts 五层；具体 suites / tests 数以 `npm test` 输出为准。
 - **renderer 测试**：jsdom 在 `before` 里用 `globalJsdom()` 创建的测试文件，必须在其后**动态** `await import('@testing-library/react')`（静态 import 会让 react-dom 在 DOM 出现前加载，按键事件走 IE8 兼容分支并报 `attachEvent is not a function`）。
 - **断言"不存在"用布尔形式**：`assert.ok(view.queryByRole(…) === null, '说明')`，不要写 `assert.equal(domNode, null)`——失败时 node 会打印整个 jsdom 节点，看起来像卡死（docs/09 §41）。打开过 MUI Menu / Dialog 的用例要等它离开 DOM 再结束，否则测试进程末尾会挂一条 `ReferenceError: window is not defined`。
 
@@ -57,7 +57,7 @@ Whale：本地优先、离线、隐私安全的 Electron 文件管理与打标�
 - 新增模块文档：头部加 `← 返回 [plan.md](../plan.md)`，并登记进 plan.md 索引表。
 - 跨文档引用格式：plan.md → `./docs/0X.md`；docs 互引 → `./0X.md`；docs 指源码 → `../src/...`。
 - 审计追踪类文档（docs/15、19、20）遵守"完成即压缩成 ✅ 1-2 行"的闭环约定。
-- `CHANGELOG.md`：Keep a Changelog 风格，**中文段落 + 英文段落成对**，按 Added/Changed/Fixed/Removed 分节。**发版时补齐**：bump 版本号的同一提交里新增 `## [x.y.z] - 日期` 段并把已冻结的条目从 Unreleased 移入，不打 tag 也照样补段。**版本号要同时改 `package.json` 和 `release/app/package.json` 两处**。只保留 Unreleased 与当前次版本系列（现为 0.8.x）；次版本系列被取代后，各段**原样**移到 `CHANGELOG-archive.md`（两个文件头部互相链接，不改写历史条目）。
+- `CHANGELOG.md`：Keep a Changelog 风格，**中文段落 + 英文段落成对**，按 Added/Changed/Fixed/Removed 分节。**发版时补齐**：bump 版本号的同一提交里新增 `## [x.y.z] - 日期` 段并把已冻结的条目从 Unreleased 移入，不打 tag 也照样补段。**版本号要同时改 `package.json` 和 `release/app/package.json` 两处**。只保留 Unreleased 与当前次版本系列（现为 0.9.x）；次版本系列被取代后，各段**原样**移到 `CHANGELOG-archive.md`（两个文件头部互相链接，不改写历史条目）。
 
 ## 提交约定（commit-helper 重点）
 

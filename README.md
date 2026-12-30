@@ -213,7 +213,7 @@ Installers are written to `release/build/`.
 [plan.md](plan.md) indexes the module documentation. Each document under `docs/` describes
 **current code behavior**, not historical changes. Layout and design tokens are covered in
 [docs/10-ui.md](docs/10-ui.md). Release history is in [CHANGELOG.md](CHANGELOG.md), which keeps
-only the unreleased work and the current 0.8.x series; releases up to 0.7.1 are in
+only the unreleased work and the current 0.9.x series; releases up to 0.8.7 are in
 [CHANGELOG-archive.md](CHANGELOG-archive.md).
 
 ### License
@@ -360,7 +360,7 @@ npm run package:linux  # Linux（AppImage）
 
 模块文档入口是 [plan.md](plan.md)。`docs/` 描述**当前代码行为**，不记录历史变更；布局与
 设计 token 见 [docs/10-ui.md](docs/10-ui.md)。版本历史见 [CHANGELOG.md](CHANGELOG.md)（只留
-未发布的改动与当前 0.8.x 系列），截至 0.7.1 的版本在 [CHANGELOG-archive.md](CHANGELOG-archive.md)。
+未发布的改动与当前 0.9.x 系列），截至 0.8.7 的版本在 [CHANGELOG-archive.md](CHANGELOG-archive.md)。
 
 ### 许可证
 
