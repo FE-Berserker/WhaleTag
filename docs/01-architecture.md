@@ -18,7 +18,7 @@
 ┌────────────────────────────────────────────────────┐
 │ PRELOAD (src/main/preload.ts)                       │
 │   contextBridge.exposeInMainWorld('whale', whaleApi) │
-│   107 个 invoke 通道 + 8 个事件订阅                  │
+│   122 个 invoke 通道 + 8 个事件订阅                  │
 └────────────────────────────────────────────────────┘
                        ↕ window.whale.* + 推送
 ┌────────────────────────────────────────────────────┐
@@ -34,7 +34,7 @@
 └────────────────────────────────────────────────────┘
 ```
 
-**Shared 层** (`src/shared/`):纯逻辑 + 类型,与进程无关,可以直跑 node:test。共 22 个模块:ipc-types、whale-meta、smart-tags、tags、trash、extension-types、extension-requests、mcp-types、win-share-types、win-share-rules、share-messages、shell-types、shell-csp、path-fold、search-query、date-utils、dedupe-name、name-collator、recursive-limits、semantic-relations、whale-file-url、ipc-contract.typecheck;视角 / 领域纯逻辑(kanban、calendar、mapique、tag-colors、recursive-entries、knowledge-graph、tagcloud、gantt、lunar、gcj02 等)在 `src/renderer/domain/`(见 §13)。
+**Shared 层** (`src/shared/`):纯逻辑 + 类型,与进程无关,可以直跑 node:test。共 25 个模块:ipc-types、whale-meta、smart-tags、tags、trash、extension-types、extension-requests、mcp-types、win-share-types、win-share-rules、share-messages、shell-types、shell-csp、path-fold、search-query、date-utils、dedupe-name、name-collator、recursive-limits、semantic-relations、whale-file-url、directory-stream(目录快照预览与流式回传的类型)、collection-receipts(智能集合批量打标的回执与校验)、ipc-contract.typecheck、sample-library(首次启动「创建示例位置」的五语言示例内容包,见 [docs/10 §18](./10-ui.md));视角 / 领域纯逻辑(kanban、calendar、mapique、tag-colors、recursive-entries、knowledge-graph、tagcloud、gantt、lunar、gcj02 等)在 `src/renderer/domain/`(见 §13)。
 
 ## 2. 元数据目录 `.whale/`
 
@@ -110,7 +110,7 @@ CurrentLocation → DirectoryContent → DirectoryTreeRefresh
 
 - `contextIsolation: true` `nodeIntegration: false` `sandbox: true`
 - 渲染层**永不**直接碰 Node,只经 `window.whale`
-- 文件 IO 的 IPC 入口在 [src/main/ipc/](../src/main/ipc/)(按域拆分:fs-read / fs-write / fs-roots / clipboard / dialogs / shell / search-index / meta / thumbnails / extensions / window / persist / win-share / app / mcp([src/main/mcp/ipc-mcp.ts](../src/main/mcp/ipc-mcp.ts)));`fs-roots` 在 `setAllowedRoots` 之前先经 known-roots(`acceptRootsFromRenderer`)过滤,只有用户实际选取过的目录才成为位置 root;读写**核心**在 [src/main/services/](../src/main/services/)(`fs-read.ts` / `fs-write.ts`,桌面 IPC 与 MCP 工具共用同一实现,写侧的 `assertWithinAllowedRoot` / 只读 / 自身子树守卫留在核心函数内)。通道的参数 / 返回值契约在 [ipc-types.ts](../src/shared/ipc-types.ts) 的 `IpcChannels`(107 个通道,即应用的全部 `invoke` 通道):主进程用 [typed.ts](../src/main/ipc/typed.ts) 的 `typedHandle` 注册、preload 一律用 `invokeChannel` 调用,渲染层 `WhaleApi` 的对应方法都是 `IpcInvoke<'…'>`(仍手写的只剩事件订阅、即发即弃调用,以及渲染层签名不同于线上的 `importExternalFiles` / `setUserCommandTemplates`);`ipc-contract.typecheck.ts` 在 `npm run type-check` 里钉住传错参数 / 写错返回值的反例,`typed.test.ts` 断言 `src/main` 下裸 `ipcMain.handle('…'` 的注册数为 0——新通道只能从契约表开始
+- 文件 IO 的 IPC 入口在 [src/main/ipc/](../src/main/ipc/)(按域拆分:fs-read / fs-write / fs-roots / clipboard / dialogs / shell / search-index / meta / thumbnails / extensions / window / persist / win-share / app / onboarding(创建示例位置,docs/10 §18)/ mcp([src/main/mcp/ipc-mcp.ts](../src/main/mcp/ipc-mcp.ts)));`fs-roots` 在 `setAllowedRoots` 之前先经 known-roots(`acceptRootsFromRenderer`)过滤,只有用户实际选取过的目录才成为位置 root;读写**核心**在 [src/main/services/](../src/main/services/)(`fs-read.ts` / `fs-write.ts`,桌面 IPC 与 MCP 工具共用同一实现,写侧的 `assertWithinAllowedRoot` / 只读 / 自身子树守卫留在核心函数内)。通道的参数 / 返回值契约在 [ipc-types.ts](../src/shared/ipc-types.ts) 的 `IpcChannels`(122 个通道,即应用的全部 `invoke` 通道):主进程用 [typed.ts](../src/main/ipc/typed.ts) 的 `typedHandle` 注册、preload 一律用 `invokeChannel` 调用,渲染层 `WhaleApi` 的对应方法都是 `IpcInvoke<'…'>`(仍手写的只剩事件订阅、即发即弃调用,以及渲染层签名不同于线上的 `importExternalFiles` / `setUserCommandTemplates`);`ipc-contract.typecheck.ts` 在 `npm run type-check` 里钉住传错参数 / 写错返回值的反例,`typed.test.ts` 断言 `src/main` 下裸 `ipcMain.handle('…'` 的注册数为 0——新通道只能从契约表开始
 - 扩展 iframe sandbox = `allow-same-origin allow-scripts allow-modals allow-downloads`;渲染层宿主只接受 `event.source === iframe.contentWindow` **且** `event.origin === whale-extension://<extId>` 的消息(共享层 `extensionOrigin`),主进程 `will-frame-navigate` 把子 frame 钉在 `whale-extension:` / `about:` / `blob:` / `data:`
 - 外部链接走 `shell.openExternal` / 系统浏览器,不在扩展内跳转
 - Windows 文件夹共享([docs/22](./22-win-share.md))不是应用自带的网络面:主进程只在用户点「应用」时以 UAC 提权跑一段 PowerShell,把文件夹交给 Windows 自己的 SMB 服务共享(共享名 / 访问用户 / 密码),局域网访问由系统提供;WhaleTag 自身除回环地址上的本地 MCP 服务外没有任何网络监听(「添加网络位置」的计算机发现是主进程主动发起的出站 TCP 连接——本机网段各地址的 445 端口,只连不监听)
@@ -130,7 +130,7 @@ npm run type-check   # tsc -p tsconfig.node.json && tsc -p tsconfig.web.json
 npm test             # pretest 先跑 type-check，再由 electron 执行 node:test
 ```
 
-`.erb/configs/` 下 main / renderer / extensions 各一份 webpack 配置,main 与 renderer 再分 dev / prod;原生模块靠 webpack externals + builder `asarUnpack`。基础配置在 [`webpack.config.base.ts`](../.erb/configs/webpack.config.base.ts) 的 `createBase({ esnext })`——**renderer 传 `esnext: true`**(让动态 `import()` 成为分割点);**主进程 / 扩展必须 CommonJS**(ESM 下 webpack 会把 `createRequire(__filename)` stub 成 undefined,详见 [docs/09 §19](./09-known-issues.md))。dev / prod 两份配置只在真正不同的地方分叉:`webpack.config.main.dev.ts` 是 `merge(prod, { mode, devtool, output: { clean: false } })`,prod 文件是 entries / output / externals 的唯一来源(renderer 的 dev / prod 因 style-loader / HMR / devServer 与 MiniCss / contenthash / CSP 而有意分开)。类型检查不走 webpack:`npm run type-check` 跑 `tsconfig.node.json`(主进程 + shared + scripts + `.erb/configs`,只加载 ECMAScript 库)与 `tsconfig.web.json`(renderer + extensions + shared,`moduleResolution: bundler`)两个 project;根 `tsconfig.json` 只给 ts-node(测试)与 ts-loader(transpileOnly)用。lint 是 ESLint 9 flat config(`eslint.config.js`),非测试源码开着 type-aware 规则,同样以这两个 project 为准。
+`.erb/configs/` 下 main / renderer / extensions 各一份 webpack 配置,main 与 renderer 再分 dev / prod;原生模块靠 webpack externals + builder `asarUnpack`。基础配置在 [`webpack.config.base.ts`](../.erb/configs/webpack.config.base.ts) 的 `createBase({ esnext })`——**renderer 传 `esnext: true`**(让动态 `import()` 成为分割点;`\.md$` 走 `asset/source`,`CHANGELOG.md` 以文本打进包里供「关于 › 本版本更新内容」读取,见 [docs/10 §18](./10-ui.md));**主进程 / 扩展必须 CommonJS**(ESM 下 webpack 会把 `createRequire(__filename)` stub 成 undefined,详见 [docs/09 §19](./09-known-issues.md))。dev / prod 两份配置只在真正不同的地方分叉:`webpack.config.main.dev.ts` 是 `merge(prod, { mode, devtool, output: { clean: false } })`,prod 文件是 entries / output / externals 的唯一来源(renderer 的 dev / prod 因 style-loader / HMR / devServer 与 MiniCss / contenthash / CSP 而有意分开)。类型检查不走 webpack:`npm run type-check` 跑 `tsconfig.node.json`(主进程 + shared + scripts + `.erb/configs`,只加载 ECMAScript 库)与 `tsconfig.web.json`(renderer + extensions + shared,`moduleResolution: bundler`)两个 project;根 `tsconfig.json` 只给 ts-node(测试)与 ts-loader(transpileOnly)用。lint 是 ESLint 9 flat config(`eslint.config.js`),非测试源码开着 type-aware 规则,同样以这两个 project 为准。
 
 **renderer 代码分割**:`FileList` / `TaskView` / `SettingsDialogProvider` / `MainLayout` 里的视角组件 `React.lazy` + `<Suspense>`;`SearchBar` 的 `AdvancedSearchDialog` 首次点击才 `lazy` 加载,`advancedEverOpened` 让它在首次打开后保持挂载(关闭再开保留已填输入);`MainLayout` 的 `ExtensionViewPanel` 仅在 `activeView` 为扩展页时加载。这些 lazy 边界都有失败恢复:高级搜索加载失败时工具栏按钮改为重试,扩展页加载失败时保留 `ExtensionTabBar` 并可切换标签或点重试,设置页加载失败时在弹窗内给出重试/关闭(重试会重新创建 lazy 组件,失败不缓存);`Suspense` 的 fallback 不铺白屏,避免一次 chunk 404 把主界面卡死。echarts(Calendar / TagCloud / FolderViz / KnowledgeGraph)、leaflet(Mapique)各自独立异步 chunk；KnowledgeGraph 大图再按需加载 `@antv/layout` 的 ForceAtlas2 Worker chunk。`webpack.config.renderer.prod.ts` 的 `output.clean: true` 每次构建清掉旧 contenthash chunk,不累积进安装包。
 
@@ -175,9 +175,12 @@ npm run build:extensions       # 重新生成 release/app/dist/extensions/<id>/
 | 文件夹共享 | `share` | `WinShareSection`(Windows 文件夹共享,docs/22) |
 | 命令 | `commands` | `UserCommandsSection` |
 | 高级 | `advanced` | `AdvancedSection`(内嵌 `ExtensionsSection` + `FulltextSection`) |
+| 教程 | `tutorial` | `TutorialSection`(纯静态文案,无 IO / redux;"接下来"按钮经 `selectTab` 跳分类) |
 | 关于 | `about` | `UpdateSection` |
 
 侧栏(`Sidebar.tsx`)底栏有 4 个图标:回收站 / 新建 Excalidraw / 新建 Drawio / 设置。`WorkflowManagerDialog` 由 SettingsDialog 在 `tags` 分类 stateful 渲染。
+
+尚无位置时主区域显示 [WelcomePanel.tsx](../src/renderer/components/WelcomePanel.tsx):添加位置按钮 + 「创建示例位置」+ 三步首次指引 + 「打开教程」。它通过 `useOptionalSettingsDialog()`(provider 外返回 `null`,按钮不渲染)打开设置对话框的 `tutorial` 分类,通过 `useCreateSampleLocation()` 调 `onboarding:createSampleLocation`,细节见 [docs/10 §18](./10-ui.md)。
 
 ## 12. 渲染层重渲染优化 + 响应式布局
 

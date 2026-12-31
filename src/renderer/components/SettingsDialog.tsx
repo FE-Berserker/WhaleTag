@@ -41,6 +41,10 @@ import {
   ViewSection,
 } from './settings/sections';
 import { AdvancedSection } from './settings/advanced';
+import { TutorialSection } from './settings/TutorialSection';
+import TutorialActions from './settings/TutorialActions';
+import { useCurrentLocationContext } from '-/hooks/CurrentLocationContextProvider';
+import { useSampleLibraryLocation } from '-/hooks/useSampleLibraryLocation';
 import { SettingsGroup } from './settings/primitives';
 
 export type { SettingsSectionId } from './settings/meta';
@@ -62,11 +66,15 @@ export default function SettingsDialog({
   section,
   onClose,
 }: SettingsDialogProps) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const [active, setActive] = useState<SettingsSectionId>('general');
   const [query, setQuery] = useState('');
   const [workflowOpen, setWorkflowOpen] = useState(false);
   const [highlightAnchor, setHighlightAnchor] = useState<string | null>(null);
+  // Tutorial › "Try it in the sample library": jump into the library's folder
+  // for a step, switching to that location first.
+  const { navigateToInLocation } = useCurrentLocationContext();
+  const sampleLibrary = useSampleLibraryLocation(i18n.language);
 
   const panelRef = useRef<HTMLDivElement>(null);
   const searchRef = useRef<HTMLInputElement>(null);
@@ -215,6 +223,18 @@ export default function SettingsDialog({
         return <UserCommandsSection />;
       case 'advanced':
         return <AdvancedSection />;
+      case 'tutorial':
+        return (
+          <Stack spacing={2.5}>
+            <TutorialActions onClose={onClose} />
+            <TutorialSection
+              onNavigate={selectTab}
+              onClose={onClose}
+              sampleLibrary={sampleLibrary}
+              onNavigateTo={navigateToInLocation}
+            />
+          </Stack>
+        );
       case 'about':
         return <UpdateSection />;
       default:

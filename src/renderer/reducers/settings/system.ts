@@ -53,7 +53,55 @@ export interface SystemFields {
    * derived from the current workflow stages. Empty array = explicitly none.
    */
   taskReminderStageIds: string[] | null;
+  /**
+   * First-run tips (the `TipsBanner` strip above the file list, docs/10 §18)
+   * the user has dismissed. Empty = show all of them. "Show tips again" in the
+   * tutorial resets this to `[]`.
+   */
+  tipsDismissed: TipId[];
+  /**
+   * Getting-started checklist (the `GettingStartedStrip` above the file list,
+   * docs/10 §18): milestones for the two steps that leave no trace in any
+   * other slice ("opened a file", "tagged a file") plus the user's dismissal
+   * of the strip. The remaining steps are derived from state (a location or a
+   * smart collection exists, full-text indexing is on) and are not stored.
+   */
+  onboarding: OnboardingFields;
 }
+
+/**
+ * Ids of the first-run tips; the banner's `TIPS` list is the source of the
+ * order. `board` / `calendar` / `graph` only show while that view is active.
+ */
+export type TipId =
+  | 'views'
+  | 'properties'
+  | 'search'
+  | 'board'
+  | 'calendar'
+  | 'graph'
+  | 'shortcuts';
+
+/** Checklist steps that cannot be derived from the rest of the store. */
+export type Milestone = 'open-file' | 'tag-file';
+
+export interface OnboardingFields {
+  milestones: Milestone[];
+  /** True once the user closed the strip; "Show again" in the tutorial resets it. */
+  checklistDismissed: boolean;
+  /**
+   * True once the user answered the first-run dialog (docs/10 §18). It is
+   * one-time per profile and `resetOnboarding()` leaves it alone: that
+   * button brings the tips and checklist back, not the welcome dialog.
+   */
+  firstRunDismissed: boolean;
+}
+
+export const onboardingInitial: OnboardingFields = {
+  milestones: [],
+  checklistDismissed: false,
+  firstRunDismissed: false,
+};
 
 export const systemInitial: SystemFields = {
   defaultLocationId: null,
@@ -65,6 +113,8 @@ export const systemInitial: SystemFields = {
   taskReminderEnabled: false,
   taskReminderLocationId: null,
   taskReminderStageIds: null,
+  tipsDismissed: [],
+  onboarding: { milestones: [], checklistDismissed: false, firstRunDismissed: false },
 };
 
 // --- Action types ------------------------------------------------------------
@@ -77,6 +127,12 @@ export const SET_TASK_REMINDER_LOCATION_ID =
   'settings/SET_TASK_REMINDER_LOCATION_ID';
 export const SET_TASK_REMINDER_STAGE_IDS =
   'settings/SET_TASK_REMINDER_STAGE_IDS';
+export const DISMISS_TIP = 'settings/DISMISS_TIP';
+export const RESET_TIPS = 'settings/RESET_TIPS';
+export const MARK_MILESTONE = 'settings/MARK_MILESTONE';
+export const DISMISS_CHECKLIST = 'settings/DISMISS_CHECKLIST';
+export const RESET_ONBOARDING = 'settings/RESET_ONBOARDING';
+export const DISMISS_FIRST_RUN = 'settings/DISMISS_FIRST_RUN';
 
 export interface SetDefaultLocationAction extends AnyAction {
   type: typeof SET_DEFAULT_LOCATION;
@@ -108,6 +164,26 @@ export interface SetTaskReminderLocationIdAction extends AnyAction {
 export interface SetTaskReminderStageIdsAction extends AnyAction {
   type: typeof SET_TASK_REMINDER_STAGE_IDS;
   payload: string[] | null;
+}
+export interface DismissTipAction extends AnyAction {
+  type: typeof DISMISS_TIP;
+  payload: TipId;
+}
+export interface ResetTipsAction extends AnyAction {
+  type: typeof RESET_TIPS;
+}
+export interface MarkMilestoneAction extends AnyAction {
+  type: typeof MARK_MILESTONE;
+  payload: Milestone;
+}
+export interface DismissChecklistAction extends AnyAction {
+  type: typeof DISMISS_CHECKLIST;
+}
+export interface ResetOnboardingAction extends AnyAction {
+  type: typeof RESET_ONBOARDING;
+}
+export interface DismissFirstRunAction extends AnyAction {
+  type: typeof DISMISS_FIRST_RUN;
 }
 
 // --- Action creators ---------------------------------------------------------
@@ -149,6 +225,35 @@ export function setTaskReminderStageIds(
   ids: string[] | null
 ): SetTaskReminderStageIdsAction {
   return { type: SET_TASK_REMINDER_STAGE_IDS, payload: ids };
+}
+
+/** Hides one first-run tip for good (until `resetTips()`). Idempotent. */
+export function dismissTip(id: TipId): DismissTipAction {
+  return { type: DISMISS_TIP, payload: id };
+}
+
+export function resetTips(): ResetTipsAction {
+  return { type: RESET_TIPS };
+}
+
+/** Records a getting-started step the user has performed. Idempotent. */
+export function markMilestone(id: Milestone): MarkMilestoneAction {
+  return { type: MARK_MILESTONE, payload: id };
+}
+
+/** Hides the getting-started checklist strip (until `resetOnboarding()`). */
+export function dismissChecklist(): DismissChecklistAction {
+  return { type: DISMISS_CHECKLIST };
+}
+
+/** Clears every milestone and brings the dismissed checklist back. */
+export function resetOnboarding(): ResetOnboardingAction {
+  return { type: RESET_ONBOARDING };
+}
+
+/** Answers the first-run dialog so it is not shown again. */
+export function dismissFirstRun(): DismissFirstRunAction {
+  return { type: DISMISS_FIRST_RUN };
 }
 
 // --- Migration (redux-persist backfill) --------------------------------------
@@ -208,6 +313,16 @@ export function migrateSystem<T extends SystemFields>(base: T): T {
     next = { ...next, taskReminderLocationId: null };
   if (next.taskReminderStageIds === undefined)
     next = { ...next, taskReminderStageIds: null };
+  // Backfill only. The default state already carries `[]`, so this never
+  // allocates on the REHYDRATE path (see the keybindings note above).
+  if (next.tipsDismissed === undefined)
+    next = { ...next, tipsDismissed: [] };
+  if (next.onboarding === undefined)
+    next = { ...next, onboarding: { ...onboardingInitial } };
+  // Profiles saved before the first-run dialog existed carry an onboarding
+  // object without the flag; allocate once to backfill it.
+  if (next.onboarding !== undefined && typeof next.onboarding.firstRunDismissed !== 'boolean')
+    next = { ...next, onboarding: { ...next.onboarding, firstRunDismissed: false } };
   return next;
 }
 
@@ -239,6 +354,48 @@ export function reduceSystem<T extends SystemFields>(
       return { ...state, taskReminderLocationId: action.payload };
     case SET_TASK_REMINDER_STAGE_IDS:
       return { ...state, taskReminderStageIds: action.payload };
+    case DISMISS_TIP: {
+      if (state.tipsDismissed.includes(action.payload)) return state;
+      return { ...state, tipsDismissed: [...state.tipsDismissed, action.payload] };
+    }
+    case RESET_TIPS:
+      return state.tipsDismissed.length === 0
+        ? state
+        : { ...state, tipsDismissed: [] };
+    case MARK_MILESTONE: {
+      // Tests (and hand-edited stores) may carry a `settings` slice without
+      // the onboarding field; fall back to the initial value instead of
+      // crashing on `undefined.milestones`.
+      const onboarding = state.onboarding ?? onboardingInitial;
+      if (onboarding.milestones.includes(action.payload)) return state;
+      return {
+        ...state,
+        onboarding: {
+          ...onboarding,
+          milestones: [...onboarding.milestones, action.payload],
+        },
+      };
+    }
+    case DISMISS_CHECKLIST: {
+      const onboarding = state.onboarding ?? onboardingInitial;
+      if (onboarding.checklistDismissed) return state;
+      return { ...state, onboarding: { ...onboarding, checklistDismissed: true } };
+    }
+    case RESET_ONBOARDING: {
+      const onboarding = state.onboarding ?? onboardingInitial;
+      if (onboarding.milestones.length === 0 && !onboarding.checklistDismissed) {
+        return state;
+      }
+      return {
+        ...state,
+        onboarding: { milestones: [], checklistDismissed: false, firstRunDismissed: onboarding.firstRunDismissed ?? false },
+      };
+    }
+    case DISMISS_FIRST_RUN: {
+      const onboarding = state.onboarding ?? onboardingInitial;
+      if (onboarding.firstRunDismissed) return state;
+      return { ...state, onboarding: { ...onboarding, firstRunDismissed: true } };
+    }
     case REMOVE_STAGE: {
       // A deleted workflow stage should no longer count as pending.
       const removedId = action.payload as string;

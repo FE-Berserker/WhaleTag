@@ -27,6 +27,7 @@ import { useCurrentLocationContext } from '-/hooks/CurrentLocationContextProvide
 import { selectExtension } from '-/services/extension-dispatch';
 import { useDispatch, useSelector, useStore } from 'react-redux';
 import { RootState } from '-/reducers';
+import { markMilestone } from '-/reducers/settings';
 import {
   loadExtensionRegistry,
   clearFileEditState,
@@ -527,6 +528,9 @@ export function ExtensionContextProvider({
 
   const openWithExtension = useCallback(
     async (entry: DirEntry, manifest: ExtensionManifest) => {
+      // Getting-started checklist (docs/10 §18): opening a file is a
+      // milestone no other slice records.
+      dispatch(markMilestone('open-file'));
       const tabId = makeTabId(entry.path, manifest.id);
       // Dedup: this file is already open in this extension — just focus it
       // (and bump its LRU timestamp) instead of reloading. No dirty check:
@@ -621,7 +625,7 @@ export function ExtensionContextProvider({
         setError(e instanceof Error ? e.message : String(e));
       }
     },
-    [currentLocation, activateTab, store]
+    [dispatch, currentLocation, activateTab, store]
   );
 
   const openFile = useCallback(
@@ -650,6 +654,7 @@ export function ExtensionContextProvider({
     async (entry: DirEntry) => {
       // Directories are navigated by the tree itself; never reach here.
       if (entry.isDirectory) return;
+      dispatch(markMilestone('open-file'));
       if (isImageFile(entry.name)) {
         window.dispatchEvent(
           new CustomEvent('whale:open-lightbox', { detail: entry })
@@ -667,7 +672,7 @@ export function ExtensionContextProvider({
         await ipcApi.openNative(entry.path);
       }
     },
-    [registry, userDefaults, enabledOverrides, openWithExtension]
+    [dispatch, registry, userDefaults, enabledOverrides, openWithExtension]
   );
 
   const requestCloseCurrent = useCallback(async (): Promise<

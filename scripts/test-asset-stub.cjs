@@ -30,6 +30,14 @@ for (const ext of [
   require.extensions[ext] = stub;
 }
 
+// `import changelog from '../../../CHANGELOG.md'` (About › release notes):
+// webpack's `asset/source` rule hands the import the file's text, so the
+// test stub does the same — reading the real file keeps the release-notes
+// parser tests running against the real changelog.
+require.extensions['.md'] = (module, filename) => {
+  module.exports = require('fs').readFileSync(filename, 'utf8');
+};
+
 // `echarts-wordcloud`'s index.js does an ESM-style internal re-export
 // (`echarts-wordcloud/src/wordCloud`, no extension) that node's CJS resolver
 // can't resolve under ts-node — the app bundles it fine via webpack, but

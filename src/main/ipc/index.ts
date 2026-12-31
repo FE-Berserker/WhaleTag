@@ -13,6 +13,7 @@ import { registerPersistHandlers } from './persist';
 import { registerMcpHandlers } from '../mcp/ipc-mcp';
 import { registerWinShareHandlers } from './win-share';
 import { registerAppHandlers, type AppHandlerDeps } from './app';
+import { registerOnboardingHandlers } from './onboarding';
 
 /**
  * IPC registrar — thin composition root after the 2026-07-18 god-file split
@@ -43,4 +44,5 @@ export function registerIpcHandlers(appDeps: AppHandlerDeps): void {
   registerPersistHandlers();
   registerMcpHandlers();
   registerWinShareHandlers();
+  registerOnboardingHandlers();
 }

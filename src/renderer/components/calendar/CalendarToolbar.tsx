@@ -72,6 +72,7 @@ export function CalendarToolbar({
   <Stack
     direction="row"
     data-testid="calendar-toolbar"
+    data-coach-target="calendar-toolbar"
     sx={{
       alignItems: 'center',
       gap: 1,

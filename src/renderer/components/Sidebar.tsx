@@ -455,6 +455,7 @@ export default function Sidebar({
             <IconButton
               size="small"
               aria-label={t('addLocation')}
+              data-coach-target="add-location"
               onClick={onAddLocation}
             >
               <CreateNewFolderIcon fontSize="small" />

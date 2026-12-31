@@ -19,6 +19,7 @@ import { RootState } from '-/reducers';
 import { setAutoUpdateCheck } from '-/reducers/settings';
 import { ipcApi } from '-/services/ipc-api';
 import LogoIcon from '-/assets/LogoIcon';
+import { ReleaseNotesBlock } from './about/ReleaseNotesBlock';
 import type {
   AppUpdateCheckResult,
   AppUpdateDownloadResult,
@@ -226,6 +227,8 @@ export default function UpdateSection(): JSX.Element {
             {t('aboutLicenseNote')}
           </Typography>
         </Stack>
+
+        {version ? <ReleaseNotesBlock version={version} /> : null}
 
         <Typography
           variant="caption"

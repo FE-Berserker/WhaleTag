@@ -9,7 +9,7 @@ import type { DirEntry } from '../../shared/ipc-types';
 import type { ViewMode } from '../../shared/whale-meta';
 import { RootState } from '-/reducers';
 import { todayKey, periodTagFromRange } from '../domain/gantt';
-import { setTrayVisible } from '-/reducers/settings';
+import { markMilestone, setTrayVisible } from '-/reducers/settings';
 import { useCurrentLocationContext } from '-/hooks/CurrentLocationContextProvider';
 import {
   useDirectoryContentContext,
@@ -420,6 +420,12 @@ function FileList() {
     openNative,
     showNotice,
   });
+
+  // Images open in the lightbox rather than an extension tab, so this is the
+  // "opened a file" milestone for them (getting-started checklist, docs/10 §18).
+  useEffect(() => {
+    if (lightboxEntry) dispatch(markMilestone('open-file'));
+  }, [dispatch, lightboxEntry]);
 
   // P0-1d wire-up: deps bag for `useListCommands`, assembled by
   // ./file-list/useCommandsDeps. `useStableBag` compares the bag's own fields,

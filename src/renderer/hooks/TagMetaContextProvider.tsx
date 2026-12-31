@@ -23,7 +23,7 @@ import {
 } from '../../shared/smart-tags';
 import { isGeoTag } from '../domain/geo-tag';
 import { RootState } from '-/reducers';
-import { setTagColors } from '-/reducers/settings';
+import { markMilestone, setTagColors } from '-/reducers/settings';
 import { missingTagColors } from '../domain/tag-colors';
 import type { TagMetaSaveManyError } from '../domain/list-commands';
 import { useCurrentLocationContext } from './CurrentLocationContextProvider';
@@ -267,9 +267,14 @@ export function TagMetaContextProvider({ children }: { children: ReactNode }) {
           applySidecarUpdates(
             successful.map(({ entry, meta }) => ({ path: entry.path, meta }))
           );
+          // Getting-started checklist (docs/10 §18): only a tag that main
+          // actually saved counts, never an attempt that failed.
+          if (successful.some(({ meta }) => (meta.tags?.length ?? 0) > 0)) {
+            dispatch(markMilestone('tag-file'));
+          }
         }
       )),
-    [enqueue, tagsByName, workflowValues, applySidecarUpdates]
+    [dispatch, enqueue, tagsByName, workflowValues, applySidecarUpdates]
   );
 
   // Collections span directories. Use their index snapshots, never the
@@ -285,10 +290,13 @@ export function TagMetaContextProvider({ children }: { children: ReactNode }) {
             ? [{ path: result.filePath, meta: { tags: result.tags } }] : []
         );
         if (updates.length) applySidecarUpdates(updates);
+        if (updates.some(({ meta }) => (meta.tags?.length ?? 0) > 0)) {
+          dispatch(markMilestone('tag-file'));
+        }
         return results;
       });
     },
-    [enqueue, workflowValues, applySidecarUpdates]
+    [dispatch, enqueue, workflowValues, applySidecarUpdates]
   );
 
   const save = useCallback(

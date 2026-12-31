@@ -125,6 +125,13 @@ export function createBase(opts: BaseOptions): Configuration {
           test: /\.(png|jpg|jpeg|gif|svg)$/i,
           type: 'asset/resource',
         },
+        {
+          // Release notes are bundled from CHANGELOG.md as text at build time
+          // (About › "What's new"), so the packaged app needs no extra file
+          // on disk and the notes always match the build they ship with.
+          test: /\.md$/,
+          type: 'asset/source',
+        },
       ],
     },
   };

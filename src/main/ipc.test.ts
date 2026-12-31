@@ -68,6 +68,8 @@ const IPC_MODULE_SPECS = [
   './ipc/fs-write',
   './ipc/fs-roots',
   './ipc/dialogs',
+  // Imported by the registrar; reads the `electron` stub's dialog at call time.
+  './ipc/onboarding',
   './ipc/shell',
   './ipc/search-index',
   './ipc/meta',

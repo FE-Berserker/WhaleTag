@@ -337,6 +337,7 @@ export default function SearchBar() {
   if (status === 'idle') {
     return (
       <Button
+        data-coach-target="search-bar"
         size="small"
         variant="outlined"
         startIcon={<SearchIcon />}
@@ -352,7 +353,7 @@ export default function SearchBar() {
   if (status === 'error') {
     return (
       <Tooltip title={t('indexError')}>
-        <span>
+        <span data-coach-target="search-bar">
           <Button
             size="small"
             startIcon={<SearchIcon />}
@@ -368,6 +369,7 @@ export default function SearchBar() {
 
   return (
     <Box
+      data-coach-target="search-bar"
       sx={{
         display: 'flex',
         position: 'relative',

@@ -1127,7 +1127,7 @@ function KnowledgeNetworkViewContent({ data }: { data: FileCellData }) {
             )}
           />
 
-          <FormControl size="small" sx={{ minWidth: 138 }}>
+          <FormControl size="small" sx={{ minWidth: 138 }} data-coach-target="kg-graph-mode">
             <InputLabel id="kg-graph-mode-label">{t('kgGraphMode')}</InputLabel>
             <Select
               labelId="kg-graph-mode-label"

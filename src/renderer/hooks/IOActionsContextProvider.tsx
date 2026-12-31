@@ -10,7 +10,7 @@ import {
 import { useTranslation } from 'react-i18next';
 import type { TFunction } from 'i18next';
 import { useConfirmOptional } from '-/components/ConfirmDialogProvider';
-import { useSelector } from 'react-redux';
+import { useDispatch, useSelector } from 'react-redux';
 
 import { ipcApi } from '-/services/ipc-api';
 import { joinPath, basename, parentDir } from '-/services/path-util';
@@ -18,6 +18,7 @@ import { notifyApp, type AppNoticeSeverity } from '-/services/app-notice';
 import { normalizeSmartTags } from '../../shared/smart-tags';
 import { DELETE_CANCELLED, TRASH_UNAVAILABLE } from '../../shared/trash';
 import { RootState } from '-/reducers';
+import { markMilestone } from '-/reducers/settings';
 import { useCurrentLocationContext } from './CurrentLocationContextProvider';
 import { useDirectoryContentContext } from './DirectoryContentContextProvider';
 import { useDirectoryTreeRefresh } from './DirectoryTreeRefreshContextProvider';
@@ -393,6 +394,7 @@ export function IOActionsContextProvider({
   const { refresh } = useDirectoryContentContext();
   const { refreshTree } = useDirectoryTreeRefresh();
   const { t } = useTranslation();
+  const dispatch = useDispatch();
   const [importProgress, setImportProgress] =
     useState<ImportExternalProgress | null>(null);
   const importSessions = useRef(new Map<number, ImportExternalProgress>());
@@ -670,9 +672,14 @@ export function IOActionsContextProvider({
     ]
   );
 
+  // Opening with the OS default app counts for the getting-started checklist
+  // (docs/10 §18) just like opening in an extension tab does.
   const openNative = useCallback(
-    (targetPath: string) => ipcApi.openNative(targetPath),
-    []
+    (targetPath: string) => {
+      dispatch(markMilestone('open-file'));
+      return ipcApi.openNative(targetPath);
+    },
+    [dispatch]
   );
 
   const value = useMemo(

@@ -24,6 +24,7 @@ import CreateNewFolderIcon from '@mui/icons-material/CreateNewFolder';
 import LanIcon from '@mui/icons-material/Lan';
 
 import { useCurrentLocationContext } from '-/hooks/CurrentLocationContextProvider';
+import { useDirectoryUI } from '-/hooks/DirectoryContentContextProvider';
 import { addLocation } from '-/reducers/locations';
 import Sidebar, { SidebarActionsBar } from '-/components/Sidebar';
 import DirectoryTree from '-/components/DirectoryTree';
@@ -31,6 +32,9 @@ import FileToolbar from '-/components/FileToolbar';
 import TitleBar from '-/components/TitleBar';
 import FileList from '-/components/FileList';
 import WelcomePanel from '-/components/WelcomePanel';
+import TipsBanner from '-/components/TipsBanner';
+import GettingStartedStrip from '-/components/GettingStartedStrip';
+import { CoachHighlightStyles } from '-/components/CoachHighlightStyles';
 import AddLocationDialog from '-/components/AddLocationDialog';
 import AddNetworkLocationDialog from '-/components/AddNetworkLocationDialog';
 import ErrorBoundary from '-/components/ErrorBoundary';
@@ -38,6 +42,7 @@ import ExtensionTabBar from '-/components/ExtensionTabBar';
 import { PeriodTagDialogProvider } from '-/components/PeriodTagDialog';
 import { SettingsDialogProvider } from '-/components/SettingsDialogProvider';
 import McpApprovalDialog from '-/components/McpApprovalDialog';
+import FirstRunDialog from '-/components/FirstRunDialog';
 import { useResolvedThemeMode } from '-/theme/useResolvedThemeMode';
 import {
   useExtensionContext,
@@ -137,6 +142,8 @@ function ExtensionStage({ theme }: { theme: 'light' | 'dark' }) {
 export default function MainLayout() {
   const dispatch = useDispatch();
   const { currentLocation } = useCurrentLocationContext();
+  // Feeds only the view-specific tips of the banner (board / calendar / graph).
+  const { viewMode } = useDirectoryUI();
   const hasActiveView = useExtensionHasActiveView();
   const themeMode = useSelector((s: RootState) => s.settings.themeMode);
   // ExtensionViewPanel (and the extension iframe it hosts) only understand a
@@ -179,6 +186,8 @@ export default function MainLayout() {
         `useSettingsDialog().openDialog({ section })`. Sidebar's gear
         icon now goes through this hook too. */}
       <SettingsDialogProvider>
+        {/* Colour for the "Show me" coach pulses (hooks/useCoachHighlight). */}
+        <CoachHighlightStyles />
         <Box
           sx={{
             display: 'flex',
@@ -318,6 +327,8 @@ export default function MainLayout() {
                 {currentLocation ? (
                   <>
                     <FileToolbar />
+                    <GettingStartedStrip onAddLocation={() => setAddOpen(true)} />
+                    <TipsBanner viewMode={viewMode} />
                     {/* Keep both surfaces mounted: FileList owns the lightbox
                         and editor iframes own unsaved buffers. The tab strip
                         stays reachable when search reveals a file. */}
@@ -359,6 +370,8 @@ export default function MainLayout() {
           />
           {/* MCP write-op approvals (external AI clients) — one at a time. */}
           <McpApprovalDialog />
+          {/* One-time welcome for a profile without any location (docs/10 §18). */}
+          <FirstRunDialog onAddLocation={() => setAddOpen(true)} />
         </Box>
     </SettingsDialogProvider>
     </PeriodTagDialogProvider>

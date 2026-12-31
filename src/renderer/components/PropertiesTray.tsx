@@ -181,6 +181,7 @@ export default function PropertiesTray({
 
   return (
     <Box
+      data-coach-target="properties-tray"
       sx={{
         width: displayedWidth,
         maxWidth: '100%',

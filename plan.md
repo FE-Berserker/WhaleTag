@@ -21,7 +21,7 @@
 | [docs/07-extensions.md](./docs/07-extensions.md) | 扩展协议、5 个内置扩展、构建脚本（暂存目录原子替换、dev / watch）、修订历史、双层 iframe 拓扑 |
 | [docs/08-data-depth.md](./docs/08-data-depth.md) | `DirectoryContentContextProvider` 单一数据源、全局 `viewDepth`、path-keyed 投影 |
 | [docs/09-known-issues.md](./docs/09-known-issues.md) | 已修关键 bug 与反复踩过的坑(冷启动黑魔法、redux-persist 引用一致性等) |
-| [docs/10-ui.md](./docs/10-ui.md) | 11 种主题模式、13 套 `PRESETS` token、`'system'` 必须解析、设置面板 |
+| [docs/10-ui.md](./docs/10-ui.md) | 11 种主题模式、13 套 `PRESETS` token、`'system'` 必须解析、设置面板、首次启动指引与教程（欢迎页 / 教程分类 / 创建示例位置 / 提示条 / 本版本更新内容） |
 | [docs/13-security.md](./docs/13-security.md) | 当前安全模型(隔离/沙箱/CSP/allowedRoots)+ 不在范围的能力 |
 | [docs/14-packaging.md](./docs/14-packaging.md) | `npm run package:win` 流程、nsis 离线、打包排坑(国内网络) |
 | [docs/15-perf-audit.md](./docs/15-perf-audit.md) | 性能审计与待办清单(§D 例外:追踪文档)|
