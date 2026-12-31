@@ -10,6 +10,7 @@ import FolderSharedIcon from '@mui/icons-material/FolderShared';
 import TerminalIcon from '@mui/icons-material/Terminal';
 import SettingsIcon from '@mui/icons-material/Settings';
 import InfoOutlinedIcon from '@mui/icons-material/InfoOutlined';
+import SchoolOutlinedIcon from '@mui/icons-material/SchoolOutlined';
 
 /** The IDs are also persisted as the "settings section to open" prop from
  *  callers (e.g. Sidebar's tag-management shortcut jumps straight to `tags`). */
@@ -24,6 +25,7 @@ export type SettingsSectionId =
   | 'share'
   | 'commands'
   | 'advanced'
+  | 'tutorial'
   | 'about';
 
 export interface SettingsSectionMeta {
@@ -49,6 +51,7 @@ export const SECTIONS: SettingsSectionMeta[] = [
   { id: 'share', labelKey: 'settingsSectionShare', descKey: 'settingsSectionDescShare', Icon: FolderSharedIcon },
   { id: 'commands', labelKey: 'settingsSectionCommands', descKey: 'settingsSectionDescCommands', Icon: TerminalIcon },
   { id: 'advanced', labelKey: 'settingsSectionAdvanced', descKey: 'settingsSectionDescAdvanced', Icon: SettingsIcon },
+  { id: 'tutorial', labelKey: 'settingsSectionTutorial', descKey: 'settingsSectionDescTutorial', Icon: SchoolOutlinedIcon },
   { id: 'about', labelKey: 'settingsSectionAbout', descKey: 'settingsSectionDescAbout', Icon: InfoOutlinedIcon },
 ];
 
@@ -56,7 +59,7 @@ export const SECTION_BY_ID = Object.fromEntries(
   SECTIONS.map((section) => [section.id, section])
 ) as Record<SettingsSectionId, SettingsSectionMeta>;
 
-/** Five rail groups: daily preferences, habits, content, integrations, system. */
+/** Five rail groups: daily preferences, habits, content, integrations, system & help. */
 export const NAV_GROUPS: {
   titleKey: string;
   ids: SettingsSectionId[];
@@ -79,7 +82,7 @@ export const NAV_GROUPS: {
   },
   {
     titleKey: 'settingsGroupSystem',
-    ids: ['advanced', 'about'],
+    ids: ['advanced', 'tutorial', 'about'],
   },
 ];
 
@@ -297,5 +300,12 @@ export const SEARCH_ENTRIES: SettingsSearchEntry[] = [
     section: 'about',
     titleKey: 'updateSectionTitle',
     keywords: ['update', 'version', 'release', '更新', '版本'],
+  },
+  {
+    id: 'tutorial',
+    section: 'tutorial',
+    titleKey: 'settingsSectionTutorial',
+    hintKey: 'settingsSectionDescTutorial',
+    keywords: ['help', 'guide', 'onboarding', 'getting started', '教程', '帮助', '入门', '指南'],
   },
 ];

@@ -32,6 +32,8 @@ export function FileListTrayRevealButton({ t }: FileListTrayRevealButtonProps) {
     <Tooltip title={t('showProperties')}>
       <IconButton
         size="small"
+        aria-label={t('showProperties')}
+        data-coach-target="properties-tray"
         onClick={() => dispatch(setTrayVisible(true))}
         sx={{
           position: 'absolute',

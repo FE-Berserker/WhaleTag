@@ -3,6 +3,7 @@ import globalJsdom from 'global-jsdom';
 import { after, afterEach, before, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'module';
+import { createContext } from 'react';
 import { createModuleInjector } from '../test-support/module-cache';
 type TestingLibrary = typeof import('@testing-library/react');
 let cleanup: TestingLibrary['cleanup'];
@@ -32,10 +33,24 @@ const state = {
     // Stable reference: FulltextSection's selector falls back to a fresh `[]`,
     // and its effect would then re-run + setState on every render.
     fulltextPaths: [],
+    tipsDismissed: [] as string[],
+    onboarding: { milestones: [] as string[], checklistDismissed: false },
   },
-  locations: { items: [] },
+  locations: { items: [] as { id: string; path: string }[] },
   workflow: { stages: [] },
 };
+
+/** What the ipc stub's `createSampleLocation` resolves with next. */
+let sampleResult: {
+  status: string;
+  path: string;
+  locationName: string;
+  fileCount: number;
+  missingCount: number;
+} = { status: 'cancelled', path: '', locationName: '', fileCount: 0, missingCount: 0 };
+const sampleCalls: string[] = [];
+/** `navigateToInLocation(locationId, dirPath)` calls made from the tutorial. */
+const navigateCalls: [string, string][] = [];
 
 function Empty(): null {
   return null;
@@ -46,7 +61,7 @@ function WinShareSectionStub() {
 }
 
 function renderDialog(
-  section: 'general' | 'keyboard' | 'notifications' | 'share',
+  section: 'general' | 'keyboard' | 'notifications' | 'share' | 'tutorial',
   onClose: () => void = () => undefined
 ) {
   return render(
@@ -86,11 +101,33 @@ before(async () => {
           settingsSectionGeneral: 'General',
           settingsSectionKeyboard: 'Keyboard',
           settingsSectionShare: 'Folder sharing',
+          settingsSectionTutorial: 'Tutorial',
+          settingsSectionView: 'View',
+          settingsSectionTags: 'Tags & Workflow',
+          settingsSectionAdvanced: 'Advanced',
           settingsSectionDescGeneral:
             'Theme, language and how files behave.',
           settingsSectionDescKeyboard: 'Key bindings for the file list.',
+          settingsSectionDescTutorial:
+            'A short guide to locations, tags, views and where your data lives.',
           settingsSectionDescShare:
             'Share one folder with Windows file sharing.',
+          tutorialTryTitle: 'Try it while you read',
+          tutorialTryBody:
+            'Create a sample location with tagged files to practise on.',
+          tutorialCreateSample: 'Create sample location',
+          tutorialShortcuts: 'Default shortcuts',
+          tutorialTryInSample: 'Try it in the sample library',
+          tutorialShowTipsAgain: 'Show tips again',
+          tutorialShowTipsHint:
+            'Brings back the tips you dismissed above the file list.',
+          gettingStartedShowAgain: 'Show the checklist again',
+          sampleCreated:
+            'Sample library created at {{path}} ({{count}} files) and added to the sidebar.',
+          sampleExists:
+            'The sample library already exists at {{path}} and is left as it is.',
+          sampleFailed: 'Could not create the sample library: {{message}}',
+          sampleOpen: 'Open sample library',
           settingsSectionDescNotifications:
             'Remind you about tasks when WhaleTag starts.',
           settingsSearchPlaceholder: 'Search settings…',
@@ -116,18 +153,27 @@ before(async () => {
     interpolation: { escapeValue: false },
   });
 
-  inject('react-redux', {
+ inject('react-redux', {
+    // A real (but Provider-less) context: TutorialSection reads it to tell whether it sits
+    // inside a store. Without a Provider it falls back to its static rendering.
+    ReactReduxContext: createContext(null),
     useSelector: (selector: (value: typeof state) => unknown) => selector(state),
     useDispatch: () => (action: unknown) => {
       dispatchCalls.push(action);
       return action;
     },
+    useStore: () => ({ getState: () => state }),
   });
   inject('-/i18n', {
     SUPPORTED_LANGUAGES: ['en', 'zh', 'zh-TW', 'ja', 'ko'],
   });
   inject('-/hooks/CurrentLocationContextProvider', {
-    useCurrentLocationContext: () => ({ currentLocation: null }),
+    useCurrentLocationContext: () => ({
+      currentLocation: null,
+      navigateToInLocation: (locationId: string, dirPath: string) => {
+        navigateCalls.push([locationId, dirPath]);
+      },
+    }),
   });
   inject('-/services/ipc-api', {
     ipcApi: {
@@ -136,6 +182,11 @@ before(async () => {
       onIndexProgress: () => () => undefined,
       hasFulltextIndex: async () => false,
       buildFulltextIndex: async () => ({ count: 0 }),
+      createSampleLocation: async (language: string) => {
+        sampleCalls.push(language);
+        return sampleResult;
+      },
+      upgradeSampleLocation: async () => ({ status: 'none' }),
     },
   });
   for (const spec of [
@@ -155,6 +206,9 @@ before(async () => {
 afterEach(() => {
   cleanup();
   dispatchCalls.length = 0;
+  sampleCalls.length = 0;
+  navigateCalls.length = 0;
+  sampleResult = { status: 'cancelled', path: '', locationName: '', fileCount: 0, missingCount: 0 };
   state.settings.themeMode = 'light';
   state.settings.themePreset = 'whale';
 });
@@ -182,7 +236,7 @@ describe('SettingsDialog accessibility', () => {
 
     const tablist = getByRole('tablist', { name: 'Settings' });
     assert.equal(tablist.getAttribute('aria-orientation'), 'vertical');
-    assert.equal(getAllByRole('tab').length, 11);
+    assert.equal(getAllByRole('tab').length, 12);
 
     const shareTab = getByRole('tab', { name: 'Folder sharing' });
     assert.equal(shareTab.getAttribute('aria-selected'), 'true');
@@ -314,5 +368,163 @@ describe('SettingsDialog sections and search', () => {
 
     fireEvent.input(search, { target: { value: 'zzzz-no-such-setting' } });
     view.getByText('No matching settings');
+  });
+
+  it('lists the tutorial in the system group and lets it jump to related sections', () => {
+    const view = renderDialog('tutorial');
+    const panel = view.getByRole('tabpanel');
+
+    view.getByRole('heading', { name: 'Tutorial' });
+    assert.equal(
+      view.getByRole('tab', { name: 'Tutorial' }).getAttribute('aria-selected'),
+      'true'
+    );
+    // Four quick-start steps; the default shortcut list lives in a fold that
+    // starts collapsed (and unmounted), so nothing is on screen until asked for.
+    assert.equal(panel.querySelectorAll('ol > li').length, 4);
+    assert.equal(panel.querySelectorAll('kbd').length, 0);
+    fireEvent.click(view.getByText('Default shortcuts'));
+    assert.equal(panel.querySelectorAll('kbd').length, 10);
+
+    // The "try it" block sits above the quick-start steps; with no tip
+    // dismissed yet there is nothing to bring back.
+    const tryBlock = view.getByTestId('tutorial-actions');
+    const firstSteps = panel.querySelector('ol');
+    assert.ok(firstSteps, 'quick-start list rendered');
+    assert.ok(
+      Boolean(tryBlock.compareDocumentPosition(firstSteps) & Node.DOCUMENT_POSITION_FOLLOWING),
+      'try-it block renders before the quick-start steps'
+    );
+    view.getByRole('button', { name: 'Create sample location' });
+    assert.equal(
+      view.getByRole('button', { name: 'Show tips again' }).hasAttribute('disabled'),
+      true
+    );
+
+    // The "where to go next" buttons route through selectTab, so the target
+    // tab becomes selected and the panel shows that section.
+    fireEvent.click(view.getByRole('button', { name: 'Keyboard' }));
+    assert.equal(
+      view.getByRole('tab', { name: 'Keyboard' }).getAttribute('aria-selected'),
+      'true'
+    );
+    view.getByRole('textbox', { name: 'Search shortcuts…' });
+  });
+
+  it('creates the sample location from the tutorial and reports the outcome', async () => {
+    sampleResult = {
+      status: 'created',
+      path: '/users/me/WhaleTag Sample',
+      locationName: 'WhaleTag Sample',
+      fileCount: 12,
+      missingCount: 0,
+    };
+    const view = renderDialog('tutorial');
+
+    fireEvent.click(view.getByRole('button', { name: 'Create sample location' }));
+    await view.findByText(
+      'Sample library created at /users/me/WhaleTag Sample (12 files) and added to the sidebar.'
+    );
+    assert.deepEqual(sampleCalls, ['en']);
+    const added = dispatchCalls.find(
+      (action) => (action as { type: string }).type === 'locations/ADD_LOCATION'
+    ) as { payload: { name: string; path: string } } | undefined;
+    assert.ok(added, 'ADD_LOCATION dispatched');
+    assert.equal(added.payload.name, 'WhaleTag Sample');
+    assert.equal(added.payload.path, '/users/me/WhaleTag Sample');
+  });
+
+  it('jumps into the sample library and closes the dialog from the outcome', async () => {
+    sampleResult = {
+      status: 'created',
+      path: '/users/me/WhaleTag Sample',
+      locationName: 'WhaleTag Sample',
+      fileCount: 12,
+      missingCount: 0,
+    };
+    let closed = 0;
+    const view = renderDialog('tutorial', () => {
+      closed += 1;
+    });
+    try {
+      fireEvent.click(view.getByRole('button', { name: 'Create sample location' }));
+      const open = await view.findByTestId('sample-open');
+      assert.equal(open.textContent, 'Open sample library');
+
+      // The reducer would have added the location by now; the store mock
+      // reads `state` live, which is what `open()` relies on.
+      state.locations.items.push({ id: 'loc_sample', path: '/users/me/WhaleTag Sample' });
+      fireEvent.click(open);
+      const activated = dispatchCalls.find(
+        (action) => (action as { type: string }).type === 'locations/SET_ACTIVE_LOCATION'
+      ) as { payload: string } | undefined;
+      assert.ok(activated, 'SET_ACTIVE_LOCATION dispatched');
+      assert.equal(activated.payload, 'loc_sample');
+      assert.equal(closed, 1, 'dialog closed so the sample library is in view');
+    } finally {
+      state.locations.items.length = 0;
+    }
+  });
+
+  it('brings dismissed tips back from the tutorial', () => {
+    state.settings.tipsDismissed = ['views'];
+    try {
+      const view = renderDialog('tutorial');
+      const reset = view.getByRole('button', { name: 'Show tips again' });
+      assert.equal(reset.hasAttribute('disabled'), false);
+
+      fireEvent.click(reset);
+      assert.ok(
+        dispatchCalls.some((action) => (action as { type: string }).type === 'settings/RESET_TIPS')
+      );
+    } finally {
+      state.settings.tipsDismissed = [];
+    }
+  });
+
+  it('brings the dismissed getting-started checklist back from the tutorial', () => {
+    state.settings.onboarding = {
+      milestones: ['open-file'],
+      checklistDismissed: true,
+    };
+    try {
+      const view = renderDialog('tutorial');
+      const reset = view.getByRole('button', { name: 'Show the checklist again' });
+      assert.equal(reset.hasAttribute('disabled'), false);
+
+      fireEvent.click(reset);
+      assert.ok(
+        dispatchCalls.some(
+          (action) => (action as { type: string }).type === 'settings/RESET_ONBOARDING'
+        )
+      );
+    } finally {
+      state.settings.onboarding = { milestones: [], checklistDismissed: false };
+    }
+  });
+
+  it('jumps from a tutorial step into the matching folder of the sample library', () => {
+    assert.equal(
+      renderDialog('tutorial').queryAllByText('Try it in the sample library').length,
+      0,
+      'nothing to try before the library is a location'
+    );
+    state.locations.items.push({ id: 'loc-sample', path: '/users/me/WhaleTag Sample' });
+    try {
+      let closed = 0;
+      const view = renderDialog('tutorial', () => {
+        closed += 1;
+      });
+      // Steps 2–4: open a file, tag a file, save a search.
+      assert.equal(view.getAllByText('Try it in the sample library').length, 3);
+
+      fireEvent.click(view.getByTestId('tutorial-try-tag-file'));
+      assert.equal(closed, 1);
+      assert.deepEqual(navigateCalls, [
+        ['loc-sample', '/users/me/WhaleTag Sample/Reading list'],
+      ]);
+    } finally {
+      state.locations.items.length = 0;
+    }
   });
 });

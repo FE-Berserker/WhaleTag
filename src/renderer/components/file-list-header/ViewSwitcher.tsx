@@ -63,6 +63,7 @@ export function ViewSwitcher({
     <>
       {inlineCount > 0 ? (
         <ToggleButtonGroup
+          data-coach-target="view-switcher"
           size="small"
           exclusive
           value={viewMode}

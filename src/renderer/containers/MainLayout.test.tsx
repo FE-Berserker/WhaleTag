@@ -71,6 +71,7 @@ before(async () => {
   });
   inject('-/hooks/DirectoryContentContextProvider', {
     useDirectoryContent: () => ({ entries: [] }),
+    useDirectoryUI: () => ({ viewMode: 'list' }),
   });
   inject('-/hooks/ExtensionContextProvider', {
     useExtensionHasActiveView: () => extensionState.activeTabId !== null,
@@ -108,8 +109,11 @@ before(async () => {
     '-/components/FileToolbar',
     '-/components/TitleBar',
     '-/components/WelcomePanel',
+    '-/components/TipsBanner',
+    '-/components/GettingStartedStrip',
     '-/components/AddLocationDialog',
     '-/components/McpApprovalDialog',
+    '-/components/FirstRunDialog',
     '-/components/RevisionHistoryDialog',
   ]) {
     inject(spec, { __esModule: true, default: Empty });

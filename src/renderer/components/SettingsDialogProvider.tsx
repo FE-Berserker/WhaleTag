@@ -114,21 +114,37 @@ export function SettingsDialogProvider({ children }: { children: ReactNode }) {
     if (!open) setRequestedSection(undefined);
   }, [open]);
 
-  // Global Ctrl+, / Cmd+, toggles Settings (VS Code convention). Lives here
-  // (not in the list/grid keybindings map, which is modifier-free by design)
-  // so it works from every perspective. Key events inside an extension
-  // iframe stay in the iframe — editing won't accidentally pop Settings.
+  // F1 opens Settings on the tutorial (the Windows help-key convention; on
+  // macOS it is Fn+F1). Closing first makes it work while Settings is already
+  // open on another tab: the dialog re-reads `section` only when `open`
+  // flips to true.
+  const openTutorial = useCallback(() => {
+    setOpen(false);
+    window.setTimeout(() => {
+      setRequestedSection('tutorial');
+      setOpen(true);
+    }, 0);
+  }, []);
+
+  // Global Ctrl+, / Cmd+, toggles Settings (VS Code convention) and F1 opens
+  // the tutorial. They live here (not in the list/grid keybindings map, which
+  // is modifier-free by design) so they work from every perspective. Key
+  // events inside an extension iframe stay in the iframe — editing won't
+  // accidentally pop Settings.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.repeat) return; // hold Ctrl+, must not flap the dialog
       if (e.key === ',' && (e.ctrlKey || e.metaKey)) {
         e.preventDefault();
         setOpen((v) => !v);
+      } else if (e.key === 'F1' && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        e.preventDefault(); // no browser help pane / default action
+        openTutorial();
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, []);
+  }, [openTutorial]);
 
   const value: SettingsDialogContextValue = {
     openDialog,
@@ -170,6 +186,16 @@ export function useSettingsDialog(): SettingsDialogContextValue {
     );
   }
   return ctx;
+}
+
+/**
+ * Non-throwing variant for components that are useful both inside and outside
+ * the provider (e.g. WelcomePanel: MainLayout mounts it inside, a focused
+ * test may not). Returns `null` when there is no provider so the caller can
+ * hide a "open settings" affordance instead of crashing.
+ */
+export function useOptionalSettingsDialog(): SettingsDialogContextValue | null {
+  return useContext(SettingsDialogContext);
 }
 
 /** Non-null Suspense fallback: clicking the gear must never look like a no-op. */

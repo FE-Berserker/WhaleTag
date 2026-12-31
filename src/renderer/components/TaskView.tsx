@@ -137,6 +137,7 @@ export default function TaskView({ data, stages, onMoveToColumn }: TaskViewProps
           value={subView}
           onChange={handleSubViewChange}
           aria-label={t('viewTask')}
+          data-coach-target="task-subviews"
         >
           <ToggleButton
             value="kanban"

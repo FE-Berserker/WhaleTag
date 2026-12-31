@@ -520,6 +520,25 @@ export interface IpcChannels {
   'dialog:openImageFile': { args: []; result: string | null };
   'dialog:saveImage': { args: [defaultPath: string]; result: string | null };
   'dialog:saveText': { args: [defaultPath: string]; result: string | null };
+  /**
+   * "Create sample location" (docs/10 §18): after a native folder picker,
+   * writes the built-in tagged sample library into a new subfolder of the
+   * picked parent. `language` only selects one of the built-in content packs.
+   */
+  'onboarding:createSampleLocation': {
+    args: [language: string];
+    result: CreateSampleLocationResult;
+  };
+  /**
+   * Brings a sample library that `onboarding:createSampleLocation` just found
+   * (and remembered) up to the current pack: writes files the user deleted,
+   * moves the earlier layout's guide notes to where the pack keeps them now.
+   * Never touches edited files. `language` selects the pack, as above.
+   */
+  'onboarding:upgradeSampleLocation': {
+    args: [language: string];
+    result: UpgradeSampleLocationResult;
+  };
   'window:captureRegion': { args: [rect: CaptureRegionRect]; result: string };
   'window:minimize': { args: []; result: void };
   'window:maximizeToggle': { args: []; result: void };
@@ -548,6 +567,22 @@ export interface IpcChannels {
   'share:deleteMessage': { args: [req: ShareDeleteRequest]; result: ShareMessagesView };
   'share:setMessageIdentity': { args: [req: ShareIdentityRequest]; result: ShareMessagesView };
 }
+
+/**
+ * Outcome of `onboarding:createSampleLocation`. `missingCount` is how many of
+ * the pack's files an existing library lacks (0 for `created`) — the
+ * renderer offers "Update sample content" when it is above zero.
+ */
+export type CreateSampleLocationResult =
+  | { status: 'cancelled'; path: ''; locationName: string; fileCount: 0; missingCount: 0 }
+  | { status: 'created'; path: string; locationName: string; fileCount: number; missingCount: 0 }
+  | { status: 'exists'; path: string; locationName: string; fileCount: number; missingCount: number };
+
+/** Outcome of `onboarding:upgradeSampleLocation`. */
+export type UpgradeSampleLocationResult =
+  /** Nothing to do, or no library was found (and remembered) in this session. */
+  | { status: 'none' }
+  | { status: 'upgraded'; path: string; writtenCount: number; movedCount: number };
 
 /** The rectangle of a window that `window:captureRegion` captures (CSS px). */
 export interface CaptureRegionRect {
@@ -622,6 +657,12 @@ export interface WhaleApi {
   openDirectoryDialog: IpcInvoke<'dialog:openDirectory'>;
   /** Shows the native file picker restricted to images. Returns null if cancelled. */
   openImageFileDialog: IpcInvoke<'dialog:openImageFile'>;
+  /**
+   * First-run onboarding: lets the user pick a folder and writes the sample
+   * library next to it (docs/10 §18). The UI language picks the content pack.
+   */
+  createSampleLocation: IpcInvoke<'onboarding:createSampleLocation'>;
+  upgradeSampleLocation: IpcInvoke<'onboarding:upgradeSampleLocation'>;
 
   /** Register configured location roots so main can confine writes to them. */
   setAllowedRoots: IpcInvoke<'fs:setAllowedRoots'>;

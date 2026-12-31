@@ -114,6 +114,8 @@ const whaleApi: WhaleApi = {
   readFileBase64: (filePath) => invokeChannel('fs:readFileBase64', filePath),
   openDirectoryDialog: () => invokeChannel('dialog:openDirectory'),
   openImageFileDialog: () => invokeChannel('dialog:openImageFile'),
+  createSampleLocation: (language) => invokeChannel('onboarding:createSampleLocation', language),
+  upgradeSampleLocation: (language) => invokeChannel('onboarding:upgradeSampleLocation', language),
 
   // Lets the renderer register its configured location roots so the main
   // process can confine writes to them (defense-in-depth).

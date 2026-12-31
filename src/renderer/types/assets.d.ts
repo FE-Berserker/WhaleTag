@@ -15,3 +15,9 @@ declare module '*.svg' {
 
 declare module '*.css';
 
+// CHANGELOG.md, bundled by the base webpack config as `asset/source`
+// (About › "What's new in this version").
+declare module '*.md' {
+  const content: string;
+  export default content;
+}
