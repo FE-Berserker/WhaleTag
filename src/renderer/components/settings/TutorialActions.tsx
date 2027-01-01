@@ -4,6 +4,7 @@ import { useTranslation } from 'react-i18next';
 import { resetOnboarding, resetTips } from '-/reducers/settings';
 import type { RootState } from '-/reducers';
 import { useCreateSampleLocation } from '-/hooks/useCreateSampleLocation';
+import LegacyGuideReviewButton from './LegacyGuideReviewButton';
 import SampleOutcomeAlert from '../SampleOutcomeAlert';
 import { SettingsGroup } from './primitives';
 
@@ -47,6 +48,7 @@ export default function TutorialActions({ onClose }: { onClose?: () => void } = 
           >
             {t('tutorialCreateSample')}
           </Button>
+          <LegacyGuideReviewButton disabled={busy} />
           <Button
             variant="outlined"
             disabled={dismissed.length === 0}

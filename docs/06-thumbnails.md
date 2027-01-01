@@ -50,6 +50,7 @@ type ThumbKind = 'image' | 'svg' | 'video' | 'pdf' | 'font';
 - 原子写 / mtime 缓存 / in-flight 去重 / delete/rename/move/copy 清理钩子**全部格式无关**
 - `getThumbnail` 未命中时与 `generateThumbnail` 共享同一生成任务。原子写成功后直接用该 JPEG 缓冲区构造 data URL，避免首访再读一次磁盘。复用已有文件时按缩略图 mtime 校验主进程缓存。路径输入走 sharp 常规 JPEG 编码，渲染缓冲区保留 mozjpeg 优化，两者均使用 256px 上限和质量 80。
 - **复用判据是 mtime + size**(`generatedFrom` 上限 5000 条):同一进程内生成过的 thumb 只有源文件 `mtimeMs` 与字节数都没变才复用;进程重启后内存无记录,退回 `target.mtimeMs >= source.mtimeMs` 的旧启发式(代价是保存后同秒内改内容仍可能显示旧图,换来冷启动不额外 stat 源文件)
+- Windows 上，[getSharp](../src/main/lazy-native.ts) 首次加载 Sharp 时将 libvips 的操作缓存上限设为 0，避免已完成的解码操作保留源文件映射，导致其他应用无法覆盖原图。仅限制打开文件数无法释放这些映射。应用层的缩略图缓存和并发去重继续生效。[回归测试](../src/main/thumb-encode.test.ts) 并发生成四张 JPEG 缩略图后立即原地改写每个临时源文件，并逐一回读核对。
 - **ffmpeg 有超时**:`execFile` 带 `timeout: 10_000, killSignal: 'SIGKILL'`,损坏视频不再无限占住 worker 队列
 - **渲染层缓存有上界**:[ThumbIcon.tsx](../src/renderer/components/ThumbIcon.tsx) 的 data-URL `Map` 在写入端淘汰(`THUMB_CACHE_LIMIT = 800`,FIFO),单条 256px/q80 约 10–20KB → 上限约 8–16MB
 - `loadFolderThumbnail` / `loadFolderBackground`(主进程函数,各自 target path 为 key)只合并同目录**尚未 settle** 的加载:同目录并发共享一次 copy/read,thumbnail 与 background 不混用,不同目录互不影响;成功或失败都在 `finally` 清除 Map,失败会传给所有等待方且下一次可立即重试。`loadFolderThumbnail` 读到的 data URL 另有一份进程内 LRU(`folderThumbCache`,上限 `FOLDER_THUMB_CACHE_MAX = 200`,与 `thumbCache` 同一套淘汰):`wst.jpg` 的 `mtimeMs` 与字节数都没变就直接返回,变了才重读;没有 `wst.jpg` 时先走一次 `generateFolderThumbnail`,仍然没有就返回 `null`——`null` 不进缓存,所以新增首张可缩略文件后不会被旧的空结果遮住(代价是分离的多次空目录加载仍可能各自扫描,失败备忘见上)。`setFolderThumbnail` / `clearFolderThumbnail` 会顺手清掉这个文件夹的缓存条目。背景读取经 `thumbnail:loadFolderBackground` 暴露给文件列表,结果不缓存;渲染层在目录切换及设置/清除后重新加载,慢响应按 effect 清理丢弃。
@@ -64,7 +65,7 @@ type ThumbKind = 'image' | 'svg' | 'video' | 'pdf' | 'font';
 [src/renderer/components/ThumbIcon.tsx](../src/renderer/components/ThumbIcon.tsx):
 
 - 列表和网格通过 [thumbnail-viewport.ts](../src/renderer/services/thumbnail-viewport.ts) 按滚动容器测量已挂载的单元格，合并同批变化。容器高度在注册时读取，后续由 `ResizeObserver` 更新，滚动时只读取一次滚动位置来计算方向和位移。优先处理可见项，沿滚动方向预取 200 px 内的内容。单次移动达到半屏时取消过时的排队请求，在动画帧核对滚动位置后处理落点。其他视图使用 [共享 IntersectionObserver](../src/renderer/services/thumb-visibility.ts)。
-- [加载队列](../src/renderer/services/thumb-load-queue.ts) 有 4 个通用并发位置，另有 2 个供视口内位图使用。预取只在队列空闲时启动，最多 1 个。同一键的待处理任务可提升优先级。滚出时取消排队，已发出的 IPC 保留结果校验，换文件后丢弃迟到的响应。
+- [加载队列](../src/renderer/services/thumb-load-queue.ts) 有 4 个通用并发位置，另有 2 个供视口内位图使用。预取只在队列空闲时启动，最多 1 个。同一键的待处理任务可提升优先级。[thumbnail-requests.ts](../src/renderer/services/thumbnail-requests.ts) 让网格、属性栏等同时需要相同缩略图的组件共用排队和进行中的请求。任一使用者可见就以可见优先级排队。最后一个使用者离开时才取消排队。已经发出的 IPC 可供快速返回的组件复用，结果只交给仍在等待的组件。
 - 每个文件只调用一次 `thumbnail:get`。主进程依据源文件时间和大小检查缓存，同一会话内可发现带更早时间戳的替换。首次读磁盘时用缩略图时间与源文件时间比较。生成时直接返回原子提交的 JPEG 字节。缓存读取有 500 条 data URL 的内存上限。
 - `thumbCache` 的[缓存键](../src/renderer/services/thumb-key.ts)包含路径、修改时间和文件大小。预览中尚未读到真实属性的条目不会写入共享缓存。复用行只显示当前键的结果，未命中时显示占位。
 - 加载/解码失败会 catch 并回退类型或文件夹图标，不产生 unhandled rejection；失败结果不写 `thumbCache`，之后重新进入视口仍可重试

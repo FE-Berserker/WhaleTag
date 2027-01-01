@@ -2,6 +2,11 @@ import path from 'path';
 import { existsSync, mkdirSync } from 'fs';
 import { createHash, randomUUID } from 'node:crypto';
 import Database from 'better-sqlite3';
+import {
+  ensureSnapshotColumns, hasIdentityColumn, hasTagList, needsSnapshot,
+  rowTags, rowToEntry, tagList, type FileRow,
+} from './index-file-snapshot';
+import { exactScope, normalizePathPrefix, pathScope, topLevelPrefixes, type PathScope } from './index-paths';
 
 /** A better-sqlite3 db instance (the default export is class+namespace merged,
  *  so use InstanceType to name the instance type unambiguously). */
@@ -89,7 +94,8 @@ const SCHEMA = `
     mtime INTEGER NOT NULL,
     ext TEXT NOT NULL,
     tags TEXT NOT NULL DEFAULT '',
-    identity TEXT
+    identity TEXT,
+    tag_list TEXT
   );
   -- Both ordered searches (the 1-2 char LIKE branch and advancedQuery) end in
   -- ORDER BY is_dir DESC, name LIMIT ?, which without an index is a full scan
@@ -156,17 +162,6 @@ const SCHEMA = `
   CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value INTEGER NOT NULL);
 `;
 
-interface FileRow {
-  path: string;
-  name: string;
-  is_dir: number;
-  size: number;
-  mtime: number;
-  ext: string;
-  tags: string;
-  identity?: string | null;
-}
-
 interface FulltextRecord {
   /** Path relative to root, '/'-separated (portable). */
   path: string;
@@ -192,27 +187,6 @@ const openDbs = new Map<string, DB>();
 // connection's token after each files commit, before yielding between batches.
 // Metadata, EXIF and full-text writes do not change the advanced-search order.
 const filesRevision = new WeakMap<DB, string>();
-
-// Old indexes remain searchable without a schema write. The first ingest
-// adds a nullable column only; untouched rows have no verifiable identity
-// until the walker actually visits them. Recheck under the writer lock in
-// case another process upgraded this location concurrently.
-const identityEnabled = new WeakSet<DB>();
-function hasIdentityColumn(db: DB): boolean {
-  if (identityEnabled.has(db)) return true;
-  const columns = db.pragma('table_info(files)') as { name: string }[];
-  if (!columns.some((column) => column.name === 'identity')) return false;
-  identityEnabled.add(db);
-  return true;
-}
-
-function ensureIdentityColumn(db: DB): void {
-  if (hasIdentityColumn(db)) return;
-  db.transaction(() => {
-    if (!hasIdentityColumn(db)) db.exec('ALTER TABLE files ADD COLUMN identity TEXT');
-  }).immediate();
-  identityEnabled.add(db);
-}
 
 /** Opens (creating if needed) and caches the index db for `rootPath`.
  *  Throws `MetaDirRedirectedError` when `.whale` (or the db file) is a link. */
@@ -293,18 +267,6 @@ function getFileCount(db: DB): number {
   return r.c;
 }
 
-function rowToEntry(r: FileRow): IndexEntry {
-  return {
-    path: r.path,
-    name: r.name,
-    isDir: r.is_dir === 1,
-    size: r.size,
-    mtime: r.mtime,
-    ext: r.ext,
-    tags: r.tags ? r.tags.split(' ').filter(Boolean) : [],
-  };
-}
-
 /** Wraps a query string as an FTS5 phrase (matches a contiguous substring). */
 function ftsPhrase(q: string): string {
   return `"${q.replace(/"/g, '""')}"`;
@@ -343,11 +305,12 @@ function yieldToEventLoop(): Promise<void> {
   return new Promise((resolve) => setImmediate(resolve));
 }
 
-type PriorRow = Pick<FileRow, 'path' | 'mtime' | 'size' | 'tags' | 'identity'>;
+type PriorRow = Pick<FileRow, 'path' | 'mtime' | 'size' | 'tags' | 'identity' | 'tag_list'>;
 
 /** An atomic replacement can preserve mtime, size and tags. Prefix the
  * identity ahead of the free-form tags so the two cannot alias. */
-function signature(mtime: number, size: number, tags: string, identity?: string | null): string {
+function signature(mtime: number, size: number, tags: string, identity?: string | null, list?: string | null): string {
+  if (list != null) return JSON.stringify([mtime, size, identity, list]);
   return `${identity ? '@' + identity + '|' : ''}${mtime}|${size}|${tags}`;
 }
 
@@ -356,11 +319,11 @@ function filesSignature(e: IndexEntry): string {
   // stored signature, so the row is always visited (and its stored tags kept
   // by the upsert below) instead of being skipped as "unchanged".
   if (e.tagsUnreadable) return 'unreadable';
-  return signature(e.mtime, e.size, (e.tags ?? []).join(' '), e.identity);
+  return signature(e.mtime, e.size, (e.tags ?? []).join(' '), e.identity, tagList(e.tags ?? []));
 }
 
 function priorSql(db: DB): string {
-  return `SELECT path, mtime, size, tags${hasIdentityColumn(db) ? ', identity' : ''} FROM files`;
+  return `SELECT path, mtime, size, tags${hasTagList(db) ? ', tag_list' : ''}${hasIdentityColumn(db) ? ', identity' : ''} FROM files`;
 }
 
 /** Existing files rows as Map<path, signature> — the "prior" state ingestFiles
@@ -371,7 +334,7 @@ export function filesPrior(rootPath: string): Map<string, string> {
   const db = getDb(rootPath);
   const rows = db.prepare(priorSql(db)).all() as PriorRow[];
   const m = new Map<string, string>();
-  for (const r of rows) m.set(r.path, signature(r.mtime, r.size, r.tags, r.identity));
+  for (const r of rows) m.set(r.path, signature(r.mtime, r.size, r.tags, r.identity, r.tag_list));
   return m;
 }
 
@@ -395,7 +358,7 @@ export function filesPriorForPaths(
     // cheaper to prepare and release, matching the old filesPrior behaviour.
     const statement = batch.length === 900 ? prepareCached(db, sql) : db.prepare(sql);
     const rows = statement.all(...batch) as PriorRow[];
-    for (const r of rows) m.set(r.path, signature(r.mtime, r.size, r.tags, r.identity));
+    for (const r of rows) m.set(r.path, signature(r.mtime, r.size, r.tags, r.identity, r.tag_list));
   }
   return m;
 }
@@ -446,11 +409,12 @@ async function upsertEntries(
 ): Promise<void> {
   const upsert = prepareCached(
     db,
-    `INSERT INTO files (path, name, is_dir, size, mtime, ext, tags, identity)
-     VALUES (@path, @name, @is_dir, @size, @mtime, @ext, @tags, @identity)
+    `INSERT INTO files (path, name, is_dir, size, mtime, ext, tags, identity, tag_list)
+     VALUES (@path, @name, @is_dir, @size, @mtime, @ext, @tags, @identity, @tag_list)
      ON CONFLICT(path) DO UPDATE SET
        name=excluded.name, is_dir=excluded.is_dir, size=excluded.size,
        mtime=excluded.mtime, ext=excluded.ext, identity=excluded.identity,
+       tag_list=CASE WHEN @keep_tags THEN files.tag_list ELSE excluded.tag_list END,
        tags=CASE WHEN @keep_tags THEN files.tags ELSE excluded.tags END`
   );
   const upsertBatch = db.transaction((rows: readonly IndexEntry[]) => {
@@ -463,6 +427,7 @@ async function upsertEntries(
         mtime: e.mtime,
         ext: e.ext,
         tags: (e.tags ?? []).join(' '),
+        tag_list: tagList(e.tags ?? []),
         // Kept tags may belong to a previous occupant. Do not associate
         // them with the current object for editing until a complete read.
         identity: e.tagsUnreadable ? null : e.identity ?? null,
@@ -503,7 +468,7 @@ export async function ingestFiles(
   }
   const db = getDb(rootPath);
 
-  ensureIdentityColumn(db);
+  ensureSnapshotColumns(db);
   const prior = filesPrior(rootPath);
   const seen = new Set<string>();
   const changed: IndexEntry[] = [];
@@ -595,43 +560,34 @@ export interface TouchedPaths {
  * `indexer.buildTouchReport`: applies what one directory-watcher burst
  * touched instead of walking the whole location again.
  *
- * Every row at or under a `removed` or `replaced` prefix is dropped — except
- * under an `unreadable` path, whose rows stay exactly as with an incomplete
- * walk — and the fresh entries are upserted with the same signature skip as
- * `ingestFiles` (FTS follows through the triggers). A touched directory that
- * could only partly be listed therefore keeps the rows of the part it could
- * not read and refreshes the rest.
+ * Delete only rows missing from the new listing and outside unreadable
+ * paths. Keeping existing rows allows the upsert to retain unreadable tags.
  */
 export async function ingestTouchedPaths(
   rootPath: string,
   report: TouchedPaths
 ): Promise<void> {
   const db = getDb(rootPath);
-  ensureIdentityColumn(db);
+  ensureSnapshotColumns(db);
   const unreadable = report.unreadable.map((p) => path.resolve(p));
   const delStmt = db.prepare('DELETE FROM files WHERE path = ?');
-  const selectAtOrUnder = db.prepare(
-    "SELECT path FROM files WHERE path = ? OR path LIKE ? ESCAPE '\\'"
-  );
+  const live = new Set(report.entries.map((entry) => entry.path));
+  const selectAtOrUnder = db.prepare('SELECT path FROM files WHERE ' + exactScope('path', '').clause);
   const purge = db.transaction((prefixes: readonly string[]) => {
     let deleted = 0;
-    for (const prefix of prefixes) {
-      const rows = selectAtOrUnder.all(prefix, `${escapeLike(prefix)}/%`) as {
+    for (const prefix of topLevelPrefixes(prefixes)) {
+      const rows = selectAtOrUnder.all(...exactScope('path', prefix).params) as {
         path: string;
       }[];
       for (const { path: stale } of rows) {
-        if (isUnderAnyUnreadable(path.resolve(rootPath, stale), unreadable)) continue;
+        if (live.has(stale) || (unreadable.length && isUnderAnyUnreadable(path.resolve(rootPath, stale), unreadable))) continue;
         deleted += delStmt.run(stale).changes;
       }
     }
     return deleted;
   });
-  // The watcher caps a targeted burst, so the stale set is small: one
-  // transaction keeps "drop stale, insert fresh" from being seen half-way.
   if (purge([...report.removed, ...report.replaced])) filesRevision.delete(db);
 
-  // Read AFTER the purge: the rows of a replaced subtree are gone, so every
-  // entry under it is new; touched files keep their signature skip.
   const prior = filesPriorForPaths(
     rootPath,
     report.entries.map((entry) => entry.path)
@@ -654,9 +610,7 @@ export async function ingestTouchedPaths(
   ).run(row.c);
 }
 
-const UNIDENTIFIED = "(identity IS NULL OR identity = '')";
-
-/** Only inspect existing, unidentified rows of one collection page. The
+/** Only inspect existing rows with incomplete snapshots on one page. The
  * ordinary refresh operation accepts a blanket marker and recursive paths,
  * neither of which is meaningful here. Do not create or migrate a database
  * merely to discover that there is nothing to refresh. */
@@ -665,14 +619,14 @@ export function collectionCandidates(rootPath: string, paths: readonly string[])
   if (!paths.length || !existsSync(dbPath(rootPath))) return [];
   assertIndexIsReal(rootPath);
   const db = getDb(rootPath);
-  const pending = hasIdentityColumn(db) ? ` AND ${UNIDENTIFIED}` : '';
+  const pending = ' AND ' + needsSnapshot(db);
   const rows = db.prepare(`SELECT path FROM files WHERE path IN (${paths.map(() => '?').join(',')})${pending}`)
     .all(...paths) as { path: string }[];
   return rows.map(({ path }) => path);
 }
 
 /** Never patch the identity onto a stale snapshot. Replace all searchable
- * fields atomically, conditional on the row still having no identity. This
+ * fields atomically, conditional on the snapshot still being incomplete. This
  * protects a newer walk in another process during the filesystem reads.
  * A vanished directory invalidates only its own row in this bounded pass. */
 export function ingestCollectionPaths(
@@ -685,15 +639,15 @@ export function ingestCollectionPaths(
     if (!existsSync(dbPath(rootPath))) return { count, changed: false, incomplete: true };
     assertIndexIsReal(rootPath);
     const db = getDb(rootPath);
-    ensureIdentityColumn(db);
-    const update = prepareCached(db, `UPDATE files SET name=?, is_dir=?, size=?, mtime=?, ext=?, tags=?, identity=?
-      WHERE path=? AND ${UNIDENTIFIED}`);
-    const remove = prepareCached(db, `DELETE FROM files WHERE path=? AND ${UNIDENTIFIED}`);
+    ensureSnapshotColumns(db);
+    const update = prepareCached(db, `UPDATE files SET name=?, is_dir=?, size=?, mtime=?, ext=?, tags=?, tag_list=?, identity=?
+      WHERE path=? AND ${needsSnapshot(db)}`);
+    const remove = prepareCached(db, `DELETE FROM files WHERE path=? AND ${needsSnapshot(db)}`);
     db.transaction(() => {
       for (const e of entries) {
         if (!e.identity || e.tagsUnreadable) continue;
         count += update.run(e.name, e.isDir ? 1 : 0, e.size, e.mtime, e.ext,
-          e.tags.join(' '), e.identity, e.path).changes;
+          e.tags.join(' '), tagList(e.tags), e.identity, e.path).changes;
       }
       for (const rel of removed) deleted += remove.run(rel).changes;
       if (deleted) {
@@ -706,46 +660,6 @@ export function ingestCollectionPaths(
     count, changed: count > 0 || deleted > 0,
     ...(unreadable.length || conflicts.length ? { incomplete: true } : {}),
     ...(conflicts.length ? { conflicts } : {}),
-  };
-}
-
-/**
- * Normalize an MCP-supplied, root-relative directory scope to the `/` form
- * stored in the index. Absolute paths and traversal are rejected even though
- * this value is only a SQL filter: accepting them would make the tool contract
- * ambiguous and could silently select a different subtree than the caller meant.
- */
-function normalizePathPrefix(raw = ''): string {
-  if (raw.includes('\0')) throw new Error('pathPrefix must not contain NUL');
-  const value = raw.replace(/\\/g, '/');
-  if (!value) return '';
-  if (value.startsWith('/') || /^[A-Za-z]:/.test(value)) {
-    throw new Error('pathPrefix must be relative to the location root');
-  }
-  const parts = value.split('/').filter(Boolean);
-  if (parts.some((part) => part === '.' || part === '..')) {
-    throw new Error('pathPrefix must not contain . or .. segments');
-  }
-  return parts.join('/');
-}
-
-interface PathScope {
-  clause: string;
-  params: string[];
-}
-
-/**
- * Match the directory row itself plus everything below `prefix/`. The upper
- * bound `prefix + "0"` works because `0` is the next ASCII character after
- * `/`. A BINARY range keeps the scope case-sensitive on every platform and
- * lets SQLite use the files(path) index instead of a post-LIMIT JS filter.
- */
-function pathScope(column: string, rawPrefix = ''): PathScope | null {
-  const prefix = normalizePathPrefix(rawPrefix);
-  if (!prefix) return null;
-  return {
-    clause: `(${column} = ? OR (${column} >= ? AND ${column} < ?))`,
-    params: [prefix, `${prefix}/`, `${prefix}0`],
   };
 }
 
@@ -812,8 +726,8 @@ const TAG_DRIVE_LIMIT = 4000;
 /**
  * `WITH RECURSIVE` select over the space-separated tokens of a `files.tags`
  * expression. `rest` is the unread tail and `token` the token that starts it;
- * the seed row's token is NULL and empty tokens are dropped, so this is the
- * split `rowToEntry` does (`tags.split(' ').filter(Boolean)`).
+ * the seed row's token is NULL and empty tokens are dropped. The token index
+ * finds candidates, while tag_list distinguishes multiword tags.
  *
  * @param srcPath SQL expression for the owning path, carried through unchanged
  * @param srcTags SQL expression for the stored tags string
@@ -1064,16 +978,21 @@ function advancedQueryRows(
     where.push('mtime <= ?');
     params.push(q.modifiedBefore);
   }
-  if (q.tags.length > 0) {
-    const cond = q.tags.map(() => `(' ' || tags || ' ') LIKE ? ESCAPE '\\'`);
-    params.push(...q.tags.map((t) => `% ${escapeLike(t)} %`));
-    where.push(`(${cond.join(q.tagMatch === 'all' ? ' AND ' : ' OR ')})`);
-  }
-  if (q.excludeTags.length > 0) {
-    const cond = q.excludeTags.map(() => `(' ' || tags || ' ') LIKE ? ESCAPE '\\'`);
-    params.push(...q.excludeTags.map((t) => `% ${escapeLike(t)} %`));
-    where.push(`NOT (${cond.join(' OR ')})`);
-  }
+  // LIKE and file_tags identify candidates. Recheck boundaries when a row
+  // has a lossless list (one tag "New York" versus two tags "New", "York").
+  const exactTags = (tags: string[]) => {
+    const exact = hasTagList(db);
+    return tags.map((tag) => {
+      params.push('% ' + escapeLike(tag) + ' %');
+      const like = "(' ' || tags || ' ') LIKE ? ESCAPE '\\'";
+      if (!exact) return like;
+      params.push(tag);
+      return '(' + like + ' AND (tag_list IS NULL OR EXISTS ' +
+        '(SELECT 1 FROM json_each(files.tag_list) WHERE value = ? COLLATE NOCASE)))';
+    });
+  };
+  if (q.tags.length) where.push('(' + exactTags(q.tags).join(q.tagMatch === 'all' ? ' AND ' : ' OR ') + ')');
+  if (q.excludeTags.length) where.push('NOT (' + exactTags(q.excludeTags).join(' OR ') + ')');
 
   const order = `is_dir DESC, ${column} ${direction}, ${ties}`;
   const tail = `${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY ${order} LIMIT ?`;
@@ -1168,7 +1087,8 @@ export function advancedQueryPage(
     // search and MCP's non-paged query free of filesystem identifiers.
     const entries = rows.map((row) => {
       const entry = rowToEntry(row);
-      if (typeof row.identity === 'string' && /^[a-f0-9]{64}$/.test(row.identity)) {
+      if (!(row.tag_list == null && row.tags.includes(' ')) &&
+          typeof row.identity === 'string' && /^[a-f0-9]{64}$/.test(row.identity)) {
         entry.identity = row.identity;
       }
       return entry;
@@ -1178,13 +1098,11 @@ export function advancedQueryPage(
 }
 
 function distinctTagsWithDb(db: DB): string[] {
-  const rows = prepareCached(db, "SELECT tags FROM files WHERE tags != ''").all() as Pick<
-    FileRow,
-    'tags'
-  >[];
+  const columns = hasTagList(db) ? 'tags, tag_list' : 'tags';
+  const rows = prepareCached(db, "SELECT " + columns + " FROM files WHERE tags != ''").all() as FileRow[];
   const set = new Set<string>();
   for (const r of rows) {
-    for (const t of r.tags.split(' ')) {
+    for (const t of rowTags(r)) {
       if (t) set.add(t);
     }
   }

@@ -176,6 +176,69 @@ describe('interrupted collection operations', () => {
 });
 
 describe('renderer persist storage adapter', () => {
+  it('rejects an existing empty profile instead of returning first-run state', async () => {
+    installWhale(noopWhale({ persistRead: async () => '' }));
+    await assert.rejects(storage.getItem('persist:whale-root'), /empty/i);
+    assert.equal(failures[0]?.kind, 'read');
+  });
+
+  it('rejects valid JSON with an unusable profile structure', async () => {
+    for (const blob of ['[]', 'false', '{}', '{"settings":"null"}', '{"locations":"[]"}',
+      JSON.stringify({ locations: JSON.stringify({ items: 'damaged' }), settings: '{}' })]) {
+      installWhale(noopWhale({ persistRead: async () => blob }));
+      await assert.rejects(storage.getItem('persist:whale-root'), /profile/i, blob);
+      assert.equal(failures.at(-1)?.kind, 'read');
+    }
+  });
+
+  it('migrates a partial legacy root with valid settings and a retired slice', async () => {
+    const original = JSON.stringify({ settings: '{"language":"ja"}', ai: '{}' });
+    const changes: string[] = [];
+    installWhale(noopWhale({
+      persistRead: async () => null,
+      persistWrite: async (_key, value) => { changes.push(value); },
+    }));
+    globalScope.localStorage = {
+      getItem: () => original,
+      removeItem: (key) => { changes.push(key); },
+    };
+    assert.equal(await storage.getItem('persist:whale-root'), original);
+    assert.deepEqual(changes, [original, 'persist:whale-root']);
+    assert.deepEqual(failures, []);
+  });
+
+  it('keeps an unreadable legacy profile in place without publishing it', async () => {
+    const changes: string[] = [];
+    installWhale(noopWhale({
+      persistRead: async () => null,
+      persistWrite: async () => { changes.push('write'); },
+    }));
+    globalScope.localStorage = {
+      getItem: () => '{"locations":"{"}',
+      removeItem: () => { changes.push('delete'); },
+    };
+    await assert.rejects(storage.getItem('persist:whale-root'));
+    assert.deepEqual(changes, []);
+    assert.equal(failures[0]?.kind, 'read');
+  });
+
+  it('includes earlier pending writes in the last save promise', async () => {
+    let resume!: () => void;
+    const pending = new Promise<void>((resolve) => { resume = resolve; });
+    const writes: string[] = [];
+    installWhale(noopWhale({ persistWrite: async (_key, value) => {
+      if (value === 'A') await pending;
+      writes.push(value);
+    } }));
+    const first = storage.setItem('k', 'A');
+    const last = storage.setItem('k', 'B');
+    await Promise.resolve();
+    resume();
+    await last;
+    assert.deepEqual(writes, ['A', 'B']);
+    await first;
+  });
+
   it('reads a string blob without reporting a failure', async () => {
     installWhale(noopWhale());
     assert.equal(await storage.getItem('whale-root'), '{"ok":true}');

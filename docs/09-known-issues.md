@@ -45,7 +45,7 @@ npm run dev
 - 字段级迁移(sanitize / migrate)逐键比较,**真改了才分配新对象**
 - 经异步 IPC 调用 `atomicWriteText`：唯一临时文件 + `datasync` + `rename`，失败 re-throw
 - `storage.ts` IPC 全部 try-catch,失败 `Promise.reject`
-- 读失败不按"无数据"处理:非 ENOENT 上抛,renderer 暂停 persistor 并提示,避免默认值回写覆盖;写盘每会话保留一份 `.json.bak`
+- 首次检查缺少配置文件时允许初始化。读途中丢失、链接重定向或其他读取错误会暂停保存并提示。首次覆盖已有配置前尝试[原子备份](./02-file-io.md)，失败保留旧 `.json.bak`。
 
 守住 rehydration 身份的测试是 [settings.test.ts](../src/renderer/reducers/settings.test.ts) 的 H.25 用例;详见 [docs/02-file-io.md §8](./02-file-io.md)。
 

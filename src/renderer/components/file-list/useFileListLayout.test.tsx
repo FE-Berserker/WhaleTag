@@ -13,7 +13,7 @@ import assert from 'node:assert/strict';
 import { createRef } from 'react';
 import type { GridImperativeAPI, ListImperativeAPI } from 'react-window';
 
-import { GRID_CELL_FOOTER } from '-/components/GridCell';
+import { GRID_CELL_FOOTER, gridLayout } from './grid-layout';
 import type { ViewMode } from '../../../shared/whale-meta';
 import {
   useFileListLayout,
@@ -58,7 +58,15 @@ const listRef: { current: ListImperativeAPI | null } =
 const gridRef: { current: GridImperativeAPI | null } =
   createRef<GridImperativeAPI>();
 const scrolls: Array<['row' | 'cell', unknown]> = [];
+function resizeTo(width: number, height = 600): void {
+  act(() => observer!.callback(
+    [{ contentRect: { width, height } } as unknown as ResizeObserverEntry],
+    observer as unknown as ResizeObserver
+  ));
+}
+
 interface ProbeProps {
+  attached?: boolean;
   viewMode: ViewMode;
   focusIndex?: number | null;
   visibleCount?: number;
@@ -66,6 +74,7 @@ interface ProbeProps {
 }
 
 function Probe({
+  attached = true,
   viewMode,
   focusIndex = null,
   visibleCount = 10,
@@ -80,7 +89,7 @@ function Probe({
     gridRef,
   });
   seen.current = layout;
-  return <div ref={layout.gridContainerRef} data-testid="grid-container" />;
+  return attached ? <div ref={layout.gridContainerRef} data-testid="grid-container" /> : null;
 }
 
 function mount(props: Partial<ProbeProps> = {}) {
@@ -138,43 +147,66 @@ describe('useFileListLayout', () => {
 
   it('derives stretched columns from the measured viewport width', () => {
     const { current } = mount();
-    act(() => current().handleGridResize(1000));
+    resizeTo(1000);
     // A cell plus its 8 px gutter is 108 px: floor((1000 + 8) / 108) = 9
     // columns, each stretched to floor(1000 / 9) = 111 px.
     assert.equal(current().gridColumns, 9);
     assert.equal(current().gridColumnWidth, 111);
 
-    act(() => current().handleGridResize(50));
+    resizeTo(50);
     assert.equal(current().gridColumns, 1);
     assert.equal(current().gridColumnWidth, 50);
   });
 
-  it('keeps the resize handler stable across renders and view changes', () => {
-    // No render count here: React already skips a same-value state update and
-    // may still call the component once while doing so, so counting would
-    // test React's internals. What react-window's Grid depends on is that the
-    // `onResize` it subscribed with stays the same function.
-    const { current, rerender } = mount();
-    const first = current().handleGridResize;
-    act(() => first(640));
-    assert.equal(current().gridColumns, 6); // floor((640 + 8) / 108)
-    act(() => first(640));
-    assert.equal(current().gridColumns, 6);
-    assert.equal(current().handleGridResize, first);
-    rerender({ viewMode: 'list' });
-    assert.equal(current().handleGridResize, first);
+  it('can place the whole first screen before the initial observer notification', () => {
+    const previous = HTMLElement.prototype.getBoundingClientRect;
+    HTMLElement.prototype.getBoundingClientRect = () => ({ width: 640, height: 400 } as DOMRect);
+    try {
+      const { current, rerender } = mount({ attached: false });
+      assert.equal(current().gridViewport, null);
+      rerender({ attached: true });
+      assert.equal(current().gridColumns, 6);
+      assert.equal(current().gridViewport?.height, 400);
+      const first = current().gridContainerRef;
+      resizeTo(640, 400);
+      assert.equal(current().gridContainerRef, first);
+      resizeTo(0, 0);
+      assert.equal(current().gridColumns, 6, 'hidden tabs retain their layout');
+      rerender({ attached: false });
+      assert.equal(current().gridViewport, null);
+      assert.equal(disconnections, 1);
+    } finally {
+      HTMLElement.prototype.getBoundingClientRect = previous;
+    }
+  });
+
+  it('reserves scrollbars only when needed and reflows on zoom', () => {
+    const viewport = { width: 640, height: 368, scrollbar: 15 };
+    const exact = gridLayout(viewport, 100, 12);
+    assert.equal(exact.gridColumns, 6);
+    assert.equal(exact.gridColumnWidth, 106);
+    const overflow = gridLayout(viewport, 100, 13);
+    assert.equal(overflow.gridColumns, 5);
+    assert.equal(overflow.gridColumnWidth, 125);
+    assert.equal(gridLayout({ ...viewport, scrollbar: 0 }, 100, 13).gridColumns, 6);
+    assert.equal(gridLayout(viewport, 160, 12).gridColumns, 3);
+  });
+
+  it('restores single-column focus after a hidden grid first becomes measurable', () => {
+    installRefs();
+    mount({ focusIndex: 4 });
+    assert.equal(scrolls.length, 0);
+    resizeTo(80);
+    assert.deepEqual(scrolls[0], ['cell', {
+      rowIndex: 4, columnIndex: 0, rowAlign: 'smart', columnAlign: 'smart', behavior: 'auto',
+    }]);
   });
 
   it('measures the grid container while the grid is shown, and stops when it is left', () => {
     const { current, rerender } = mount();
     assert.ok(observer, 'the container is observed in grid view');
     assert.equal(observed, 1);
-    act(() => {
-      observer!.callback(
-        [{ contentRect: { width: 640 } } as unknown as ResizeObserverEntry],
-        observer as unknown as ResizeObserver
-      );
-    });
+    resizeTo(640);
     assert.equal(current().gridColumns, 6); // floor((640 + 8) / 108)
     rerender({ viewMode: 'list' });
     assert.equal(disconnections, 1);
@@ -195,8 +227,8 @@ describe('useFileListLayout', () => {
 
   it('scrolls the grid to the focused cell, derived from the column count', () => {
     installRefs();
-    const { current, rerender } = mount({ focusIndex: null });
-    act(() => current().handleGridResize(400)); // 3 columns
+    const { rerender } = mount({ focusIndex: null });
+    resizeTo(400); // 3 columns
     rerender({ focusIndex: 7 });
     assert.deepEqual(scrolls, [
       [

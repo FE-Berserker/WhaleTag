@@ -40,17 +40,23 @@
 
 import { app } from 'electron';
 import path from 'path';
-import { promises as fsp } from 'fs';
-import { atomicWriteText } from './atomic-write';
-import { cleanupCollectionReceiptTemps } from './collection-receipt-cleanup';
+import { lstatSync, promises as fsp, type BigIntStats } from 'fs';
+import { withLock } from './dir-lock';
+import { atomicWriteBytes, atomicWriteText } from './atomic-write';
+import { assertUnlinkedDescendant } from './meta-dir';
+import { cleanupCollectionReceiptTemps, sameFile } from './collection-receipt-cleanup';
 import { recoverCollectionReceiptMoves } from './collection-receipt-review';
 
 let _persistDir: string | null = null;
-const rootKey = 'persist:whale-root';
 let receiptCleanup: Promise<void> | undefined;
+export const profileKey = 'persist:whale-root';
 
-/** Paths whose pre-session backup has already been taken in this process. */
-const backedUpPaths = new Set<string>();
+export function isReceiptKey(key: unknown): key is string {
+  return typeof key === 'string' && /^collection-[a-f0-9]{32}$/.test(key);
+}
+
+/** Never back up a later save in place of the pre-session state. */
+const backupFinished = new Set<string>();
 
 /** Resolve the persist directory lazily. Safe to call before `app.whenReady()`
  *  in current Electron, but we still defer to the first call so any future
@@ -69,38 +75,69 @@ function filePathForKey(key: string): string {
   return path.join(persistDir(), `${safeKey}.json`);
 }
 
-/**
- * Copy the current blob to `<key>.json.bak` once per process. Taking the copy
- * before the first write of a session preserves the state the app *read*, so
- * a bad later write can be diagnosed/recovered. Missing file (first run) is
- * not an error; any other failure is logged and the real write proceeds.
- */
-async function backupOnce(filePath: string): Promise<void> {
-  if (backedUpPaths.has(filePath)) return;
-  try {
-    await fsp.access(filePath);
-  } catch (e) {
-    if ((e as NodeJS.ErrnoException).code === 'ENOENT') return;
-    console.warn('[persist-storage] backup access failed for', filePath, e);
-    return;
+// userData is selected by the main process. Its persist child and the
+// individual files are private storage, never redirects to other files.
+function inspectFile(file: string) {
+  assertUnlinkedDescendant(path.dirname(persistDir()), persistDir());
+  const stat = lstatSync(file, { bigint: true, throwIfNoEntry: false });
+  if (stat && (!stat.isFile() || stat.nlink !== 1n)) {
+    throw new Error('Refused linked or non-regular persistence file: ' + file);
   }
+  return stat;
+}
+
+function pinFile(file: string) {
+  const initial = inspectFile(file);
+  const check = () => {
+    const now = inspectFile(file);
+    if (initial ? !now || !sameFile(initial, now) : now) {
+      throw new Error('Persistence file changed during save: ' + file);
+    }
+  };
+  return { initial, check };
+}
+
+async function readBytes(file: string, initial: BigIntStats) {
+  const handle = await fsp.open(file, 'r');
   try {
-    await fsp.copyFile(filePath, `${filePath}.bak`);
-    backedUpPaths.add(filePath);
+    if (!sameFile(initial, await handle.stat({ bigint: true }))) {
+      throw new Error('Persistence file changed during open: ' + file);
+    }
+    const bytes = await handle.readFile();
+    const after = inspectFile(file);
+    if (!after || !sameFile(initial, after)) throw new Error('Persistence file changed during read: ' + file);
+    return bytes;
+  } finally {
+    await handle.close();
+  }
+}
+
+/** A failed backup must leave the previous .bak intact. A later save in
+ * this process no longer has access to the startup version. */
+async function backupOnce(file: string, source: ReturnType<typeof pinFile>): Promise<void> {
+  if (!source.initial || backupFinished.has(file)) return;
+  try {
+    const backup = file + '.bak';
+    const target = pinFile(backup);
+    const bytes = await readBytes(file, source.initial);
+    source.check();
+    await atomicWriteBytes(backup, bytes, {
+      mode: 0o600,
+      beforePublish: () => { source.check(); target.check(); },
+    });
+    backupFinished.add(file);
   } catch (e) {
-    console.warn('[persist-storage] backup failed for', filePath, e);
+    console.warn('[persist-storage] backup failed for', file, e);
   }
 }
 
 async function readValue(key: string): Promise<string | null> {
   try {
-    return await fsp.readFile(filePathForKey(key), 'utf8');
+    const file = filePathForKey(key);
+    const initial = inspectFile(file);
+    // Once observed, even ENOENT during open must pause rehydration.
+    return initial ? (await readBytes(file, initial)).toString('utf8') : null;
   } catch (e) {
-    // Only a missing file is the first-run case. Anything else (EACCES,
-    // EIO, EISDIR, a disconnected drive) must reject: the renderer pauses
-    // redux-persist on a read failure, whereas returning null here would let
-    // the defaults be written over the user's real data.
-    if ((e as NodeJS.ErrnoException).code === 'ENOENT') return null;
     console.error('[persist-storage] read failed for', key, e);
     throw e;
   }
@@ -132,39 +169,40 @@ function startReceiptCleanup(profile: Promise<string | null>): Promise<void> {
  * and return the original, independently rejecting read to the renderer. */
 export function persistRead(key: string): Promise<string | null> {
   const value = readValue(key);
-  if (key === rootKey) receiptCleanup ??= startReceiptCleanup(value);
+  if (key === profileKey) receiptCleanup ??= startReceiptCleanup(value);
   return value;
 }
 
 export function waitForReceiptCleanup(): Promise<void> {
-  return receiptCleanup ??= startReceiptCleanup(readValue(rootKey));
+  return receiptCleanup ??= startReceiptCleanup(readValue(profileKey));
 }
 
 /** Short-lived per-operation receipts must not leave a pre-session .bak
  * containing old file names and tag snapshots after acknowledgement. */
 export async function writeCollectionReceipt(key: string, value: string): Promise<void> {
-  if (!/^collection-[a-f0-9]{32}$/.test(key)) throw new Error('Invalid receipt key');
+  if (!isReceiptKey(key)) throw new Error('Invalid receipt key');
+  const file = filePathForKey(key);
+  const target = pinFile(file);
   await fsp.mkdir(persistDir(), { recursive: true });
-  await atomicWriteText(filePathForKey(key), value, { mode: 0o600, collectionReceipt: true });
+  target.check();
+  await atomicWriteText(file, value, { mode: 0o600, collectionReceipt: true, beforePublish: target.check });
 }
 
 export async function persistWrite(key: string, value: string): Promise<void> {
   const filePath = filePathForKey(key);
+  // Queue before the first await: the backup must share the commit order.
+  return withLock(filePath, () => saveProfile(key, filePath, value));
+}
+
+async function saveProfile(key: string, filePath: string, value: string): Promise<void> {
   try {
+    const target = pinFile(filePath);
     await fsp.mkdir(persistDir(), { recursive: true });
-    // Keep the state the app started this session with, once. The copy runs
-    // before the first write only, so a long session does not pay for it on
-    // every keystroke flush.
-    await backupOnce(filePath);
-    // Atomic + durable write via the shared helper (same one used by sidecar
-    // / index / thumbnail): exclusively create a random temp, `datasync` the
-    // bytes to stable storage, then rename over the final file. The
-    // `datasync` before rename is what prevents a post-rename crash from
-    // exposing a partially-flushed temp as the target — the exact failure
-    // mode that surfaces as "settings revert to defaults". The unique temp
-    // name also means concurrent `setItem` calls on the same key can't
-    // collide on `<key>.json.tmp`.
-    await atomicWriteText(filePath, value);
+    target.check();
+    await backupOnce(filePath, target);
+    target.check();
+    await atomicWriteText(filePath, value, { mode: 0o600, beforePublish: target.check });
+    if (target.initial) backupFinished.add(filePath);
   } catch (e) {
     console.error('[persist-storage] write failed for', key, e);
     // Re-throw so the renderer's adapter sees the failure and can surface it
@@ -178,7 +216,10 @@ export async function persistWrite(key: string, value: string): Promise<void> {
 
 export async function persistDelete(key: string): Promise<void> {
   try {
-    await fsp.unlink(filePathForKey(key));
+    const filePath = filePathForKey(key);
+    await withLock(filePath, async () => {
+      if (inspectFile(filePath)) await fsp.unlink(filePath);
+    });
   } catch (e) {
     if ((e as NodeJS.ErrnoException).code === 'ENOENT') return;
     console.error('[persist-storage] delete failed for', key, e);

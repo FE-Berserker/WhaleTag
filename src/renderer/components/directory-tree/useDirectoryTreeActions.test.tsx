@@ -23,6 +23,7 @@ let zipFails: boolean;
 let trashAvailable: boolean;
 let permanentOk: boolean;
 let renameFails: boolean;
+let metadataSynced: boolean;
 let createFails: boolean;
 let deleteFails: boolean;
 let confirmAnswer: boolean;
@@ -47,6 +48,7 @@ const ipcApi = {
   rename: async (from: string, to: string) => {
     calls.push(`rename:${from}->${to}`);
     if (renameFails) throw new Error('name in use');
+    return { metadataSynced };
   },
 };
 
@@ -135,6 +137,7 @@ before(async () => {
     resources: {
       en: {
         translation: {
+          transferMetadataFailed: 'Check {{name}}',
           clipboardUnavailable: 'Clipboard unavailable',
           copyPathDone: 'Path copied',
           confirmDeleteTrash: 'Move {{name}} to the trash?',
@@ -158,6 +161,7 @@ beforeEach(() => {
   trashAvailable = true;
   permanentOk = false;
   renameFails = false;
+  metadataSynced = true;
   createFails = false;
   deleteFails = false;
   confirmAnswer = false;
@@ -444,6 +448,22 @@ describe('handleRenameConfirm', () => {
       `relocate:${p('videos')}->${p('films')}`,
       `reload:${ROOT}`,
     ]);
+  });
+
+  it('reports a metadata warning but follows the renamed folder and reloads', async (t) => {
+    const { subscribeAppNotices } = await import('-/services/app-notice');
+    const warnings: string[] = [];
+    t.after(subscribeAppNotices((notice) => warnings.push(notice.severity + ' ' + notice.message)));
+    metadataSynced = false;
+    const { result } = rtl.renderHook(() =>
+      useDirectoryTreeActions(options({ renameTarget: PHOTOS }))
+    );
+    await rtl.act(async () => {
+      await result.current.handleRenameConfirm('pictures');
+    });
+    assert.deepEqual(warnings, ['warning Check pictures']);
+    assert.ok(calls.includes('navigate:' + PICTURES));
+    assert.ok(calls.includes('reload:' + ROOT));
   });
 
   it('reports a failed rename and reloads nothing', async () => {

@@ -87,13 +87,38 @@ describe('useVisibleEntries', () => {
       return null;
     }
     const view = render(<Scope gallery={false} />);
-    const playlist = value.mediaEntries;
+    const playlist = value.getMediaEntries();
     assert.deepEqual(playlist, [entries[0], entries[2]]);
     assert.equal(value.visible, entries);
     view.rerender(<Scope gallery />);
     assert.equal(value.visible, playlist);
     assert.equal(value.entryIndex(entries[2].path), 1);
     assert.equal(value.entryIndex(entries[1].path), -1);
+  });
+
+  it('defers the media scan until first use and invalidates it after filtering', () => {
+    let reads = 0;
+    const first = { ...entry('x.jpg'), get name() { reads++; return 'x.jpg'; } };
+    const entries = [first, entry('y.png')];
+    const tagsByName = new Map([[first.path, ['red']]]);
+    let value!: VisibleEntries;
+    function Scope({ tag }: { tag: string | null }) {
+      value = useVisibleEntries({ entries, tagsByName, activeTag: tag });
+      return null;
+    }
+    const view = render(<Scope tag={null} />);
+    assert.equal(reads, 0);
+    const list = value.getMediaEntries();
+    assert.equal(list.length, 2);
+    const afterScan = reads;
+    assert.ok(afterScan > 0);
+    view.rerender(<Scope tag={null} />);
+    assert.equal(value.getMediaEntries(), list);
+    view.rerender(<Scope tag="red" />);
+    assert.equal(reads, afterScan);
+    const filtered = value.getMediaEntries();
+    assert.equal(filtered.length, 1);
+    assert.equal(filtered[0], first);
   });
 
   it('shows every entry — the same array — while no filter is active', () => {

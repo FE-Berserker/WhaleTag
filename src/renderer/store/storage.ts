@@ -67,14 +67,53 @@ function assertWhale(): void {
   }
 }
 
+// flush() awaits redux-persist's most recent promise only. Keep every root
+// write and its receipt acknowledgement in that promise's dependency chain.
+let previousSave = Promise.resolve();
+function queueSave(task: () => Promise<void>): Promise<void> {
+  const run = previousSave.then(task);
+  previousSave = run.catch(() => undefined);
+  return run;
+}
+
+const PROFILE_KEY = 'persist:whale-root';
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+// redux-persist accepts primitives and arrays as empty roots. Several reducers
+// also reset unusable lists to defaults. Reject those before hydration or a
+// one-time legacy migration can replace the user's only copy.
+async function readProfile(value: string): Promise<string> {
+  if (!value.trim()) throw new Error('Existing profile is empty');
+  const root: unknown = JSON.parse(value);
+  if (!isRecord(root) || !Object.keys(root).length) throw new Error('Invalid profile root');
+  const lists = new Map([
+    ['locations', 'items'], ['recent', 'items'], ['savedsearches', 'items'],
+    ['taglibrary', 'groups'], ['workflow', 'stages'],
+  ]);
+  for (const [name, data] of Object.entries(root)) {
+    if (typeof data !== 'string') throw new Error('Invalid profile encoding: ' + name);
+    const slice: unknown = JSON.parse(data);
+    const list = lists.get(name);
+    if (!list && name !== 'settings' && name !== 'extensions' && name !== '_persist') continue;
+    if (!isRecord(slice) || (list && !Array.isArray(slice[list]))) {
+      throw new Error('Invalid profile data: ' + name);
+    }
+  }
+  return restoreCollectionReceipts(value);
+}
+
 const mainProcessStorage: Storage = {
   getItem: async (key: string): Promise<string | null> => {
     assertWhale();
     let value: unknown;
     try {
       value = await window.whale.persistRead(key);
-      if (key === 'persist:whale-root' && typeof value === 'string') {
-        value = await restoreCollectionReceipts(value);
+      if (key === PROFILE_KEY && value !== null) {
+        if (typeof value !== 'string') throw new Error('Invalid profile response');
+        return await readProfile(value);
       }
     } catch (e) {
       console.error('[persist-storage-adapter] read IPC failed for', key, e);
@@ -97,6 +136,15 @@ const mainProcessStorage: Storage = {
           console.warn('[persist-storage-adapter] could not read localStorage for', key, e);
         }
         if (legacy !== null) {
+          let restored = legacy;
+          if (key === PROFILE_KEY) {
+            try {
+              restored = await readProfile(legacy);
+            } catch (error) {
+              reportFailure('read', error);
+              throw error;
+            }
+          }
           console.warn(
             '[persist-storage-adapter] migrating legacy localStorage blob for',
             key
@@ -130,7 +178,7 @@ const mainProcessStorage: Storage = {
             );
             reportFailure('write', e);
           }
-          return legacy;
+          return restored;
         }
       }
       return null;
@@ -145,11 +193,11 @@ const mainProcessStorage: Storage = {
     }
     return value;
   },
-  setItem: async (key: string, value: string): Promise<void> => {
+  setItem: (key: string, value: string): Promise<void> => queueSave(async () => {
     assertWhale();
     try {
       await window.whale.persistWrite(key, value);
-      if (key === 'persist:whale-root') await acknowledgeCollectionReceipts(value);
+      if (key === PROFILE_KEY) await acknowledgeCollectionReceipts(value);
     } catch (e) {
       // Surface the failure: the previous file is still intact, but the
       // `setItem` Promise now rejects, so redux-persist logs the error and the
@@ -158,8 +206,8 @@ const mainProcessStorage: Storage = {
       reportFailure('write', e);
       throw e;
     }
-  },
-  removeItem: async (key: string): Promise<void> => {
+  }),
+  removeItem: (key: string): Promise<void> => queueSave(async () => {
     assertWhale();
     try {
       await window.whale.persistDelete(key);
@@ -168,7 +216,7 @@ const mainProcessStorage: Storage = {
       reportFailure('delete', e);
       throw e;
     }
-  },
+  }),
 };
 
 export default mainProcessStorage;

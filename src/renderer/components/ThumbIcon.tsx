@@ -6,7 +6,7 @@ import FolderIcon from '@mui/icons-material/Folder';
 import type { DirEntry } from '../../shared/ipc-types';
 import { thumbKindOf } from '../../shared/whale-meta';
 import { ipcApi } from '-/services/ipc-api';
-import { enqueueThumbLoad, cancelThumbLoad } from '-/services/thumb-load-queue';
+import { requestThumbnail } from '-/services/thumbnail-requests';
 import { observeThumbVisibility } from '-/services/thumb-visibility';
 import FileTypeIcon from './FileTypeIcon';
 
@@ -44,15 +44,18 @@ function ThumbIconBase({
   /** How the thumbnail image should fill its box. */
   objectFit?: 'cover' | 'contain';
 }) {
-  const kind = entry.isDirectory ? null : thumbKindOf(entry.name);
+  const { isDirectory, path, metadataPending } = entry;
+  const kind = isDirectory ? null : thumbKindOf(entry.name);
   const canThumb = kind !== null;
 
   const cacheKey = thumbKey(entry);
   // A recycled row must never display the last entry's image, including the
   // render before the old effect is cleaned up. A failed load is local to
   // this key and falls back to a glyph; it is never put in the shared cache.
-  const [result, setResult] = useState<{ key: string; url: string | null }>();
   const cached = thumbCache.get(cacheKey);
+  const [result, setResult] = useState<{ key: string; url: string | null } | undefined>(
+    () => cached ? { key: cacheKey, url: cached } : undefined
+  );
   const loaded = cached !== undefined || result?.key === cacheKey;
   const dataUrl = cached ?? (result?.key === cacheKey ? result.url : null);
 
@@ -60,11 +63,7 @@ function ThumbIconBase({
   const rootRef = useRef<HTMLDivElement | null>(null);
 
   useLayoutEffect(() => {
-    // Non-thumbnailable files render the glyph immediately — no IPC, no
-    // observer needed. Directories DO load (their thumbnail is lazily
-    // generated from the first thumbnailable file inside, see `doLoad`), so
-    // they must not be short-circuited here.
-    if (!entry.isDirectory && !canThumb) return undefined;
+    if (!isDirectory && !canThumb) return undefined;
 
     const el = rootRef.current;
     if (!el) return undefined;
@@ -72,71 +71,49 @@ function ThumbIconBase({
     // Retain the visible result even if a later scroll evicts its cache entry.
     const hit = thumbCache.get(cacheKey);
     if (hit) {
-      setResult({ key: cacheKey, url: hit });
+      setResult((prev) =>
+        prev?.key === cacheKey && prev.url === hit ? prev : { key: cacheKey, url: hit }
+      );
       return undefined;
     }
 
-    let observed = false;
-    let running = false;
     let complete = false;
-
-    const doLoad = async (): Promise<void> => {
-      if (!observed || running || complete) return;
-      running = true;
-      let url: string | null;
-      try {
-        if (entry.isDirectory) {
-          url = await ipcApi.loadFolderThumbnail(entry.path);
-        } else {
-          // Cached data URL, else generate (mtime-shortcircuited in main) and
-          // load — resolved in main, so one IPC instead of three per cell.
-          url = await ipcApi.getThumbnail(entry.path);
+    let unsubscribe: (() => void) | undefined;
+    const receive = (url: string | null) => {
+      complete = !!url;
+      if (url && !metadataPending) {
+        if (!thumbCache.has(cacheKey) && thumbCache.size >= THUMB_CACHE_LIMIT) {
+          const oldest = thumbCache.keys().next().value;
+          if (oldest !== undefined) thumbCache.delete(oldest);
         }
-        if (!observed) return; // scrolled away / unmounted mid-load
-        complete = !!url;
-        if (url && !entry.metadataPending) {
-          // Bounded insertion order: the shared cache is keyed by
-          // source path, timestamp and size and cleared only on directory change, so a long
-          // scroll through a photo folder used to retain every data URL
-          // (~10-20 KB each) for the rest of the session — tens of MB after a
-          // few thousand images. Evict the oldest entry once the cap is hit.
-          if (!thumbCache.has(cacheKey) && thumbCache.size >= THUMB_CACHE_LIMIT) {
-            const oldest = thumbCache.keys().next().value;
-            if (oldest !== undefined) thumbCache.delete(oldest);
-          }
-          thumbCache.set(cacheKey, url);
-        }
-        setResult({ key: cacheKey, url: url ?? null });
-      } catch {
-        // A removed root, junction target, or decode/IO failure must not become
-        // an unhandled rejection. Fall back to the type/folder icon; do not
-        // cache the failure so a later visible mount can retry.
-        if (observed) setResult({ key: cacheKey, url: null });
-      } finally {
-        running = false;
+        thumbCache.set(cacheKey, url);
       }
+      setResult({ key: cacheKey, url });
     };
 
-    // Moving from lookahead into view promotes a pending task. Neither
-    // promotion nor re-entry starts a second copy of a running request.
-    const detach = observeThumbVisibility(el, (visible, prefetch) => {
-      observed = visible;
-      if (!visible) cancelThumbLoad(cacheKey);
-      else if (!running && !complete) {
-        enqueueThumbLoad(cacheKey, doLoad, { prefetch, image: kind === 'image' });
+    const detach = observeThumbVisibility(el, (visible, prefetch = false) => {
+      unsubscribe?.();
+      unsubscribe = undefined;
+      if (!visible || complete) return;
+      // The tray or another cell may have filled the cache since mount.
+      const hit = thumbCache.get(cacheKey);
+      if (hit) {
+        receive(hit);
+        return;
       }
+      unsubscribe = requestThumbnail(
+        cacheKey,
+        () => isDirectory ? ipcApi.loadFolderThumbnail(path) : ipcApi.getThumbnail(path),
+        receive,
+        { image: kind === 'image', prefetch }
+      );
     });
 
     return () => {
-      observed = false;
-      cancelThumbLoad(cacheKey);
+      unsubscribe?.();
       detach();
     };
-    // Re-run when the file identity or thumbnailability changes. The latter
-    // matters because Office thumbnails are opt-in: enabling the setting must
-    // trigger a load for files that previously rendered as plain icons.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [cacheKey, canThumb]);
+  }, [cacheKey, canThumb, kind, thumbCache, isDirectory, path, metadataPending]);
 
   const renderFolder = (dataUrlValue: string | null) => {
     if (dataUrlValue) {

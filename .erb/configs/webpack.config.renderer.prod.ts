@@ -47,7 +47,7 @@ export default merge(createBase({ esnext: true, cacheName: 'renderer-prod' }), {
       template: path.resolve(RENDERER_SRC, 'index.html'),
       filename: 'index.html',
       chunks: ['main'],
-      favicon: path.resolve(ROOT_PATH, 'resources', 'icon.ico'),
+      favicon: path.resolve(ROOT_PATH, 'resources', 'logo-32.png'),
       minify: {
         removeComments: true,
         collapseWhitespace: true,
@@ -64,6 +64,17 @@ export default merge(createBase({ esnext: true, cacheName: 'renderer-prod' }), {
     minimize: true,
     splitChunks: {
       chunks: 'all',
+      // Reuse small modules (image export, perspective preferences, etc.)
+      // across lazy views without splitting more files out of startup.
+      cacheGroups: {
+        repeatedAsync: {
+          chunks: 'async',
+          minChunks: 2,
+          minSize: 5 * 1024,
+          priority: -15,
+          reuseExistingChunk: true,
+        },
+      },
     },
   },
 });

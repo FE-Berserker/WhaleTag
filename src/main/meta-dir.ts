@@ -135,6 +135,14 @@ function metaPathSegments(owner: string, target: string): string[] | null {
   return rel.split(path.sep).map((_, i, all) => path.join(base, ...all.slice(0, i + 1)));
 }
 
+/** Paths derived from a picked directory must stay below it without following
+ * a link, including a dangling link. The owner itself is trusted by the caller. */
+export function assertUnlinkedDescendant(owner: string, target: string): void {
+  const walk = walkMetaPath(owner, target);
+  if (walk.kind === 'escapes') throw new Error('Refused: path escapes the selected folder: ' + target);
+  if (walk.kind === 'link') throw new Error('Refused: symbolic link or junction: ' + walk.link);
+}
+
 /**
  * Refuses a metadata write whose path passes through a symbolic link or
  * junction below `owner` (see the module comment). Call it on the DERIVED path,

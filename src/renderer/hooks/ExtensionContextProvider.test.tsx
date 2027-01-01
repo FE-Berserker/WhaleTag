@@ -482,6 +482,7 @@ describe('ExtensionContextProvider file reads', () => {
     assert.equal(probeCtx?.tabs.length, 2);
     assert.equal(probeCtx?.tabs[0].contentPending, true);
 
+    assert.equal(dispatched.filter((a) => a.payload === 'open-file').length, 1);
     rejectRead(new Error('permission denied'));
     await opening;
     await flushAll();
@@ -490,6 +491,7 @@ describe('ExtensionContextProvider file reads', () => {
     assert.equal(probeCtx?.tabs[0].id, firstTabId);
     assert.equal(probeCtx?.activeTabId, firstTabId);
     assert.equal(probeCtx?.error, 'permission denied');
+    assert.equal(dispatched.filter((a) => a.payload === 'open-file').length, 1);
   });
 
   it('does not resurrect a pending tab that was closed before its read settled', async () => {

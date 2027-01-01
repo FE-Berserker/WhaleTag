@@ -5947,7 +5947,7 @@ async function main() {
         'renderer DOM load'
       );
       await page
-        .getByRole('heading', { name: 'Welcome to WhaleTag', exact: true })
+        .getByRole('dialog', { name: 'Welcome to WhaleTag', exact: true })
         .waitFor({ state: 'visible', timeout: 30_000 });
       assert.ok(
         page.url().startsWith('file:'),
@@ -5970,12 +5970,7 @@ async function main() {
           filePaths: [root],
         });
       }, fixture.fixtureRoot);
-      const welcomePanel = page
-        .getByRole('heading', { name: 'Welcome to WhaleTag', exact: true })
-        .locator('..');
-      await welcomePanel
-        .getByRole('button', { name: 'Add Location', exact: true })
-        .click();
+      await page.getByTestId('first-run-add-location').click();
       const dialog = page.getByRole('dialog', {
         name: 'Add Location',
         exact: true,

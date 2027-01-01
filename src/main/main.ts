@@ -11,6 +11,8 @@ import {
 } from 'electron';
 import windowStateKeeper from 'electron-window-state';
 import { registerIpcHandlers } from './ipc';
+import { initMetadataRetries, setRetryBroadcast } from './services/metadata-retry';
+import { confirmMetadataExit, metadataExitPrompt } from './services/metadata-retry-exit';
 // P0-2: index utilityProcess lifecycle hook. The worker is lazy-spawned on
 // first IPC request and torn down on app quit — graceful `shutdown` op first
 // (WAL checkpoint), then best-effort kill.
@@ -36,8 +38,9 @@ import { initMcpServer, shutdownMcpServer } from './mcp/mcp-server';
 import { scheduleStartupCheck } from './auto-update';
 import { buildMenu } from './menu';
 import {
-  setProtectedDirs,
+  onAllowedRootsChanged, setProtectedDirs,
 } from './allowed-roots';
+import { initGuideRecovery } from './sample-guide-migration';
 import { initKnownRoots } from './known-roots';
 import { logInfo } from './log';
 import { DEV_SERVER_ORIGIN, buildShellCsp } from '../shared/shell-csp';
@@ -80,7 +83,9 @@ for (const stream of [process.stdout, process.stderr]) {
 
 let mainWindow: BrowserWindow | null = null;
 let isQuitting = false;
-let closingMainWindow: BrowserWindow | null = null;
+let quitRequested = false;
+let quitTeardownDone = false;
+let installOnQuit: (() => void) | undefined;
 let closeFallback: NodeJS.Timeout | null = null;
 
 function createWindow(): void {
@@ -157,42 +162,14 @@ function createWindow(): void {
   // exits. The same handshake also saves dirty extension editors (their
   // buffers live in the iframe, not redux) — see renderer
   // services/extension-save-flush.ts.
-  mainWindow.on('close', (event) => {
-    const win = mainWindow;
-    if (!win) return;
-
-    // If we are already in the middle of a graceful close, keep preventing the
-    // default so a second close signal (impatient second click, Alt+F4 repeat,
-    // etc.) doesn't bypass the flush path.
-    if (isQuitting) {
-      event.preventDefault();
-      return;
-    }
-
-    isQuitting = true;
+  const win = mainWindow;
+  win.on('close', (event) => {
     event.preventDefault();
-    closingMainWindow = win;
-    win.webContents.send('app:request-flush');
-    // Grace period for the renderer flush. 3s covered redux-persist alone,
-    // but the same handshake now also saves dirty extension editors: the
-    // iframe round-trip plus revision write can take a few seconds on a
-    // large diagram. 8s leaves room for that while still force-closing a
-    // hung renderer; when nothing is dirty the ack lands immediately.
-    closeFallback = setTimeout(() => {
-      logInfo('main', 'flush fallback timeout');
-      finishMainWindowClose();
-    }, 8000);
+    requestClose(process.platform !== 'darwin');
   });
-
-  // Belt-and-suspenders: if the window is destroyed without going through our
-  // graceful path (e.g. a forced OS close), make sure our bookkeeping is reset.
-  mainWindow.on('closed', () => {
+  win.on('closed', () => {
     logInfo('main', 'main window closed');
-    if (mainWindow && (mainWindow.isDestroyed() || closingMainWindow === mainWindow)) {
-      mainWindow = null;
-    }
-    closingMainWindow = null;
-    isQuitting = false;
+    if (mainWindow === win) mainWindow = null;
   });
 
   // docs/13: never let the renderer navigate the window away from the app
@@ -355,29 +332,30 @@ function configurePermissions(): void {
   session.defaultSession.setPermissionCheckHandler(handlers.check);
 }
 
-function bootstrap(): void {
+async function bootstrap(): Promise<void> {
   Menu.setApplicationMenu(buildMenu());
   // Load the user-picked locations record before the renderer's first
   // `fs:setAllowedRoots` push — the push is filtered through it so a
   // compromised renderer cannot register an arbitrary directory
   // (known-roots.ts; missing file = fresh install/upgrade → seeds once).
   initKnownRoots(app.getPath('userData'));
+  initGuideRecovery(app.getPath('userData'));
   // The data folder itself is off-limits to every file channel, even when a
   // location contains it (a user who opens all of %APPDATA%): the persisted
   // store, the approved-command list and the trust record above decide what
   // the renderer may do on the next launch (allowed-roots.ts).
   setProtectedDirs([app.getPath('userData')]);
+  await initMetadataRetries(app.getPath('userData'));
   registerIpcHandlers({
     crashLogPath,
     // Renderer has finished flushing redux-persist; finish closing the window.
     // The storage adapter is async (invoke), so this handshake drains
     // in-flight persist writes before the window is destroyed — it must stay.
-    onPersistFlushed: () => {
-      if (closeFallback) {
-        clearTimeout(closeFallback);
-        closeFallback = null;
-      }
-      finishMainWindowClose();
+    onPersistFlushed: rendererFlushed,
+    requestUpdateInstall: (install) => {
+      if (!app.isPackaged || isQuitting) return;
+      installOnQuit = install;
+      requestClose(true);
     },
     // Dev/testing helper: lets an automated script ask the main process to
     // close the window so the graceful shutdown + storage flush path is
@@ -408,6 +386,11 @@ function bootstrap(): void {
       if (!win.isDestroyed()) win.webContents.send('index:progress', ev);
     }
   });
+  const refreshRetries = () => {
+    if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('sidecar:retriesChanged');
+  };
+  setRetryBroadcast(refreshRetries);
+  onAllowedRootsChanged(refreshRetries);
   // docs/04 §10: fs.watch flushes → renderer (`fs:dirChanged`), same
   // broadcast shape as the index progress above.
   setDirChangedBroadcast((ev) => {
@@ -453,47 +436,12 @@ function bootstrap(): void {
     }
   });
 
-  // P0-2: tear down the index utilityProcess on quit. Graceful first:
-  // `shutdownIndexWorker()` asks the worker to closeAllDbs (WAL checkpoints
-  // into the main db file, no `-wal` residue), bounded by a 1s timeout so a
-  // stuck worker can never hang the quit; then the usual best-effort kills
-  // run (pending requests are rejected via the host's `exit` handler; if the
-  // OS reaps the process first, those promises are also rejected). The
-  // two-pass guard: preventDefault on the first `before-quit`, then
-  // `app.quit()` again once teardown finished.
-  let quitTeardownDone = false;
+  // App quits and title-bar closes share the flush and confirmation. Never
+  // let a second quit (including a repeated shortcut) skip an open dialog.
   app.on('before-quit', (event) => {
-    if (quitTeardownDone) return; // second pass — our own app.quit() below
+    if (quitTeardownDone) return;
     event.preventDefault();
-    quitTeardownDone = true;
-    void shutdownIndexWorker().finally(async () => {
-      try {
-        killIndexWorker();
-        stopDirectoryWorker();
-        // Thumbnail-render utilityProcess (pdf/font); best-effort kill.
-        killThumbWorker();
-        // Folder-sharing PowerShell session host (docs/22 §3.6); best-effort kill.
-        stopPowerShellSession();
-        // Folder sharing's keep-awake switch (docs/22 §3.7): release the power
-        // save blocker with the app instead of leaving it to process exit.
-        stopKeepAwake();
-        // docs/04 §10: location fs.watch handles.
-        closeAllWatchers();
-        // MCP listener: deny pending approvals and release the port. Await it
-        // (bounded) — quitting while the listener still accepts a tool call
-        // would run a write after the windows are gone.
-        await Promise.race([
-          shutdownMcpServer(),
-          new Promise<void>((resolve) => {
-            setTimeout(resolve, 2_000).unref();
-          }),
-        ]).catch((e) => {
-          console.error('[main] Local server shutdown failed:', e);
-        });
-      } finally {
-        app.quit();
-      }
-    });
+    requestClose(true);
   });
 
   // ABI/availability probe for the bundled ffmpeg (video thumbnails). Logged
@@ -520,29 +468,93 @@ function bootstrap(): void {
   });
 }
 
-/**
- * Finish tearing down the main window.
- */
-function finishMainWindowClose(): void {
-  if (!closingMainWindow) {
-    // Nothing to do — the window was already closed by another path.
+function requestClose(quit: boolean): void {
+  quitRequested ||= quit;
+  if (isQuitting) return;
+  isQuitting = true;
+  if (!mainWindow || mainWindow.isDestroyed()) {
+    finishClose();
+    return;
+  }
+  // This deadline applies only to renderer persistence and extension
+  // editors. It cannot close the window while the queue prompt is visible.
+  closeFallback = setTimeout(() => {
+    logInfo('main', 'flush fallback timeout');
+    rendererFlushed();
+  }, 8_000);
+  mainWindow.webContents.send('app:request-flush');
+}
+
+function rendererFlushed(): void {
+  if (!closeFallback) return;
+  clearTimeout(closeFallback);
+  closeFallback = null;
+  finishClose();
+}
+
+async function askAboutUnsavedQueue(): Promise<number> {
+  const options = metadataExitPrompt(app.getLocale());
+  const choice = mainWindow && !mainWindow.isDestroyed()
+    ? await dialog.showMessageBox(mainWindow, options)
+    : await dialog.showMessageBox(options);
+  return choice.response;
+}
+
+function cancelClose(): void {
+  isQuitting = false;
+  quitRequested = false;
+  installOnQuit = undefined;
+  // A dock quit or an unexpected window loss may have no parent to return to.
+  if (!mainWindow || mainWindow.isDestroyed()) createWindow();
+}
+
+function finishClose(): void {
+  if (!quitRequested) {
+    // Closing the last macOS window leaves the app and its retry timer alive.
+    mainWindow?.destroy();
     isQuitting = false;
     return;
   }
+  void confirmMetadataExit(askAboutUnsavedQueue).then(async (confirmed) => {
+    if (!confirmed) {
+      cancelClose();
+      return;
+    }
+    try {
+      await stopServices();
+    } finally {
+      quitTeardownDone = true;
+      mainWindow?.destroy();
+      installOnQuit?.();
+      app.quit();
+    }
+  }).catch((error) => {
+    console.error('[main] close failed', error);
+    if (!quitTeardownDone) cancelClose();
+  });
+}
 
-  logInfo(
-    'main',
-    `finishMainWindowClose destroyed=${closingMainWindow.isDestroyed()}`
-  );
-
-  if (!closingMainWindow.isDestroyed()) {
-    closingMainWindow.destroy();
+async function stopServices(): Promise<void> {
+  // Checkpoint index WALs before the bounded worker teardown. Do not stop
+  // watchers, the share host or MCP until the user has confirmed exit.
+  try {
+    await shutdownIndexWorker();
+  } finally {
+    killIndexWorker();
+    stopDirectoryWorker();
+    killThumbWorker();
+    stopPowerShellSession();
+    stopKeepAwake();
+    closeAllWatchers();
+    await Promise.race([
+      shutdownMcpServer(),
+      new Promise<void>((resolve) => {
+        setTimeout(resolve, 2_000).unref();
+      }),
+    ]).catch((error) => {
+      console.error('[main] Local server shutdown failed:', error);
+    });
   }
-  if (mainWindow === closingMainWindow) {
-    mainWindow = null;
-  }
-  closingMainWindow = null;
-  isQuitting = false;
 }
 
 // Both custom schemes must be privileged before `app.whenReady()` resolves:
@@ -666,5 +678,5 @@ if (hasSingleInstanceLock) {
 
 // Quit when all windows are closed, except on macOS (apps stay active).
 app.on('window-all-closed', () => {
-  if (process.platform !== 'darwin') app.quit();
+  if (process.platform !== 'darwin' && !quitTeardownDone) app.quit();
 });

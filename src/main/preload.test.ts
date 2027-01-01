@@ -497,6 +497,27 @@ describe('preload bridge — push channels', () => {
     assert.equal(offCalls[0].listener, listener);
   });
 
+  it('keeps retry tasks in main and exposes only a change signal and ids', async () => {
+    const { api } = loadBridge();
+    const seen: unknown[][] = [];
+    const off = api.onMetadataRetriesChanged((...args: unknown[]) => seen.push(args));
+    const listener = lastOn('sidecar:retriesChanged');
+    listener({ sender: 'electron-event' });
+    assert.deepEqual(seen, [[]]);
+    off();
+    assert.equal(offCalls[0].listener, listener);
+    await api.listMetadataRetries();
+    await api.retryMetadata(['opaque'], ['todo']);
+    await api.resumeMoveCleanup('move-id', ['todo']);
+    await api.discardMetadataRetry('opaque');
+    assert.deepEqual(invokes, [
+      { channel: 'sidecar:listRetries', args: [] },
+      { channel: 'sidecar:retry', args: [['opaque'], ['todo']] },
+      { channel: 'fs:resumeMoveCleanup', args: ['move-id', ['todo']] },
+      { channel: 'sidecar:discardRetry', args: ['opaque'] },
+    ]);
+  });
+
   it('onDirChanged forwards the payload and unsubscribes its own listener', () => {
     const { api } = loadBridge();
     const seen: unknown[] = [];

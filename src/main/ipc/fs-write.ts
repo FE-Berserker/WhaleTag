@@ -1,7 +1,10 @@
 import { fileURLToPath } from 'url';
-import { BrowserWindow, shell, type IpcMainInvokeEvent } from 'electron';
+import { app, BrowserWindow, dialog, shell, type IpcMainInvokeEvent } from 'electron';
 import { typedHandle } from './typed';
-import { assertWithinAllowedRoot } from '../allowed-roots';
+import { assertWithinAllowedRoot, getRawAllowedRoots } from '../allowed-roots';
+import { syncIndexAfterWrite } from '../index-write-sync';
+import { resumeMoveCleanup } from '../services/metadata-retry';
+import { moveCleanupPrompt } from '../move-cleanup-prompt';
 import { confirmLaunch, needsLaunchConfirmation } from '../executable-launch';
 import {
   authorizePermanentDelete,
@@ -16,6 +19,7 @@ import {
   deletePath,
   importExternal,
   moveEntry,
+  refreshMovedCaches,
   renameEntry,
   writeBinaryFile,
   writeTextFile,
@@ -80,6 +84,23 @@ export function registerFsWriteHandlers(): void {
     'fs:move',
     (_event, oldPath: string, newPath: string) => moveEntry(oldPath, newPath)
   );
+
+  typedHandle('fs:resumeMoveCleanup', async (event, id, workflow) => {
+    if (typeof id !== 'string' || !Array.isArray(workflow) || !workflow.every((s) => typeof s === 'string')) {
+      throw new Error('Refused: invalid cleanup request');
+    }
+    const result = await resumeMoveCleanup(id, workflow, async (source, target) => {
+      const options = moveCleanupPrompt(app.getLocale(), source, target);
+      const win = requestingWindow(event);
+      const answer = win ? await dialog.showMessageBox(win, options) : await dialog.showMessageBox(options);
+      return answer.response === 1;
+    });
+    if (!result) return null;
+    const { source, target, metadataSynced } = result;
+    await refreshMovedCaches(source, target);
+    await syncIndexAfterWrite([source, target], getRawAllowedRoots());
+    return { metadataSynced };
+  });
 
   typedHandle(
     'fs:copy',
@@ -170,9 +191,10 @@ export function registerFsWriteHandlers(): void {
     // dialog; cancelling is a plain no-op, not an error.
     if (await needsLaunchConfirmation(target)) {
       const approved = await confirmLaunch(target, requestingWindow(event));
-      if (!approved) return;
+      if (!approved) return 'cancelled' as const;
     }
-    return openNative(target);
+    await openNative(target);
+    return 'opened' as const;
   });
 
   typedHandle('fs:zipDirectory', (_event, dirPath: string) =>

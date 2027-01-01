@@ -36,6 +36,9 @@ import {
   assertWithinAllowedRoot,
   getRawAllowedRoots,
 } from '../allowed-roots';
+import {
+  captureIdentity, discardMetadataRetry, flushMetadataRetries, readMetadataRetryList, queueTagStamp, retryMetadata, trackMetadataWork,
+} from '../services/metadata-retry';
 import { syncIndexAfterWrite } from '../index-write-sync';
 import type { SidecarMeta, FolderMeta } from '../../shared/whale-meta';
 import type { RecoverCorruptSidecarRequest, TagEdit, TagEditResult } from '../../shared/ipc-types';
@@ -117,7 +120,9 @@ function isStringList(value: unknown): value is string[] {
 
 /** Validate the wire shape before committing anything. Path refusals are
  * per item, and disk failures per directory, as in the UI's partial-save contract. */
-async function editTags(edits: TagEdit[], workflowValues: string[]): Promise<TagEditResult[]> {
+async function editTags(
+  edits: TagEdit[], workflowValues: string[], origin?: 'file-operation'
+): Promise<TagEditResult[]> {
   if (!Array.isArray(edits) || !isStringList(workflowValues)) {
     throw new Error('Refused: invalid tag edit batch');
   }
@@ -127,6 +132,9 @@ async function editTags(edits: TagEdit[], workflowValues: string[]): Promise<Tag
     const edit = edits[i];
     if (typeof edit?.filePath !== 'string' || !isStringList(edit.add) || !isStringList(edit.remove)) {
       throw new Error('Refused: invalid tag edit');
+    }
+    if (origin === 'file-operation' && (edit.remove.length || !edit.add.length || hasMetaDirSegment(edit.filePath))) {
+      throw new Error('Refused: expected a tag addition after a file operation');
     }
     const dir = path.dirname(edit.filePath);
     const group = groups.get(dir) ?? [];
@@ -151,18 +159,27 @@ async function editTags(edits: TagEdit[], workflowValues: string[]): Promise<Tag
       }
     }
     if (!allowed.length) return;
+    const identities = origin === 'file-operation'
+      ? await mapWithConcurrency(allowed, 8, (i) => captureIdentity(edits[i].filePath))
+      : undefined;
+    const observed = new Map<string, string[]>();
     try {
-      const tags = await editDirectoryTags(allowed.map((i) => edits[i]), workflow);
+      const tags = await editDirectoryTags(allowed.map((i) => edits[i]), workflow,
+        identities ? (filePath, previous) => { observed.set(filePath, previous); } : undefined);
       allowed.forEach((i, index) => { results[i] = { tags: tags[index] }; });
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
-      for (const i of allowed) results[i] = { error: message };
+      allowed.forEach((i, index) => {
+        results[i] = { error: message };
+        if (identities) queueTagStamp(edits[i], workflowValues, identities[index], observed.get(edits[i].filePath));
+      });
     }
   });
   const committed = new Set<string>();
   results.forEach((result, i) => {
     if ('tags' in result) committed.add(edits[i].filePath);
   });
+  if (origin === 'file-operation' && committed.size < edits.length) await flushMetadataRetries();
   if (committed.size) await refreshSidecarIndex([...committed]);
   return results;
 }
@@ -175,7 +192,16 @@ export function registerMetaHandlers(): void {
   typedHandle('collection:reviewTags', (_event, rootPath, paths) => reviewCollectionTags(rootPath, paths));
   typedHandle('collection:verifyTags', (_event, rootPath, proofs, pendingIndex) =>
     verifyCollectionTags(rootPath, proofs, pendingIndex));
-  typedHandle('sidecar:editTags', (_event, edits, workflowValues) => editTags(edits, workflowValues));
+  typedHandle('sidecar:listRetries', () => readMetadataRetryList());
+  typedHandle('sidecar:discardRetry', (_event, id) => discardMetadataRetry(id));
+  typedHandle('sidecar:retry', async (_event, ids, workflow) => {
+    if (!isStringList(ids) || !isStringList(workflow)) throw new Error('Refused: invalid retry request');
+    const synced = await retryMetadata(ids, workflow);
+    if (synced.length) await refreshSidecarIndex(synced);
+    return synced.length;
+  });
+  typedHandle('sidecar:editTags', (_event, edits, workflowValues, origin) =>
+    trackMetadataWork(() => editTags(edits, workflowValues, origin)));
   // ---- Sidecar metadata (`.whale/<file>.json`) ----
   // H.24 R7: batch-read sidecars for a recursive scan (files spread across
   // many subdirs) in one IPC round trip. Falls back to per-file legacy reads

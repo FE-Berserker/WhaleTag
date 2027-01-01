@@ -1256,6 +1256,31 @@ describe('mcp tool surface (file operations and approval allow path)', () => {
     await client.close();
   });
 
+  it('reports a metadata failure separately from a successful move', async (t) => {
+    const dir = await fs.promises.mkdtemp(path.join(ROOT, 'move-tags-'));
+    const source = path.join(dir, 'note.txt');
+    const dest = path.join(dir, 'target');
+    const target = path.join(dest, 'note.txt');
+    await fs.promises.writeFile(source, 'note');
+    await fs.promises.mkdir(path.join(dest, '.whale'), { recursive: true });
+    await fs.promises.writeFile(path.join(dest, '.whale', 'wsd.json'), '{');
+    const { client } = await connectClient();
+    t.after(async () => { await client.close(); });
+    const tagged = await client.callTool({
+      name: 'whale_apply_tags', arguments: { paths: [source], add: ['review'] },
+    });
+    assert.notEqual(tagged.isError, true, textOf(tagged));
+    const result = await client.callTool({
+      name: 'whale_move_files', arguments: { paths: [source], destDir: dest },
+    });
+    assert.notEqual(result.isError, true, textOf(result));
+    const parsed = jsonOf<{ moved: number; errors: unknown[]; metadataFailures: string[] }>(result);
+    assert.equal(parsed.moved, 1);
+    assert.deepEqual(parsed.errors, []);
+    assert.deepEqual(parsed.metadataFailures, [target]);
+    assert.equal(await fs.promises.readFile(target, 'utf8'), 'note');
+  });
+
   it('moves folders without approval', async () => {
     const dir = await fs.promises.mkdtemp(path.join(ROOT, 'move-folder-src-'));
     const source = path.join(dir, 'project');

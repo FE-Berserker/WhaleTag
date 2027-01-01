@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import { createRequire } from 'module';
 import { createModuleInjector } from '../test-support/module-cache';
 import type { ReactNode } from 'react';
+import type { MetadataRetry } from '../../shared/ipc-types';
 
 type TestingLibrary = typeof import('@testing-library/react');
 let cleanup: TestingLibrary['cleanup'];
@@ -21,6 +22,10 @@ let MainLayout: typeof import('./MainLayout').default;
 let panelShouldFail = true;
 const activated: string[] = [];
 const closed: string[] = [];
+let pending: MetadataRetry[] = [];
+const retryCalls: string[][] = [];
+const cleanupCalls: string[] = [];
+let refreshed = 0;
 function editorTab(id: string) {
   return {
     id,
@@ -63,14 +68,35 @@ before(async () => {
         extensions: { editState: extensionState.editState },
       }),
   });
+  const t = (key: string) => key;
   inject('react-i18next', {
-    useTranslation: () => ({ t: (key: string) => key }),
+    useTranslation: () => ({ t }),
+  });
+  inject('-/services/ipc-api', {
+    ipcApi: {
+      onMetadataRetriesChanged: () => () => undefined,
+      listMetadataRetries: async () => ({ items: pending }),
+      resumeMoveCleanup: async (id: string) => {
+        cleanupCalls.push(id);
+        pending = pending.filter((item) => item.id !== id);
+        return { metadataSynced: true };
+      },
+      retryMetadata: async (ids: string[]) => {
+        retryCalls.push(ids);
+        pending = pending.filter(({ id }) => !ids.includes(id));
+        return ids.length;
+      },
+    },
+  });
+  inject('-/hooks/DirectoryTreeRefreshContextProvider', {
+    useDirectoryTreeRefresh: () => ({ refreshTree: () => undefined }),
   });
   inject('-/hooks/CurrentLocationContextProvider', {
     useCurrentLocationContext: () => ({ currentLocation: { path: '/root' } }),
   });
   inject('-/hooks/DirectoryContentContextProvider', {
     useDirectoryContent: () => ({ entries: [] }),
+    useDirectoryContentContext: () => ({ refresh: async () => { refreshed++; } }),
     useDirectoryUI: () => ({ viewMode: 'list' }),
   });
   inject('-/hooks/ExtensionContextProvider', {
@@ -142,6 +168,10 @@ beforeEach(() => {
   extensionState.editState = {};
   activated.length = 0;
   closed.length = 0;
+  pending = [];
+  retryCalls.length = 0;
+  cleanupCalls.length = 0;
+  refreshed = 0;
 });
 
 afterEach(() => cleanup());
@@ -152,6 +182,104 @@ after(() => {
 });
 
 describe('MainLayout extension stage', () => {
+  it('retries selected metadata without re-opening the editor or replaying a file operation', async () => {
+    panelShouldFail = false;
+    pending = ['a', 'b', 'c'].map((id) => ({ id, target: '/root/' + id, status: 'pending' }));
+    const view = render(<MainLayout />);
+    const editor = await view.findByTitle('one');
+    const bar = within(await view.findByTestId('metadata-retry'));
+    fireEvent.click(bar.getByRole('button', { name: 'expand' }));
+    fireEvent.click(bar.getAllByRole('button', { name: 'retry' })[1]);
+    await waitFor(() => assert.ok(bar.queryByText('/root/b') === null, 'only b was completed'));
+    assert.deepEqual(retryCalls, [['b']]);
+    assert.ok(bar.getByText('/root/a'));
+    fireEvent.click(bar.getByRole('button', { name: 'metadataRetryAll' }));
+    await waitFor(() => assert.ok(view.queryByTestId('metadata-retry') === null, 'all tasks were completed'));
+    assert.deepEqual(retryCalls, [['b'], ['a', 'c']]);
+    assert.equal(refreshed, 2);
+    assert.ok(view.getByTitle('one') === editor);
+  });
+
+  it('only offers inspection and dismissal for copies without saved destination identities', async () => {
+    panelShouldFail = false;
+    pending = [
+      { id: 'check', target: '/root/dest', cleanupSource: '/root/original', status: 'pending', copyCheck: 'matching' },
+      { id: 'part', target: '/root/other', cleanupSource: '/root/source', status: 'failed', copyCheck: 'incomplete' },
+    ];
+    const view = render(<MainLayout />);
+    const bar = within(await view.findByTestId('metadata-retry'));
+    assert.ok(await bar.findByText('moveCopyMatching'));
+    assert.ok(bar.getByText('moveCopyIncomplete'));
+    assert.ok(bar.queryByRole('button', { name: 'moveCleanupResume' }) === null);
+    assert.ok(bar.queryByRole('button', { name: 'metadataRetryAll' }) === null);
+    assert.equal(bar.getAllByRole('button', { name: 'moveCleanupDismiss' }).length, 2);
+    pending = [{ ...pending[0], copyCheck: 'changed' }];
+    fireEvent.click(bar.getByRole('button', { name: 'moveCopyRecheck' }));
+    assert.ok(await bar.findByText('moveCopyChanged'));
+    assert.deepEqual(cleanupCalls, []);
+    assert.deepEqual(retryCalls, []);
+  });
+
+  it('offers individual cleanup for a verified copy but keeps it out of tag retries', async () => {
+    panelShouldFail = false;
+    pending = [
+      { id: 'verified', target: '/root/to', cleanupSource: '/root/from', status: 'pending', copyCheck: 'owned' },
+      { id: 'old', target: '/root/old', cleanupSource: '/root/source', status: 'failed', copyCheck: 'matching' },
+    ];
+    const view = render(<MainLayout />);
+    const bar = within(await view.findByTestId('metadata-retry'));
+    assert.ok(await bar.findByText('moveCopyOwned'));
+    assert.ok(bar.getByText('moveCopyMatching'));
+    assert.ok(bar.queryByRole('button', { name: 'metadataRetryAll' }) === null);
+    fireEvent.click(bar.getByRole('button', { name: 'moveCleanupResume' }));
+    await waitFor(() => assert.ok(bar.queryByText('moveCopyOwned') === null));
+    assert.ok(bar.queryByRole('button', { name: 'moveCleanupResume' }) === null);
+    assert.ok(bar.getByText('moveCopyMatching'));
+    assert.deepEqual(cleanupCalls, ['verified']);
+    assert.deepEqual(retryCalls, []);
+  });
+
+  it('keeps move cleanup separate from retrying all tags and sends only the selected ID', async () => {
+    panelShouldFail = false;
+    pending = [
+      { id: 'clean', target: '/root/dest', cleanupSource: '/root/original', status: 'pending' },
+      { id: 'a', target: '/root/a', status: 'pending' },
+      { id: 'b', target: '/root/b', status: 'pending' },
+    ];
+    const view = render(<MainLayout />);
+    const bar = within(await view.findByTestId('metadata-retry'));
+    assert.ok(await bar.findByText('moveCleanupHint'));
+    assert.ok(bar.getByText('/root/original → /root/dest'));
+    fireEvent.click(bar.getByRole('button', { name: 'metadataRetryAll' }));
+    await waitFor(() => assert.ok(bar.queryByText('/root/a') === null));
+    assert.deepEqual(retryCalls, [['a', 'b']]);
+    assert.deepEqual(cleanupCalls, []);
+    assert.ok(bar.queryByRole('button', { name: 'metadataRetryOne' }) === null);
+    fireEvent.click(bar.getByRole('button', { name: 'moveCleanupResume' }));
+    await waitFor(() => assert.ok(view.queryByTestId('metadata-retry') === null));
+    assert.deepEqual(cleanupCalls, ['clean']);
+    assert.equal(refreshed, 2);
+  });
+
+  it('keeps uncertain writes visible and out of individual and batch retries', async () => {
+    panelShouldFail = false;
+    pending = [
+      { id: 'check', target: '/root/check', status: 'review' },
+      { id: 'a', target: '/root/a', status: 'pending' },
+      { id: 'b', target: '/root/b', status: 'pending' },
+    ];
+    const view = render(<MainLayout />);
+    const bar = within(await view.findByTestId('metadata-retry'));
+    assert.ok(await bar.findByText('metadataRetryReview'));
+    assert.equal(bar.getAllByRole('button', { name: 'retry' }).length, 2);
+    fireEvent.click(bar.getByRole('button', { name: 'metadataRetryAll' }));
+    await waitFor(() => assert.ok(bar.queryByText('/root/a') === null, 'safe items completed'));
+    assert.deepEqual(retryCalls, [['a', 'b']]);
+    assert.ok(bar.getByText('/root/check'));
+    assert.ok(bar.queryByRole('button', { name: 'metadataRetryOne' }) === null);
+    assert.ok(bar.getByRole('button', { name: 'metadataRetryDismiss' }));
+  });
+
   it('reveals the file list and keeps the tab strip and editor frames alive', async () => {
     panelShouldFail = false;
     // The active clean editor is still mounted beyond the four dirty slots.

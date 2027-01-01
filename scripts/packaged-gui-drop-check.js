@@ -361,6 +361,12 @@ async function launch() {
     fs.writeFileSync(sources[name], text, 'utf8');
   }
 
+  // Real source metadata exercises copy + workflow delta through the preload.
+  fs.mkdirSync(path.join(sourceRoot, '.whale'));
+  fs.writeFileSync(path.join(sourceRoot, '.whale', 'wsd.json'), JSON.stringify({
+    version: 1,
+    files: { 'alpha.txt': { tags: ['client', 'not-started'], description: 'Keep this note' } },
+  }));
   await startLockHolder(sources['locked.txt']);
 
   app = await electron.launch({
@@ -380,7 +386,7 @@ async function launch() {
   page.setDefaultTimeout(15_000);
   cdp = await page.context().newCDPSession(page);
 
-  const welcome = page.getByRole('heading', {
+  const welcome = page.getByRole('dialog', {
     name: 'Welcome to WhaleTag',
     exact: true,
   });
@@ -393,10 +399,7 @@ async function launch() {
   await app.evaluate(({ dialog }, root) => {
     dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [root] });
   }, fs.realpathSync(fixtureRoot));
-  await welcome
-    .locator('..')
-    .getByRole('button', { name: 'Add Location', exact: true })
-    .click();
+  await welcome.getByTestId('first-run-add-location').click();
   const dialog = page.getByRole('dialog', { name: 'Add Location', exact: true });
   await dialog.getByRole('textbox', { name: 'Location name', exact: true }).fill('Drop check');
   await dialog.getByRole('button', { name: 'Browse', exact: true }).click();
@@ -487,10 +490,12 @@ async function scenarioColumnPartial(sources) {
   check('B column drop: exactly ONE import call', calls.length === 1, calls);
   const alphas = disk.filter((file) => file.name.startsWith('alpha'));
   check(
-    'B column drop: alpha.txt landed once, stamped with the column tag',
-    alphas.length === 1 && alphas[0].tags.join() === 'in-progress',
+    'B column drop: alpha.txt landed once, preserving client and replacing only the workflow stage',
+    alphas.length === 1 && alphas[0].tags.join() === 'client,in-progress',
     disk
   );
+  const copiedMeta = JSON.parse(fs.readFileSync(path.join(fixtureRoot, '.whale', 'wsd.json'), 'utf8')).files['alpha.txt'];
+  check('B column drop: the original note survived', copiedMeta?.description === 'Keep this note', copiedMeta);
   check(
     'B column drop: locked.txt is not on disk',
     !disk.some((file) => file.name.startsWith('locked')),

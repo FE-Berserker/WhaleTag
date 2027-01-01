@@ -73,7 +73,7 @@
 
 - [ ] [ipc-types.ts](../src/shared/ipc-types.ts):JSDoc 举例 Windows 路径,无运行时影响。
 - [ ] [thumbnail.ts](../src/main/thumbnail.ts) 的 `loadFolderThumbnail`:EBUSY 重试循环在 mac / linux 是死代码(读取不会 EBUSY),无害。
-- [ ] [webpack.config.renderer.prod.ts](../.erb/configs/) `favicon: icon.ico`:`.ico` 在 mac / linux Chromium 也认,纯风格问题,可换 `.png`。
+- [x] 渲染层开发和生产页面统一使用 [logo-32.png](../resources/logo-32.png) 作为 favicon。原生应用图标由打包配置单独指定。
 
 ---
 

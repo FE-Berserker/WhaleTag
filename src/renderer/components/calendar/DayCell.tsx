@@ -23,7 +23,7 @@ import { useIOActionsContext } from '-/hooks/IOActionsContextProvider';
 import type { CalendarEntryContext } from '-/components/CalendarEntryMenu';
 import { isToday } from '../../domain/calendar';
 import { resolveSmartTag } from '../../../shared/smart-tags';
-import { lunarDayLabel } from '../../domain/lunar';
+import type { SubViewProps } from './types';
 import { CELL_MIN_HEIGHT } from './constants';
 import { CalendarEntryItem } from './CalendarEntryItem';
 
@@ -38,7 +38,7 @@ export interface DayCellProps {
   // domain-menu host; entry cells then simply have no calendar menu.
   onOpenCalendarMenu?: (ctx: CalendarEntryContext) => void;
   entryTimeLabel?: (entry: DirEntry) => string | null;
-  showLunar?: boolean;
+  LunarLabel?: SubViewProps['LunarLabel'];
 }
 
 const DATA_KEYS = [
@@ -74,7 +74,7 @@ export function dayCellPropsEqual(prev: DayCellProps, next: DayCellProps): boole
     prev.showEntryTime !== next.showEntryTime ||
     prev.onOpenCalendarMenu !== next.onOpenCalendarMenu ||
     prev.entryTimeLabel !== next.entryTimeLabel ||
-    prev.showLunar !== next.showLunar ||
+    prev.LunarLabel !== next.LunarLabel ||
     !sameEntries(prev.entries, next.entries)
   ) {
     return false;
@@ -115,7 +115,7 @@ export const DayCell = memo(function DayCell({
   showEntryTime = true,
   onOpenCalendarMenu,
   entryTimeLabel,
-  showLunar,
+  LunarLabel,
 }: DayCellProps) {
   const { t, readOnly, onCreateTagged } = data;
   const { importExternalFiles } = useIOActionsContext();
@@ -126,13 +126,6 @@ export const DayCell = memo(function DayCell({
   const autoTag = useMemo(
     () => resolveSmartTag('today', day.date) ?? day.key.replace(/-/g, ''),
     [day.date, day.key]
-  );
-  // P2-6: `lunarDayLabel` does lunar-calendar math; skip it unless shown.
-  // (The label is pre-gated on the zh locale by the caller; an empty string —
-  // no data / out of range — renders nothing.)
-  const lunarLabel = useMemo(
-    () => (showLunar ? lunarDayLabel(day.date) : ''),
-    [showLunar, day.date]
   );
 
   // H.24 P1-5: drop target — dragging a file onto this day re-dates it
@@ -243,19 +236,7 @@ export const DayCell = memo(function DayCell({
       }}
     >
       <Box sx={{ display: 'flex', justifyContent: 'flex-end', p: 0.5, gap: 0.5, alignItems: 'center' }}>
-        {lunarLabel ? (
-          <Typography
-            variant="caption"
-            sx={{
-              mr: 'auto',
-              fontSize: '0.65rem',
-              color: 'text.secondary',
-              lineHeight: 1,
-            }}
-          >
-            {lunarLabel}
-          </Typography>
-        ) : null}
+        {LunarLabel ? <LunarLabel date={day.date} /> : null}
         <Box
           sx={{
             width: 24,

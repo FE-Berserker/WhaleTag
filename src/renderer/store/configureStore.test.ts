@@ -129,6 +129,20 @@ describe('configureStore startup language', () => {
   });
 });
 
+describe('configureStore profile migration', () => {
+  it('drops the retired ai slice when rehydrating a v1 profile into v2', async (context) => {
+    context.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
+    persisted = {
+      ai: JSON.stringify({ enabled: true }),
+      _persist: JSON.stringify({ version: 1, rehydrated: true }),
+    };
+    const { store, persistor } = await restartStore();
+    assert.equal(Object.hasOwn(store.getState(), 'ai'), false);
+    await persistor.flush();
+    persisted = null;
+  });
+});
+
 describe('configureStore saved searches', () => {
   it('restores rejected edits after flushing and forgets a resolved batch on the next restart', async (context) => {
     context.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
@@ -194,4 +208,29 @@ describe('configureStore saved searches', () => {
     assert.deepEqual(third.store.getState().savedsearches.items, [existing]);
     context.mock.timers.tick(10_000);
   });
+});
+
+describe('failed profile rehydration', () => {
+  for (const reason of ['timeout', 'invalid root', 'invalid settings']) {
+    it('blocks default writes after ' + reason + ', including the close flush', async (t) => {
+      t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
+      t.mock.method(console, 'error', () => undefined);
+      let release!: (value: string) => void;
+      const pending = new Promise<string>((resolve) => { release = resolve; });
+      t.mock.method(memoryStorage, 'getItem', async () => {
+        if (reason === 'timeout') return pending;
+        return reason === 'invalid root' ? '{' : JSON.stringify({ settings: '{' });
+      });
+      const writes = t.mock.method(memoryStorage, 'setItem', async () => undefined);
+      delete require_.cache[require_.resolve('./configureStore')];
+      const { store, persistor } = await import('./configureStore');
+      if (reason === 'timeout') t.mock.timers.tick(5100);
+      await bootstrapped(persistor);
+      release(JSON.stringify({ settings: JSON.stringify({ language: 'ja' }) }));
+      store.dispatch(setLanguage('en'));
+      await persistor.flush();
+      t.mock.timers.tick(10000);
+      assert.equal(writes.mock.calls.length, 0);
+    });
+  }
 });

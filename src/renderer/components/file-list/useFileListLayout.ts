@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { RefObject } from 'react';
-import type { GridImperativeAPI, ListImperativeAPI } from 'react-window';
+import { getScrollbarSize, type GridImperativeAPI, type ListImperativeAPI } from 'react-window';
 
-import { GRID_CELL_FOOTER, GRID_CELL_GAP } from '-/components/GridCell';
+import { gridLayout, type GridViewport } from './grid-layout';
 import type { ViewMode } from '../../../shared/whale-meta';
 
 export interface UseFileListLayoutOptions {
@@ -17,8 +17,7 @@ export interface UseFileListLayoutOptions {
 }
 
 /**
- * Grid layout + keyboard scrolling of the file list (P2 FileList split —
- * moved verbatim out of `FileList.tsx`): the measured grid viewport width,
+ * Grid layout and keyboard scrolling: the measured viewport,
  * the column math derived from it, and the effect that keeps the focused
  * row / cell inside the viewport.
  */
@@ -32,40 +31,42 @@ export function useFileListLayout({
   listRef,
   gridRef,
 }: UseFileListLayoutOptions) {
-  // Measured grid viewport width (px), set by the Grid's onResize. Columns are
-  // derived from it and entrySize, so zooming reflows without a resize event.
-  const [gridWidth, setGridWidth] = useState(0);
-  const gridContainerRef = useRef<HTMLDivElement | null>(null);
-
-  // Watch the grid container ourselves so column count updates immediately when
-  // the properties tray opens/closes or is resized.
-  useEffect(() => {
-    const el = gridContainerRef.current;
-    if (!el || viewMode !== 'grid') return undefined;
-    const ro = new ResizeObserver((entries) => {
-      for (const entry of entries) {
-        setGridWidth(entry.contentRect.width);
-      }
+  // The content area often mounts after FileList (async directory load).
+  // Measure at attachment, before the first paint, and observe this exact
+  // node until it is replaced. Do not mount a temporary one-column grid.
+  const [gridViewport, setGridViewport] = useState<GridViewport | null>(null);
+  const observer = useRef<ResizeObserver | null>(null);
+  const gridContainerRef = useCallback((node: HTMLDivElement | null) => {
+    observer.current?.disconnect();
+    observer.current = null;
+    if (!node || viewMode !== 'grid') {
+      setGridViewport(null);
+      return;
+    }
+    const measure = ({ width, height }: { width: number; height: number }) => {
+      // Keep the last layout when a tab temporarily hides the viewport.
+      if (width < 1 || height < 1) return;
+      const next = {
+        width: Math.floor(width),
+        height: Math.floor(height),
+        scrollbar: getScrollbarSize(),
+      };
+      setGridViewport((prev) =>
+        prev?.width === next.width && prev.height === next.height &&
+        prev.scrollbar === next.scrollbar ? prev : next
+      );
+    };
+    measure(node.getBoundingClientRect());
+    const resize = new ResizeObserver(([entry]) => {
+      if (observer.current === resize && entry) measure(entry.contentRect);
     });
-    ro.observe(el);
-    return () => ro.disconnect();
+    observer.current = resize;
+    resize.observe(node);
   }, [viewMode]);
 
-  const gridRowHeight = entrySize + GRID_CELL_FOOTER;
-  // Columns reflow on viewport resize (gridWidth) or zoom (entrySize). The
-  // `+ GRID_CELL_GAP` term accounts for the 8px gutter between cards so the
-  // last column doesn't overflow horizontally. The actual rendered column
-  // width is then stretched to fill the viewport, eliminating the trailing
-  // blank strip on the right when the window is maximized.
-  const gridColumns = Math.max(
-    1,
-    Math.floor((gridWidth + GRID_CELL_GAP) / (entrySize + GRID_CELL_GAP))
-  );
-  const gridColumnWidth = gridWidth > 0 ? Math.floor(gridWidth / gridColumns) : entrySize;
-  const handleGridResize = useCallback(
-    (width: number) => setGridWidth((prev) => (prev === width ? prev : width)),
-    []
-  );
+  const { gridRowHeight, gridColumns, gridColumnWidth } =
+    gridLayout(gridViewport, entrySize, visibleCount);
+  const gridReady = gridViewport !== null;
 
   // Keep the keyboard-focused row/cell inside the viewport. `Row` focuses with
   // `preventScroll: true` (it must not yank the page while clicking), and
@@ -76,6 +77,7 @@ export function useFileListLayout({
     // is left alone: react-window throws on an index past its last row.
     if (index < 0 || index >= visibleCount) return;
     if (viewMode === 'grid') {
+      if (!gridReady) return;
       gridRef.current?.scrollToCell({
         rowIndex: Math.floor(index / gridColumns),
         columnIndex: index % gridColumns,
@@ -92,7 +94,7 @@ export function useFileListLayout({
         behavior: 'auto',
       });
     }
-  }, [viewMode, gridColumns, visibleCount, gridRef, listRef]);
+  }, [viewMode, gridReady, gridColumns, visibleCount, gridRef, listRef]);
 
   useEffect(() => {
     if (focusIndex !== null) scrollToIndex(focusIndex);
@@ -103,7 +105,7 @@ export function useFileListLayout({
     gridRowHeight,
     gridColumns,
     gridColumnWidth,
-    handleGridResize,
+    gridViewport,
     scrollToIndex,
   };
 }

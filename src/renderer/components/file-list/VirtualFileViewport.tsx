@@ -1,5 +1,6 @@
 import { styled } from '@mui/material/styles';
 import type { FileCellData } from '../file-cell';
+import { GRID_CELL_GAP } from './grid-layout';
 
 /**
  * Virtual rows and cards churn as the viewport moves. Serialize their fixed
@@ -106,6 +107,30 @@ export const VirtualFileViewport = styled('div')(({ theme }) => ({
       appearance: 'auto',
       '&::before, &::after': { display: 'none' },
     },
+  },
+  '& .grid-card': {
+    position: 'absolute',
+    inset: GRID_CELL_GAP / 2,
+    display: 'flex',
+    flexDirection: 'column',
+    overflow: 'hidden',
+    cursor: 'pointer',
+    userSelect: 'none',
+    padding: theme.spacing(1),
+    borderRadius: theme.shape.borderRadius,
+    border: `1px solid ${theme.palette.divider}`,
+    color: theme.palette.text.primary,
+    backgroundColor: theme.palette.background.paper,
+    '&[data-selected]': {
+      borderColor: theme.palette.primary.main,
+      backgroundColor: theme.palette.action.selected,
+    },
+    '&[data-drop]': {
+      outline: `2px solid ${theme.palette.primary.main}`,
+      outlineOffset: -2,
+      backgroundColor: theme.palette.action.hover,
+    },
+    '&[data-dragging]': { opacity: 0.4 },
   },
   '& .grid-preview': {
     position: 'relative',

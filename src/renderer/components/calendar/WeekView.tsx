@@ -17,7 +17,7 @@ export function WeekView({
   data,
   onOpenCalendarMenu,
   entryTimeLabel,
-  showLunar,
+  LunarLabel,
 }: WeekViewProps) {
   const days = useMemo(
     () => weekDays(cursor, weekStartsOn),
@@ -82,7 +82,7 @@ export function WeekView({
               showEntryTime={false}
               onOpenCalendarMenu={onOpenCalendarMenu}
               entryTimeLabel={entryTimeLabel}
-              showLunar={showLunar}
+              LunarLabel={LunarLabel}
             />
           ))}
         </Box>

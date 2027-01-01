@@ -106,7 +106,7 @@ async function main() {
     );
     assert.ok(page.url().includes('app.asar'), `Expected packaged renderer URL, got ${page.url()}`);
     await withTimeout(
-      page.getByText('Welcome to WhaleTag', { exact: true }).waitFor({ state: 'visible' }),
+      page.getByRole('dialog', { name: 'Welcome to WhaleTag', exact: true }).waitFor({ state: 'visible' }),
       20_000,
       'main renderer UI'
     );
@@ -145,7 +145,7 @@ async function main() {
     await electronApp.evaluate(({ dialog }, root) => {
       dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [root] });
     }, fixtureRoot);
-    await page.getByRole('button', { name: 'Add Location', exact: true }).last().click();
+    await page.getByTestId('first-run-add-location').click();
     await page.getByLabel('Location name', { exact: true }).fill('Packaged GUI smoke');
     await page.getByRole('button', { name: 'Browse', exact: true }).click();
     await page.getByRole('button', { name: 'Add', exact: true }).click();

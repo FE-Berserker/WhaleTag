@@ -28,6 +28,8 @@ export interface AppHandlerDeps {
   onPersistFlushed: () => void;
   /** Ask the main window to close through the graceful (flush) path. */
   requestMainWindowClose: () => void;
+  /** Delay installer launch until the same persistence checks as Quit. */
+  requestUpdateInstall: (install: () => void) => void;
 }
 
 /**
@@ -58,7 +60,11 @@ export function registerAppHandlers(deps: AppHandlerDeps): void {
   typedHandle('app:update-set-auto-check', (_event, enabled) => {
     setAutoUpdateCheckEnabled(enabled === true);
   });
-  ipcMain.on('app:update-quit-and-install', () => quitAndInstall());
+  let updateReady = false;
+  ipcMain.on('app:update-quit-and-install', () => {
+    // A stale request must never cause a quit on its own.
+    if (updateReady) deps.requestUpdateInstall(quitAndInstall);
+  });
 
   // Renderer-side failures (boot watchdog, global handlers, the React error
   // boundary) land in the same crash.log as process-level crashes so a blank
@@ -98,6 +104,7 @@ export function registerAppHandlers(deps: AppHandlerDeps): void {
     broadcast('app:update-progress', p);
   });
   subscribeAutoUpdate('downloaded', (info) => {
+    updateReady = true;
     broadcast('app:update-downloaded', info);
   });
   subscribeAutoUpdate('error', (msg) => {

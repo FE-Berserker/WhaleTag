@@ -1,3 +1,4 @@
+import type { ComponentType } from 'react';
 import type { DirEntry } from '../../../shared/ipc-types';
 import type { CalendarEntryContext } from '-/components/CalendarEntryMenu';
 import type { FileCellData } from '-/components/file-cell';
@@ -22,5 +23,5 @@ export interface SubViewProps {
   /** H.24 P1-6: per-entry HH:MM formatter; undefined in dateTag grouping. */
   entryTimeLabel?: (entry: DirEntry) => string | null;
   /** H.24 P2-6: render lunar day labels (already locale-gated by the caller). */
-  showLunar?: boolean;
+  LunarLabel?: ComponentType<{ date: Date }>;
 }

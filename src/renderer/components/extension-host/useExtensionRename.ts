@@ -3,6 +3,7 @@ import type { TFunction } from 'i18next';
 import type { DirEntry } from '../../../shared/ipc-types';
 import type { ExtensionManifest } from '../../../shared/extension-types';
 import { ipcApi } from '-/services/ipc-api';
+import { notifyTransferResult } from '-/services/transfer-notice';
 import { notifyApp } from '-/services/app-notice';
 import { errorMessage } from '-/services/errors';
 import { basename } from '-/services/path-util';
@@ -61,7 +62,8 @@ export function useExtensionRename({
       const sepChar = sep >= 0 ? filePath[sep] : '/';
       const newPath = `${dir}${sepChar}${newName}`;
       try {
-        await ipcApi.rename(filePath, newPath);
+        const result = await ipcApi.rename(filePath, newPath);
+        notifyTransferResult(result, newName, t);
         // This tab still points at the OLD path. Close it before opening the
         // renamed file: a surviving stale tab leaves two tabs for one document
         // and its next save would hit the main process's ENOENT guard

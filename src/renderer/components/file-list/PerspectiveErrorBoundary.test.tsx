@@ -146,6 +146,36 @@ describe('PerspectiveErrorBoundary', () => {
   });
 });
 
+describe('lazyPanel', () => {
+  it('loads on mount, retries a rejected import and reuses the panel on prop changes', async () => {
+    const { lazyPanel } = await import('./lazyPanel');
+    let calls = 0;
+    const Panel = lazyPanel(async () => {
+      if (++calls === 1) throw new Error('panel chunk unavailable');
+      return { default: Flaky };
+    });
+    const ui = (label: string) => (
+      <I18nextProvider i18n={i18next}>
+        <Panel crash={false} label={label} />
+      </I18nextProvider>
+    );
+
+    assert.equal(calls, 0);
+    const original = console.error;
+    console.error = () => {};
+    try {
+      const view = render(ui('first'));
+      fireEvent.click(await screen.findByText('retry'));
+      assert.ok(await screen.findByText('first'));
+      view.rerender(ui('second'));
+      assert.ok(screen.getByText('second'));
+      assert.equal(calls, 2);
+    } finally {
+      console.error = original;
+    }
+  });
+});
+
 describe('FileListView crash containment', () => {
   function CrashingGallery(): null {
     throw new Error('gallery exploded on an odd entry');
@@ -170,7 +200,7 @@ describe('FileListView crash containment', () => {
       gridRowHeight: 150,
       gridColumns: 4,
       gridColumnWidth: 160,
-      onGridResize: () => {},
+      gridViewport: { width: 640, height: 480 },
       listRef: createRef<never>(),
       gridRef: createRef<never>(),
       stages: [],

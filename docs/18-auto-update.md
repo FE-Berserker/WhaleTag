@@ -77,7 +77,9 @@ The renderer talks to the main process through the existing
 // main process (auto-update.ts) → renderer (UpdateSection.tsx)
 ipcMain.handle('app:update-check',           () => checkForUpdates());
 ipcMain.handle('app:update-download',        () => downloadUpdate());
-ipcMain.on('app:update-quit-and-install',    () => quitAndInstall());
+ipcMain.on('app:update-quit-and-install', () => {
+  if (updateReady) deps.requestUpdateInstall(quitAndInstall);
+});
 
 // push channels (subscribe in main, fan out via webContents.send)
 'app:update-available'  → AppUpdateInfo
@@ -117,10 +119,13 @@ small `ViewState` union that maps onto the user's mental model: idle
         ↓                      ↓
         ↓              "Restart to install" button
         ↓              ipcRenderer.send('app:update-quit-and-install')
-        ↓              autoUpdater.quitAndInstall()
+        ↓              flush renderer and check pending metadata saves
+        ↓              autoUpdater.quitAndInstall() after exit approval
         ↓                      ↓
 +----------------------+      app quits → OS installer runs
 ```
+
+The main process accepts installation requests only after a download completes. The [exit flow](./02-file-io.md) checks the retry queue before launching the installer. Cancelling exit keeps the window and services running and cancels that installation request.
 
 The startup-delayed check uses an `unref()`-ed `setTimeout(5_000)`
 (see `auto-update.ts:scheduleStartupCheck`); it does not delay app

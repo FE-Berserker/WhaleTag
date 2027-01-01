@@ -77,6 +77,26 @@ describe('startup receipt maintenance', () => {
     (await import('./ipc/persist')).registerPersistHandlers();
   });
 
+  it('restricts renderer storage to the profile and read/acknowledge of genuine receipt keys', async () => {
+    const receipt = 'collection-' + 'a'.repeat(32);
+    const read = handlers.get('persist:read')!;
+    const write = handlers.get('persist:write')!;
+    const remove = handlers.get('persist:delete')!;
+    await write(null, key, snapshot);
+    await mod.writeCollectionReceipt(receipt, 'confirmed');
+    await assert.rejects(async () => write(null, receipt, 'fake'), /Invalid/);
+    await assert.rejects(async () => write(null, key, new Uint8Array()), /Invalid/);
+    for (const alias of ['persist_whale-root', 'persist/whale-root', receipt.toUpperCase(), 42]) {
+      await assert.rejects(async () => read(null, alias), /Invalid/);
+      await assert.rejects(async () => remove(null, alias), /Invalid/);
+    }
+    assert.equal(await read(null, receipt), 'confirmed');
+    assert.equal(await read(null, key), snapshot);
+    await remove(null, receipt);
+    assert.equal(await read(null, receipt), null);
+    await mod.waitForReceiptCleanup();
+  });
+
   it('publishes the barrier before the first read resolves and serializes moves, cleanup and review', async (t) => {
     const entered = gate();
     const moves = gate();
@@ -209,6 +229,113 @@ describe('startup receipt maintenance', () => {
 });
 
 describe('redux-persist file storage', () => {
+  it('never overwrites an unrelated file hard-linked at the backup name', async () => {
+    const file = path.join(userData, 'persist', 'linked-backup.json');
+    const draft = path.join(userData, 'draft.txt');
+    await fsp.writeFile(draft, 'keep');
+    await fsp.link(draft, file + '.bak');
+    await fsp.writeFile(file, 'initial');
+    await mod.persistWrite('linked-backup', 'new');
+    assert.equal(await fsp.readFile(draft, 'utf8'), 'keep');
+    assert.equal(await mod.persistRead('linked-backup'), 'new');
+  });
+
+  it('rejects profile reads, saves, receipts and purges through a redirected persist folder', async (t) => {
+    t.mock.method(console, 'error', () => undefined);
+    const dir = path.join(userData, 'persist');
+    const moved = path.join(userData, 'original');
+    const elsewhere = path.join(userData, 'elsewhere');
+    await fsp.mkdir(elsewhere);
+    await fsp.writeFile(path.join(elsewhere, 'profile.json'), 'private');
+    await fsp.rename(dir, moved);
+    try {
+      await fsp.symlink(elsewhere, dir, 'junction');
+      await assert.rejects(mod.persistRead('profile'), /link|junction/);
+      await assert.rejects(mod.persistWrite('profile', 'overwrite'), /link|junction/);
+      await assert.rejects(mod.writeCollectionReceipt('collection-' + 'b'.repeat(32), '{}'), /link|junction/);
+      await assert.rejects(mod.persistDelete('profile'), /link|junction/);
+      assert.deepEqual(await fsp.readdir(elsewhere), ['profile.json']);
+      assert.equal(await fsp.readFile(path.join(elsewhere, 'profile.json'), 'utf8'), 'private');
+    } finally {
+      if ((await fsp.lstat(dir).catch(() => undefined))?.isSymbolicLink()) await fsp.unlink(dir);
+      await fsp.rename(moved, dir);
+    }
+  });
+
+  it('propagates a disappearance between profile inspection and open', async (t) => {
+    const file = path.join(userData, 'persist', 'lost.json');
+    await fsp.writeFile(file, 'prior state');
+    t.mock.method(console, 'error', () => undefined);
+    const open = fsp.open;
+    t.mock.method(fsp, 'open', async (...args: Parameters<typeof open>) => {
+      if (args[0] === file) await fsp.rename(file, file + '.offline');
+      return open(...args);
+    });
+    await assert.rejects(mod.persistRead('lost'), { code: 'ENOENT' });
+    assert.equal(await fsp.readFile(file + '.offline', 'utf8'), 'prior state');
+  });
+
+  it('aborts when a different profile arrives while backing up', async (t) => {
+    const file = path.join(userData, 'persist', 'replaced.json');
+    await fsp.writeFile(file, 'initial');
+    const rename = fsp.rename;
+    t.mock.method(console, 'error', () => undefined);
+    t.mock.method(fsp, 'rename', async (...args: Parameters<typeof rename>) => {
+      await rename(...args);
+      if (args[1] === file + '.bak') {
+        await rename(file, file + '.old');
+        await fsp.writeFile(file, 'external change');
+      }
+    });
+    await assert.rejects(mod.persistWrite('replaced', 'stale'), /changed/);
+    assert.equal(await mod.persistRead('replaced'), 'external change');
+    assert.equal(await fsp.readFile(file + '.bak', 'utf8'), 'initial');
+  });
+
+  it('preserves the old backup after a failed publish and later saves', async (t) => {
+    const file = path.join(userData, 'persist', 'backup-failure.json');
+    await fsp.writeFile(file, 'initial');
+    await fsp.writeFile(file + '.bak', 'last good');
+    const rename = fsp.rename;
+    const warn = t.mock.method(console, 'warn', () => undefined);
+    const failing = t.mock.method(fsp, 'rename', async (...args: Parameters<typeof rename>) => {
+      if (args[1] === file + '.bak') throw new Error('disk full');
+      await rename(...args);
+    });
+    await mod.persistWrite('backup-failure', 'first');
+    failing.mock.restore();
+    await mod.persistWrite('backup-failure', 'second');
+    assert.equal(warn.mock.calls.length, 1);
+    assert.equal(await fsp.readFile(file + '.bak', 'utf8'), 'last good');
+    assert.equal(await mod.persistRead('backup-failure'), 'second');
+  });
+
+  it('orders writes before the first backup and keeps the original backup', async (t) => {
+    const file = path.join(userData, 'persist', 'first-save.json');
+    await fsp.mkdir(path.dirname(file), { recursive: true });
+    await fsp.writeFile(file, 'initial');
+    const entered = gate();
+    const resume = gate();
+    const rename = fsp.rename;
+    let count = 0;
+    t.mock.method(fsp, 'rename', async (...args: Parameters<typeof rename>) => {
+      if (args[1] === file + '.bak' && ++count === 1) {
+        entered.release();
+        await resume.done;
+      }
+      await rename(...args);
+    });
+    const a = mod.persistWrite('first-save', 'A');
+    await entered.done;
+    const b = mod.persistWrite('first-save', 'B');
+    await new Promise((resolve) => setImmediate(resolve));
+    resume.release();
+    await Promise.all([a, b]);
+    assert.equal(count, 1);
+    assert.equal(await mod.persistRead('first-save'), 'B');
+    assert.equal(await fsp.readFile(file + '.bak', 'utf8'), 'initial');
+  });
+
   it('round-trips a blob and deletes it (ENOENT on the second delete is fine)', async () => {
     await mod.persistWrite('whale-root', '{"a":1}');
     assert.equal(await mod.persistRead('whale-root'), '{"a":1}');

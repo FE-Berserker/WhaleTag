@@ -1,9 +1,8 @@
-import { useMemo } from 'react';
+import { lazy, useMemo, useState } from 'react';
 import { Box, Typography } from '@mui/material';
 import type { DirEntry } from '../../../shared/ipc-types';
 import { calendarDays, formatMonthYear, isToday, yearMonths } from '../../domain/calendar';
 import type { SubViewProps } from './types';
-import { YearHeatmap, YearTrendChart } from './YearCharts';
 
 interface YearViewProps extends SubViewProps {
   locale: string;
@@ -22,6 +21,7 @@ export function YearView({
   yearVariant,
   onSelectDate,
 }: YearViewProps) {
+  const [YearCharts] = useState(() => lazy(() => import('./YearCharts')));
   // Hooks must run unconditionally, before the heatmap early return below:
   // calling them after it violates the Rules of Hooks and crashes with
   // "Rendered more hooks than during the previous render" as soon as the user
@@ -65,18 +65,12 @@ export function YearView({
           pb: 1.5,
         }}
       >
-        <YearHeatmap
+        <YearCharts
           cursor={cursor}
           weekStartsOn={weekStartsOn}
           buckets={buckets}
           locale={locale}
           onSelectDate={onSelectDate}
-          t={data.t}
-        />
-        <YearTrendChart
-          year={cursor.getFullYear()}
-          buckets={buckets}
-          locale={locale}
           t={data.t}
         />
       </Box>

@@ -18,6 +18,7 @@ import { constants, existsSync, realpathSync, statSync, promises as fsp } from '
 import { shell } from 'electron';
 import { execFile, type ExecFileOptions } from 'child_process';
 import { nextAvailableName } from '../../shared/dedupe-name';
+import type { FileTransferResult, ImportExternalResult } from '../../shared/ipc-types';
 import { TRASH_UNAVAILABLE } from '../../shared/trash';
 import { assertNoPendingOwnership, removeSidecar, moveSidecar, copySidecar } from '../sidecar';
 import { removeThumbnail, moveThumbnail, copyThumbnail } from '../thumbnail';
@@ -26,6 +27,11 @@ import { atomicWriteBytes, atomicWriteText } from '../atomic-write';
 import { mapWithConcurrency } from '../concurrency';
 import { withLock } from '../dir-lock';
 import { hasMetaDirSegment } from '../meta-dir';
+import {
+  assertNoPendingMove, startCrossVolumeMove, captureIdentity, finishMoveCleanup, flushMetadataRetries,
+  queueTransfer, trackMetadataWork,
+} from './metadata-retry';
+import { importSidecars, type ImportedFile } from './import-sidecars';
 import { isTrashAvailable } from './trash-support';
 import {
   assertNotLocationRoot,
@@ -642,12 +648,45 @@ function assertNotOwnSubtree(sourcePath: string, destPath: string): void {
   }
 }
 
+/** The file already reached its destination. Report sidecar errors separately
+ * from replaceable caches and wait for the metadata write even if a cache fails. */
+async function finishTransfer(
+  action: 'move' | 'rename' | 'copy',
+  source: string,
+  target: string,
+  targetId: string | undefined,
+  sourceId: string | undefined,
+  sourceFileId?: string
+): Promise<FileTransferResult> {
+  const copy = action === 'copy';
+  const progress = {};
+  const [metadata, ...caches] = await Promise.allSettled([
+    copy ? copySidecar(source, target, progress) : moveSidecar(source, target, progress),
+    copy ? copyThumbnail(source, target) : moveThumbnail(source, target),
+    invalidateRecursiveScan(target),
+    ...(copy ? [] : [invalidateRecursiveScan(source)]),
+  ]);
+  if (metadata.status === 'rejected') {
+    queueTransfer(target, targetId, { kind: copy ? 'copy' : 'move', source, sourceId, sourceFileId, progress });
+    await flushMetadataRetries();
+    console.warn('[fs-write] metadata sync failed after ' + action, metadata.reason);
+  }
+  for (const cache of caches) {
+    if (cache.status === 'rejected') console.warn('[fs-write] cache update failed after ' + action, cache.reason);
+  }
+  return { metadataSynced: metadata.status === 'fulfilled' };
+}
+
 /**
  * Rename (same-directory rename OR move) - shared by the `fs:rename` IPC and
  * the MCP tools. Never overwrites an existing destination; moves the sidecar
  * + thumbnail along best-effort.
  */
-export async function renameEntry(oldPath: string, newPath: string): Promise<void> {
+export function renameEntry(oldPath: string, newPath: string): Promise<FileTransferResult> {
+  return trackMetadataWork(() => renameEntryImpl(oldPath, newPath));
+}
+
+async function renameEntryImpl(oldPath: string, newPath: string): Promise<FileTransferResult> {
   assertNotMetaDirPath(oldPath);
   assertNotMetaDirPath(newPath);
   assertWithinAllowedRoot(oldPath);
@@ -667,35 +706,46 @@ export async function renameEntry(oldPath: string, newPath: string): Promise<voi
   // Serialize check+rename per destination folder: two concurrent renames into
   // the same folder could both pass the exists check and the loser would be
   // silently replaced (the renderer batches, and MCP clients parallelize calls).
-  await withLock(path.dirname(newPath), async () => {
+  const [sourceId, sourceFileId] = await Promise.all([
+    captureIdentity(path.dirname(oldPath)), captureIdentity(oldPath),
+  ]);
+  const targetId = await withLock(path.dirname(newPath), async () => {
     // Avoid silently overwriting an existing destination.
     if (existsSync(newPath)) {
       throw new Error(`A file already exists at: ${newPath}`);
     }
     await fsp.rename(oldPath, newPath);
+    return captureIdentity(newPath);
   });
-  // Keep the sidecar in sync with the rename/move (best-effort: never fails
-  // the rename itself if the sidecar can't be moved).
-  try {
-    await Promise.all([
-      moveSidecar(oldPath, newPath),
-      moveThumbnail(oldPath, newPath),
-      invalidateRecursiveScan(oldPath),
-      invalidateRecursiveScan(newPath),
-    ]);
-  } catch (error) {
-    // The rename already succeeded; metadata sync is best-effort — but it must
-    // not be invisible. Silent tag loss is a data-integrity bug, not a log
-    // annoyance (see moveSidecar's write-before-delete ordering).
-    console.warn('[fs-write] sidecar/thumbnail sync failed after rename:', error);
-  }
+  return finishTransfer('rename', oldPath, newPath, targetId, sourceId, sourceFileId);
 }
 
 /**
  * Move an entry to an arbitrary destination (EXDEV-safe copy+delete fallback).
  * Shared by the `fs:move` IPC and the MCP tools.
  */
-export async function moveEntry(oldPath: string, newPath: string): Promise<void> {
+// Destination locks alone cannot serialize two moves of the same source
+// into different directories before the first copy has been journaled.
+const movingSources = new Set<string>();
+
+export function moveEntry(oldPath: string, newPath: string): Promise<FileTransferResult> {
+  return trackMetadataWork(async () => {
+    const key = foldPath(path.resolve(oldPath));
+    for (const pending of movingSources) {
+      if (isSameOrDescendantPath(pending, key) || isSameOrDescendantPath(key, pending)) {
+        throw new Error('Move already in progress for this source');
+      }
+    }
+    movingSources.add(key);
+    try {
+      return await moveEntryImpl(oldPath, newPath);
+    } finally {
+      movingSources.delete(key);
+    }
+  });
+}
+
+async function moveEntryImpl(oldPath: string, newPath: string): Promise<FileTransferResult> {
   assertNotMetaDirPath(oldPath);
   assertNotMetaDirPath(newPath);
   // Both ends must be inside a registered location. The renderer is untrusted
@@ -713,8 +763,13 @@ export async function moveEntry(oldPath: string, newPath: string): Promise<void>
   assertWritable(oldPath);
   assertWritable(newPath);
   if (path.dirname(oldPath) !== path.dirname(newPath)) await assertNoPendingOwnership(oldPath);
+  assertNoPendingMove(oldPath);
+  let cleanupId: string | undefined;
   // Check+move is serialized per destination folder — see renameEntry.
-  await withLock(path.dirname(newPath), async () => {
+  const [sourceId, sourceFileId] = await Promise.all([
+    captureIdentity(path.dirname(oldPath)), captureIdentity(oldPath),
+  ]);
+  const targetId = await withLock(path.dirname(newPath), async () => {
     if (existsSync(newPath)) {
       throw new Error(`A file already exists at: ${newPath}`);
     }
@@ -725,34 +780,27 @@ export async function moveEntry(oldPath: string, newPath: string): Promise<void>
       // mounts). Fall back to copy-then-delete so the source stays intact
       // until the copy is durable (merge-over-wipe, never wipe-then-merge).
       if ((e as NodeJS.ErrnoException).code !== 'EXDEV') throw e;
-      // `force: false` + `errorOnExist` keeps the merge-over-wipe guarantee:
-      // if a file appears at the destination between the pre-check and now,
-      // fail loudly rather than silently overwriting it. (`errorOnExist` is
-      // ignored while `force` is true — Node's default — so both are needed.)
-      await fsp.cp(oldPath, newPath, {
-        recursive: true,
-        force: false,
-        errorOnExist: true,
-        // Keep symlinks as written: by default `cp` resolves each link and
-        // re-creates it as an absolute path into the OLD tree, so a relative
-        // link that worked inside the folder would point at the tree that
-        // the move is about to delete.
-        verbatimSymlinks: true,
-      });
-      await fsp.rm(oldPath, { recursive: true, force: false });
+      if (!sourceId || !sourceFileId) throw new Error('Cannot verify cross-volume source identity');
+      const move = await startCrossVolumeMove(oldPath, newPath, sourceId, sourceFileId);
+      cleanupId = move.id;
+      return move.targetId;
     }
+    return captureIdentity(newPath);
   });
-  try {
-    await Promise.all([
-      moveSidecar(oldPath, newPath),
-      moveThumbnail(oldPath, newPath),
-      invalidateRecursiveScan(oldPath),
-      invalidateRecursiveScan(newPath),
-    ]);
-  } catch (error) {
-    // Best-effort, but logged: a failed sidecar move silently drops the file's
-    // tags/description. See moveSidecar's write-before-delete ordering.
-    console.warn('[fs-write] sidecar/thumbnail sync failed after move:', error);
+  if (cleanupId) {
+    const metadataSynced = await finishMoveCleanup(cleanupId, []);
+    await refreshMovedCaches(oldPath, newPath);
+    return { metadataSynced };
+  }
+  return finishTransfer('move', oldPath, newPath, targetId, sourceId, sourceFileId);
+}
+
+export async function refreshMovedCaches(source: string, target: string): Promise<void> {
+  const caches = await Promise.allSettled([
+    moveThumbnail(source, target), invalidateRecursiveScan(source), invalidateRecursiveScan(target),
+  ]);
+  for (const cache of caches) {
+    if (cache.status === 'rejected') console.warn('[fs-write] cache update failed after move', cache.reason);
   }
 }
 
@@ -760,7 +808,11 @@ export async function moveEntry(oldPath: string, newPath: string): Promise<void>
  * Copy an entry (recursive for directories), carrying sidecar + thumbnail
  * best-effort. Shared by the `fs:copy` IPC and the MCP tools.
  */
-export async function copyEntry(sourcePath: string, destPath: string): Promise<void> {
+export function copyEntry(sourcePath: string, destPath: string): Promise<FileTransferResult> {
+  return trackMetadataWork(() => copyEntryImpl(sourcePath, destPath));
+}
+
+async function copyEntryImpl(sourcePath: string, destPath: string): Promise<FileTransferResult> {
   assertNotMetaDirPath(sourcePath);
   assertNotMetaDirPath(destPath);
   // Both ends fenced — see moveEntry. A copy to an unregistered destination is
@@ -778,7 +830,8 @@ export async function copyEntry(sourcePath: string, destPath: string): Promise<v
   // Serialized check+copy per destination folder. `force: false` is what makes
   // `errorOnExist` effective (Node defaults `force` to true and would silently
   // replace a file that appeared after the pre-check).
-  await withLock(path.dirname(destPath), async () => {
+  const sourceId = await captureIdentity(sourcePath);
+  const targetId = await withLock(path.dirname(destPath), async () => {
     if (existsSync(destPath)) {
       throw new Error(`A file already exists at: ${destPath}`);
     }
@@ -789,17 +842,9 @@ export async function copyEntry(sourcePath: string, destPath: string): Promise<v
       // Keep relative symlinks relative — see moveEntry.
       verbatimSymlinks: true,
     });
+    return captureIdentity(destPath);
   });
-  try {
-    await Promise.all([
-      copySidecar(sourcePath, destPath),
-      copyThumbnail(sourcePath, destPath),
-      invalidateRecursiveScan(destPath),
-    ]);
-  } catch (error) {
-    // Best-effort, but logged — see the move path above.
-    console.warn('[fs-write] sidecar/thumbnail sync failed after copy:', error);
-  }
+  return finishTransfer('copy', sourcePath, destPath, targetId, sourceId);
 }
 
 /**
@@ -814,13 +859,17 @@ export async function copyEntry(sourcePath: string, destPath: string): Promise<v
  * Windows clipboard paths are read in main and require a native confirmation
  * before they reach this importer (docs/13 §10).
  */
-export async function importExternal(
+export function importExternal(...args: Parameters<typeof importExternalImpl>): Promise<ImportExternalResult> {
+  return trackMetadataWork(() => importExternalImpl(...args));
+}
+
+async function importExternalImpl(
   sources: string[],
   destDir: string,
   invalidate: (changedPath: string) => Promise<void> = invalidateRecursiveScan,
   formatError: (source: string, error: unknown) => string = (_source, error) =>
     error instanceof Error ? error.message : String(error)
-): Promise<{ copied: number; errors: string[]; importedPaths: string[] }> {
+): Promise<ImportExternalResult> {
   assertNotMetaDirPath(destDir);
   assertWithinAllowedRoot(destDir);
   assertWritable(destDir); // dropping files in = writing the location
@@ -873,6 +922,7 @@ export async function importExternal(
       // output until the path limit or the disk gives out. The in-app move and
       // copy paths already refuse this; the import is the one that did not.
       assertNotOwnSubtree(resolvedSource, destPath);
+      const sourceId = await captureIdentity(resolvedSource);
       await fsp.cp(resolvedSource, destPath, {
         recursive: true,
         // `force: false` is what makes `errorOnExist` effective: Node defaults
@@ -890,34 +940,33 @@ export async function importExternal(
           return relative === '' || !hasMetaDirSegment(relative);
         },
       });
+      const targetId = await captureIdentity(destPath);
       try {
-        await Promise.all([
-          copySidecar(resolvedSource, destPath),
-          copyThumbnail(resolvedSource, destPath),
-        ]);
+        await copyThumbnail(resolvedSource, destPath);
       } catch (error) {
-        // Non-critical for the copy itself, but never silent: a failed
-        // sidecar carry-over means the imported file lost its tags/notes
-        // (every other sync site in this file warns for the same reason).
-        console.warn(
-          '[fs-write] importExternal sidecar/thumbnail sync failed:',
-          source,
-          error
-        );
+        console.warn('[fs-write] importExternal thumbnail sync failed:', source, error);
       }
-      return { destPath };
+      return { source: resolvedSource, destPath, sourceId, targetId };
     } catch (e) {
       return { error: formatError(source, e) };
     }
   });
-  const importedPaths: string[] = [];
+  const imported: ImportedFile[] = [];
   const errors: string[] = [];
   for (const o of outcomes) {
     // The outcome union carries `destPath?` / `error?`, so an `in` check does
     // not narrow under strictNullChecks (both keys exist on both arms).
-    if (typeof o.destPath === 'string') importedPaths.push(o.destPath);
+    if (typeof o.destPath === 'string') imported.push(o);
     else errors.push(o.error ?? 'copy failed');
   }
+  const importedPaths = imported.map(({ destPath }) => destPath);
+  const metadataFailures: string[] = [];
+  await importSidecars(imported, ({ destPath, targetId, sourceId, source }, error, meta) => {
+    queueTransfer(destPath, targetId, { kind: 'import', source, sourceId, progress: { meta } });
+    console.warn('[fs-write] copied without metadata:', destPath, error);
+    metadataFailures.push(destPath);
+  });
+  if (metadataFailures.length) await flushMetadataRetries();
   // Every imported path has the same parent. Keep invalidateRecursiveScan's
   // changed-path contract: passing a file clears destDir itself plus ancestors;
   // passing destDir would start at its parent and miss destDir's own cache.
@@ -929,5 +978,8 @@ export async function importExternal(
       console.warn('[fs-write] importExternal recursive cache invalidation failed:', destDir, error);
     }
   }
-  return { copied: importedPaths.length, errors, importedPaths };
+  return {
+    copied: importedPaths.length, errors, importedPaths,
+    ...(metadataFailures.length ? { metadataFailures } : {}),
+  };
 }

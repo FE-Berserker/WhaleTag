@@ -8,7 +8,7 @@
 
 每个位置的 SQLite 索引位于 `<root>/.whale/index.db`。[首次写入文件索引](../src/main/index-db.ts)时若缺少 `.whale`，只在现有根目录下创建这一层。创建前与打开 SQLite 前核对元数据路径。位置本身不存在时报错，不会递归补建根目录。检查索引状态不会创建数据库。
 
-- `files` 表保存 path、name、is_dir、size、mtime、ext、tags 和可空的 identity。标签文本存在 `tags` 列。`files_fts` 以 `files` 为外部内容表。
+- `files` 表保存 path、name、is_dir、size、mtime、ext、tags、identity 与 tag_list。`tags` 是供全文检索使用的空格连接文本，`files_fts` 以 `files` 为外部内容表。[索引快照](../src/main/index-file-snapshot.ts) 对多标签或含空格的标签额外保存 JSON 数组 `tag_list`。旧库可以直接查询，写入索引时按需加列。旧行若含空格且缺少数组，仍按旧规则显示，集合编辑前需从磁盘补齐快照。
 - **文件标识**　[扫描器](../src/main/indexer.ts)用同一次大整数 `lstat` 采集文件状态和[标识](../src/main/sidecar-identity.ts)。全量与定向更新将标识纳入变更判断。同名替换即使保留大小、修改时间和标签，也会更新记录并使旧分页游标失效。旧库可直接查询，首次写入文件索引时补列。链接、缺少可靠身份或读取标签失败的条目不提供可写标识。仅高级搜索分页随结果返回标识，普通搜索与 MCP 接口不返回该字段。
 - `files_fts`:FTS5 virtual table + trigram tokenizer(filename + tags 模糊匹配)。trigram 把一段连续字符(空格也算)当成一个整体短语,所以**多词查询按空白拆词、每词一个短语、词间 AND**(`ftsWords`):`年度 报告` 命中 `2026 年度总结报告.docx`,也可以跨列命中(文件名含"年度"、标签含"报告");任一词不足 3 个字符时 trigram 拆不动,退回整句短语匹配。`fulltext_fts`(unicode61 分词)不拆,仍按整句 MATCH
 - `fulltext_fts`:FTS5 virtual table(全文 snippet)
@@ -45,7 +45,7 @@ loadExifProcessed(rootPath)                 // 查询(IPC `exif:load-processed`)
 
 **后台建好的索引自动生效**:同一个 Provider 只在位置变化时探测一次 `indexStatus`,此外它监听 `index:build` 的进度事件,收到**当前位置**的 `done` 事件、且不是自己发起的构建时,重新探测一次 `indexStatus`(同一位置重探不闪 loading)——MCP 的 `whale_build_index` 或 TaskReminder 这类后台重建完成后立即可用。别的位置的事件、以及 `fulltext:build` 的完成事件不触发重探。
 
-**侧车读失败不擦标签**:遍历时若某个目录的 `wsd.json` 读不出(损坏 / 权限),`buildIndex` 仍会返回该目录的文件,但每条带 `tagsUnreadable: true`——此时 `tags` 只有文件名里解析出的标签。`ingestFiles` 对带该标记的行**保留数据库里已有的 tags**(`ON CONFLICT ... tags=CASE WHEN @keep_tags THEN files.tags ELSE excluded.tags END`),并且不做"签名未变就跳过"的优化(partial 视图永远算不上未变)。这样一次瞬时读失败不会把位置里的标签从搜索/标签过滤里抹掉;下次读取成功时仍以侧车为准(清空标签会真正清空)。
+**侧车读失败保护**　若 `wsd.json` 因损坏或权限问题无法读取，遍历器标记 `tagsUnreadable`。全量和定向刷新都会保留已有行的 `tags` 与 `tag_list`，同时清空用于集合编辑的 `identity`。下一次成功读取时再同步标签和身份，包括真实的标签清空。
 
 **改名后的标签归属**　[索引遍历](../src/main/indexer.ts)在全量和增量扫描中按父目录合并读取文件及子目录标签。目录只使用父目录明确保存的标签，文件同时合并文件名内的标签。[待核对](./03-tagging.md#改名与标签归属)属于成功读取，旧名不带有争议的标签，允许数据库清除先前的批准状态。确认合并后对新旧两条路径请求增量刷新。同批发生大小写改名时按实际目录拼写清理旧索引。
 
@@ -97,13 +97,13 @@ loadExifProcessed(rootPath)                 // 查询(IPC `exif:load-processed`)
 
 结果在主进程拼 SQL → 返回文件 / 文件夹条目列表(名称、路径等;不含全文 snippet——snippet 只由全文搜索返回,对话框结果行也只显示名称和路径)。`text` 不足 3 字符时不走 `files_fts`(trigram 至少要 3 字符),改用 `name LIKE ? ESCAPE '\'` 的子串扫描 —— 转义符必须是单引号字面量,写成 `ESCAPE "\\"` 会被 SQLite 当标识符解析,每个 1–2 字符的查询都会抛 `no such column`。
 
-**标签过滤的两种计划(结果逐行相同)**:`files.tags` 是一整个字符串,标签条件 `(' ' || tags || ' ') LIKE '% tag %'` 只能对扫描到的每一行求值——命中稀疏时要把 20 万行的排序索引走完(实测 53 ms)。带标签的查询先看 `file_tags`([src/main/index-db.ts](../src/main/index-db.ts) 的 `tagDrive`):
+**标签过滤**　`files.tags` 的空格边界 `LIKE` 用于筛选候选行。有 `tag_list` 时，包含和排除条件都额外用 `json_each` 和 `COLLATE NOCASE` 核对数组元素，区分 `New York` 和相邻的 `New`、`York`。为减少稀疏命中时的扫描量，[index-db.ts](../src/main/index-db.ts) 的 `tagDrive` 优先评估 `file_tags` 能否缩小候选集。
 
 - 每个可查标签(非空且不含空格)用 `LIMIT N+1` 的 `count` 探测候选数,任何探测都不会读过上界。候选数不大时改为「`file_tags` 按主键取候选路径 → 逐个按主键回 `files` 查行」:`all` 取最稀有的那个标签驱动(探测上界随之收紧),`any` 要求全部标签可查且各集合之和也在上限内(重复给出的标签只算一个集合)。
 - 上限 `TAG_DRIVE_LIMIT = 4000`。驱动成本只跟候选数有关(约 0.4 µs/行),全表扫描最好情况约 0.27 µs/行、最坏走完整张表。实测(20 万行,真实 `advancedQuery`,箭头为「改动前 → 改动后」):100 候选 53 ms → 0.11 ms,2000:6.1 → 1.0 ms,4000:3.2 → 1.9 ms;超过上限的标签保持原查询,只多一次有界探测(8000 候选:1.7 → 1.9 ms)。所以上限取 4000:命中稀疏时省下最多约 50 ms,命中全排在排序索引最前面(扫描的最好情况,4000 候选约 1.1 ms)时最多慢不到 1 ms。
 - 驱动查询**保留原 WHERE 的全部条件**(含标签 LIKE 本身),候选集只需是超集:两种计划返回同一批行;`file_tags` 里残留的过期行会被 WHERE 滤掉,只有缺行才会让结果变少(触发器与 `files` 的写入在同一事务里;`files` 的写路径只有一处 upsert 和两处按路径删除,更新触发器同时盯着 `tags` 与 `path`,以后即使出现就地改路径也不会留下旧行)。写成 `path IN (子查询)` 时优化器会把它翻回 `files` 的扫描(42.8 ms,驱动写法 0.026 ms),所以用 `CROSS JOIN` 钉住循环顺序。
 - 默认顺序 `ORDER BY is_dir DESC, name, rowid` 可利用 `files_dir_name` 索引。其他排序可能需要 SQLite 临时排序。两种计划访问 `files` 的顺序不同，所有排序都以 `rowid` 收尾，确保并列组在同一位置分页。
-- 不驱动的情形:无标签;标签含空格(`"a b"` 对 LIKE 的含义是「token a 和 b 相邻」——可能是两个相邻的标签,也可能是一个带空格的标签,而 `file_tags` 只有逐 token 的行,查不了这一对;`all` 下只要另有一个可查标签即可驱动,`any` 下则必须全部可查);候选过多;标签索引建不出来。
+- 含空格的标签不能单独用 `file_tags` 驱动查询。`all` 可由其他可查标签驱动，`any` 要求全部标签都可查。无可用标签、候选过多或缺少加速表时直接查询 `files`。
 
 <a id="smart-collections"></a>
 
@@ -168,7 +168,7 @@ loadExifProcessed(rootPath)                 // 查询(IPC `exif:load-processed`)
 - **目录监听与列表缓存**在索引开关之外独立生效。[dir-watcher.ts](../src/main/dir-watcher.ts) 收到事件时先让对应父目录及其子树的[平铺名称缓存](./02-file-io.md)失效，路径缺失时覆盖整个根。广播 `fs:dirChanged` 前按父目录合并事件并标记受影响的[递归扫描缓存](./08-data-depth.md)。尚未建立索引的位置也会收到刷新。
 - **变更 → 重建**:仅当 `index:status.exists` 为真才重建(1.5s 去抖、per-root in-flight、dirty 补跑、失败按 1.5s 起翻倍到 60s 退避;退避期间持续到来的变更不把定时器重置回 1.5s 去抖);fulltext 仅当 `fulltext:has` 为真;`.whale/**` 回声过滤;Linux 无 recursive 时 per-dir 监听(上限 4096)。**监听句柄按位置的规范拼写打开**(`fs.realpathSync.native` 展开 8.3 短名与链接——`fs.watch` 报的名字相对于交给它的路径,位置用短名拼写时报回的全是长路径的尾巴、索引永远等不到自己的重建;监听表、广播的 `rootPath` 与发给索引的路径仍用配置里的拼写,见 [docs/09 §39](./09-known-issues.md))。`whenIndexSettled(rootPath, timeoutMs, kind)` 让调用方等去抖与进行中的重建结束(返回 `idle` / `timeout` / `error` / `unwatched`;上一次重建失败、只剩退避重试时为 `error`,不让人白等),`indexSyncState(rootPath, kind)` 只查不等;`kind` 为 `'files'`(默认,文件/标签索引)或 `'fulltext'`(位置内的正文索引根),两种索引各等各的,但增量正文构建要读文件清单,文件/标签索引欠着重建时 `'fulltext'` 也算未就绪。MCP 的文件/标签搜索在查询前用它,不再抢在去抖窗口内已排队的重建之前读到旧结果([docs/21 §5](./21-mcp.md))。**手动全量重建撤销失败态**:不带 `paths` 的 `index:build`(界面 Build index、MCP `whale_build_index`)与 `fulltext:build` 成功后分别调 `noteManualRebuild` / `noteManualFulltextRebuild`——清掉失败计数,并把还挂着的退避重试提前到普通去抖;`setFulltextRoots` 对不再配置全文索引的根同样清掉失败计数与退避定时器。实现见 [dir-watcher.ts](../src/main/dir-watcher.ts)。
 - **监听起不来也重试,恢复后补一次对账**：`syncWatchedRoots` 对 `startWatch` 返回空的位置(盘没挂上、共享还没连上)同样挂上重连退避(5 s 起翻倍到 5 min)——此前这种位置整个会话都不被监听,直到下次应用启动。监听恢复时(重连定时器到期,或某次位置推送自己把监听建了起来)发一次溢出标记 `''`:广播一条根级变更让列表刷新,并排一次走查重建(文件/标签索引与正文索引各走各的;没建过索引的位置只刷新列表、不写盘),因为监听不在的那段时间里没人报告过变更,而之后的一次变更只会定向重建它自己那条路径。每个位置每分钟至多补一次,反复掉线的共享不会按重试节奏反复走查;位置离开配置时取消重试与这条记录。
-- **小批量变更走定向重建**：watcher 把自上次成功重建以来 flush 出的相对路径攒进 `reIndexPaths`;`planReindex` 判定这批 ≤ 1000 条、不含溢出标记 `''`、且上一次重建没有失败时,发 `index:refreshPaths { rootPath, paths }` 而不是 `index:build`(任一条件不满足即退回全量,失败后的重试一定是全量)。MCP 的 `whale_build_index { paths }`、MCP 写工具与 GUI sidecar 写入后的刷新走同一条 op,由 [index-write-sync.ts](../src/main/index-write-sync.ts) 按真实允许根归组、过滤越界路径、每根最多 1000 条并复用同一条 per-root 串行链;sidecar 已原子落盘后,派生索引刷新失败只记录错误,不把成功的元数据写入反报为失败。worker 端 `indexer.buildTouchReport` 只列这些路径:文件 → 单条行;目录 → 以它为根走一遍(`replaced`,连同目录自身一行);已不存在 → `removed`;`node_modules` / `.git` / `.whale` 下的路径跳过;经过位置内符号链接 / junction 目录的路径不跟随、打不开的路径进 `unreadable`(与全量 walk 同一规则);`index-db.ingestTouchedPaths` 在一个事务里删掉 `removed` / `replaced` 前缀下的旧行(`unreadable` 之下的行原样保留),再按签名跳过后批量 upsert,最后重数 `files_count`。
+- **小批量变更走定向重建**：watcher 把自上次成功重建以来 flush 出的相对路径攒进 `reIndexPaths`;`planReindex` 判定这批 ≤ 1000 条、不含溢出标记 `''`、且上一次重建没有失败时,发 `index:refreshPaths { rootPath, paths }` 而不是 `index:build`(任一条件不满足即退回全量,失败后的重试一定是全量)。MCP 的 `whale_build_index { paths }`、MCP 写工具与 GUI sidecar 写入后的刷新走同一条 op,由 [index-write-sync.ts](../src/main/index-write-sync.ts) 按真实允许根归组、过滤越界路径、每根最多 1000 条并复用同一条 per-root 串行链;sidecar 已原子落盘后,派生索引刷新失败只记录错误,不把成功的元数据写入反报为失败。worker 端 `indexer.buildTouchReport` 只列这些路径:文件 → 单条行;目录 → 以它为根走一遍(`replaced`,连同目录自身一行);已不存在 → `removed`;`node_modules` / `.git` / `.whale` 下的路径跳过;经过位置内符号链接 / junction 目录的路径不跟随、打不开的路径进 `unreadable`(与全量 walk 同一规则);`ingestTouchedPaths` 用 [index-paths.ts](../src/main/index-paths.ts) 合并重叠前缀，按 `path` 主键的二进制区间查找目录及其子树，区分大小写。只删除新清单中缺失且不在 `unreadable` 下的路径，存活项按签名跳过或更新，最后重数 `files_count`。
 - **定向刷新的读取成本**：`buildTouchReport` 把同批触及的文件按父目录分组,每个目录只调一次 `readSidecars(dir, names)` 并回填同组条目的 tags(目录级读取失败仍把该组标成 `tagsUnreadable`,不丢其他目录已读出的结果);`ingestTouchedPaths` 的 prior 查询只取 `report.entries` 涉及的路径,按 `files.path` 主键 `IN` 查询、每批最多 900 个绑定变量并自动去重,不会为少量变更把整张 `files` 表 materialize 成 Map;全量 `ingestFiles` 仍用整表 prior 路径。
 - **静默失效防线**：worker 请求看门狗（`WorkerRequestTimeout`，60s / 30s / 5s）、watcher 自愈退避、走查不完整只冻结不可读子树。
 - **并发与遍历边界**　`index:build` 和 `fulltext:build` 按根目录串行。跟随文件链接，跳过链接目录。每个根目录按去重后的路径数合并系统通知，最多 8 条时等待 80 ms，更多时等待 250 ms，持续写入最多等待 1 秒。每次最多广播 500 条，余下路径在下一轮事件循环继续发送。索引重建有独立的 1.5 秒去抖和失败退避。

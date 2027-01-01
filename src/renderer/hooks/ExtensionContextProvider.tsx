@@ -528,15 +528,13 @@ export function ExtensionContextProvider({
 
   const openWithExtension = useCallback(
     async (entry: DirEntry, manifest: ExtensionManifest) => {
-      // Getting-started checklist (docs/10 §18): opening a file is a
-      // milestone no other slice records.
-      dispatch(markMilestone('open-file'));
       const tabId = makeTabId(entry.path, manifest.id);
       // Dedup: this file is already open in this extension — just focus it
       // (and bump its LRU timestamp) instead of reloading. No dirty check:
       // background tabs are kept alive, so activating one loses nothing.
       const existing = tabsRef.current.find((t) => t.id === tabId);
       if (existing) {
+        if (!existing.contentPending) dispatch(markMilestone('open-file'));
         activateTab(tabId);
         return;
       }
@@ -590,6 +588,7 @@ export function ExtensionContextProvider({
         const { content, encoding, size } = await readExtensionFileContent(entry.path);
         if (pendingOpensRef.current.get(tabId) !== token) return;
         pendingOpensRef.current.delete(tabId);
+        dispatch(markMilestone('open-file'));
         setTabs((prev) =>
           prev.map((t) =>
             t.id === tabId
@@ -654,7 +653,6 @@ export function ExtensionContextProvider({
     async (entry: DirEntry) => {
       // Directories are navigated by the tree itself; never reach here.
       if (entry.isDirectory) return;
-      dispatch(markMilestone('open-file'));
       if (isImageFile(entry.name)) {
         window.dispatchEvent(
           new CustomEvent('whale:open-lightbox', { detail: entry })
@@ -669,7 +667,7 @@ export function ExtensionContextProvider({
       if (manifest) {
         await openWithExtension(entry, manifest);
       } else {
-        await ipcApi.openNative(entry.path);
+        if (await ipcApi.openNative(entry.path) === 'opened') dispatch(markMilestone('open-file'));
       }
     },
     [dispatch, registry, userDefaults, enabledOverrides, openWithExtension]

@@ -701,7 +701,7 @@ async function main() {
         20_000,
         'renderer DOM load'
       );
-      const welcome = page.getByRole('heading', {
+      const welcome = page.getByRole('dialog', {
         name: 'Welcome to WhaleTag',
         exact: true,
       });
@@ -729,6 +729,9 @@ async function main() {
         dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [root] });
       }, fs.realpathSync(fixtureRoot));
 
+      // The first-run dialog and the underlying welcome panel share a title.
+      await page.getByTestId('first-run-skip').click();
+      await page.getByTestId('first-run-skip').waitFor({ state: 'hidden' });
       // The heading's direct parent is the WelcomePanel, distinguishing its
       // primary button from the Sidebar's identically named icon button.
       const welcomePanel = page
@@ -1843,6 +1846,11 @@ async function main() {
         await expect(compact).toHaveCount(width === 720 ? 1 : 0);
         await expect(summary).toContainText('已选择 1 项');
         await expect(summary).toBeInViewport({ ratio: 1 });
+        // The checklist and tips occupy two rows on a fresh profile. The
+        // fifth list row may be below the fold at 720x480. Scroll both
+        // namesakes into view before checking that neither label is clipped.
+        await row('Project B').scrollIntoViewIfNeeded();
+        await expect(row('Project A').getByTestId('file-row-source')).toBeInViewport({ ratio: 1 });
         await expect(row('Project B').getByTestId('file-row-source')).toBeInViewport({ ratio: 1 });
         const geometry = await poll(async () => {
           return list.evaluate((viewport) => {
@@ -2163,6 +2171,10 @@ async function main() {
       await expect(top).toHaveAttribute('title', largest);
       await expect(top.getByTestId('collection-source')).toContainText('batch');
       const more = browser.getByRole('button', { name: '继续加载', exact: true });
+      // An unchanged rescan can legitimately keep the cursor. Grow the
+      // fixture's padding so the index must commit a change, preserving
+      // the same 308 matches and their size order.
+      fs.appendFileSync(largest, Buffer.alloc(1));
       await page.evaluate((root) => window.whale.buildLocationIndex(root), fixtureRoot);
       await more.click();
       const alert = browser.getByRole('alert');

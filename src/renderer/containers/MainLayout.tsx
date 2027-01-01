@@ -30,6 +30,7 @@ import Sidebar, { SidebarActionsBar } from '-/components/Sidebar';
 import DirectoryTree from '-/components/DirectoryTree';
 import FileToolbar from '-/components/FileToolbar';
 import TitleBar from '-/components/TitleBar';
+import MetadataRetryBar from '-/components/MetadataRetryBar';
 import FileList from '-/components/FileList';
 import WelcomePanel from '-/components/WelcomePanel';
 import TipsBanner from '-/components/TipsBanner';
@@ -197,6 +198,7 @@ export default function MainLayout() {
           }}
         >
           <TitleBar />
+          <MetadataRetryBar />
           <Box
             sx={{
               flex: 1,

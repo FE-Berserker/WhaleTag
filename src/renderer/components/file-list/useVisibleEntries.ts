@@ -24,8 +24,7 @@ export interface UseVisibleEntriesOptions {
 }
 
 /**
- * The visible window over the directory entries (P2 FileList split — moved
- * verbatim out of `FileList.tsx`): the tag-filtered `visible` list, gated to
+ * The visible window over the directory entries: the filtered list, gated to
  * the minute tick only under freshness-classifying fold filters, plus the
  * O(1) path → entry / path → index lookups the cells and the perspectives
  * use instead of scanning `visible`.
@@ -58,10 +57,13 @@ export function useVisibleEntries({
     () => filterEntriesByTag(entries, tagsByName, activeTag, nowTick),
     [entries, activeTag, tagsByName, nowTick]
   );
-  // The lightbox and gallery share the same ordered playlist. Project BEFORE
-  // indexing so selection, keyboard commands, menus and tiles agree on indices.
-  const mediaEntries = useMemo(() => mediaPlaylist(filtered), [filtered]);
-  const visible = gallery ? mediaEntries : filtered;
+  // Most directories are browsed without opening a preview. Only project
+  // media on demand, once per filtered list, shared by gallery and lightbox.
+  const getMediaEntries = useMemo(() => {
+    let playlist: DirEntry[] | undefined;
+    return () => (playlist ??= mediaPlaylist(filtered));
+  }, [filtered]);
+  const visible = gallery ? getMediaEntries() : filtered;
 
   // Share one path index and avoid building it at all for a plain browsing
   // pass. Drag/drop, selection and reveal resolve against this exact array.
@@ -75,6 +77,6 @@ export function useVisibleEntries({
       return positions.get(path) ?? -1;
     };
     const resolveEntry = (path: string) => visible[entryIndex(path)] as DirEntry | undefined;
-    return { visible, resolveEntry, entryIndex, mediaEntries };
-  }, [visible, mediaEntries]);
+    return { visible, resolveEntry, entryIndex, getMediaEntries };
+  }, [visible, getMediaEntries]);
 }

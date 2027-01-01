@@ -13,6 +13,7 @@ import {
 import { foldPath } from '../path-fold';
 import { closeIndexDb } from '../index-worker-host';
 import { syncWatchedRoots } from '../dir-watcher';
+import { recoverRegisteredSampleGuides } from '../sample-guide-migration';
 import { triggerStartupMigration } from '../migrate-date-tags';
 import { typedHandle } from './typed';
 import { parseNetworkAddress, shareAddress } from '../../shared/win-share-rules';
@@ -150,6 +151,9 @@ export function registerFsRootsHandlers(): void {
       // so running it there silently did nothing (docs/09 §24). The trigger's
       // once-guard keeps later re-pushes (location add/remove) from re-running.
       void triggerStartupMigration(getAllowedRoots());
+      void recoverRegisteredSampleGuides(next).catch((error: unknown) => {
+        console.warn('[onboarding] could not check interrupted guide migrations:', error);
+      });
     }
   );
 }

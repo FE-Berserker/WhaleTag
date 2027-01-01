@@ -8,7 +8,8 @@ import type { ExecFileOptions } from 'child_process';
 import { setAllowedRoots, setProtectedDirs, setReadOnlyRoots } from '../allowed-roots';
 import { clearPickedFiles, rememberPickedFile } from '../picked-sources';
 import { CASE_INSENSITIVE_FS } from '../path-fold';
-import { readSidecarsDetailed, writeSidecar } from '../sidecar';
+import { readSidecarsDetailed, writeSidecar, writeSidecars, editDirectoryTags } from '../sidecar';
+import { initMetadataRetries } from '../services/metadata-retry';
 import { setDriveTypeQueryForTests } from '../services/trash-support';
 import { tryFileSymlink } from '../test-support/file-symlink';
 import {
@@ -28,6 +29,33 @@ import {
   zipDirectory,
   zipEntries,
 } from '../services/fs-write';
+
+describe('metadata failures after a completed file operation', () => {
+  for (const operation of [moveEntry, renameEntry, copyEntry]) {
+    it(operation.name + ' reports a failed metadata write without undoing the file', async (t) => {
+      const root = await fsp.mkdtemp(path.join(realpathSync.native(os.tmpdir()), 'whale-sync-'));
+      setAllowedRoots([root]);
+      t.after(async () => {
+        setAllowedRoots([]);
+        await fsp.rm(root, { recursive: true, force: true });
+      });
+      const source = path.join(root, 'draft.txt');
+      const dest = path.join(root, 'other');
+      const target = path.join(dest, 'final.txt');
+      await fsp.writeFile(source, 'text');
+      await writeSidecar(source, { tags: ['review'] });
+      await fsp.mkdir(path.join(dest, '.whale'), { recursive: true });
+      const damaged = path.join(dest, '.whale', 'wsd.json');
+      await fsp.writeFile(damaged, '{');
+      const result = await operation(source, target);
+      assert.equal(await fsp.readFile(target, 'utf8'), 'text');
+      assert.equal(existsSync(source), operation === copyEntry);
+      assert.equal(await fsp.readFile(damaged, 'utf8'), '{');
+      assert.match(await fsp.readFile(path.join(root, '.whale', 'wsd.json'), 'utf8'), /review/);
+      assert.equal(result.metadataSynced, false);
+    });
+  }
+});
 
 describe('B1: operations on a renamed file awaiting review', () => {
   it('preserves the original and the replacement until the owner has been confirmed', async (t) => {
@@ -54,6 +82,54 @@ describe('B1: operations on a renamed file awaiting review', () => {
     assert.deepEqual(result.sidecars, {});
     assert.equal(result.issues[0]?.kind, 'ownership');
   });
+});
+
+describe('cross-volume move', () => {
+  for (const scenario of ['stable', 'added', 'edited', 'destination changed'] as const) {
+    it(`checks both trees before removing any source (${scenario})`, async (t) => {
+      const root = await fsp.mkdtemp(path.join(realpathSync.native(os.tmpdir()), 'whale-cross-'));
+      setAllowedRoots([root]);
+      t.after(async () => {
+        setAllowedRoots([]);
+        await fsp.rm(root, { recursive: true, force: true });
+      });
+      await initMetadataRetries(path.join(root, 'profile'));
+      const src = path.join(root, 'source');
+      const dst = path.join(root, 'destination');
+      const original = path.join(src, 'nested', 'file');
+      const copied = path.join(dst, 'nested', 'file');
+      await fsp.mkdir(path.dirname(original), { recursive: true });
+      await fsp.writeFile(original, 'ABC');
+      const rename = fsp.rename;
+      t.mock.method(fsp, 'rename', async (a: string, b: string) => {
+        if (a === src && b === dst) throw Object.assign(new Error('different volume'), { code: 'EXDEV' });
+        return rename(a, b);
+      });
+      const open = fsp.open;
+      t.mock.method(fsp, 'open', async (...args: Parameters<typeof open>) => {
+        const handle = await open(...args);
+        if (args[0] === copied && args[1] === 'ax') {
+          const close = handle.close.bind(handle);
+          t.mock.method(handle, 'close', async () => {
+            await close();
+            if (scenario === 'added') await fsp.writeFile(path.join(src, 'new'), 'late');
+            if (scenario === 'edited') await fsp.writeFile(original, 'XYZ');
+            if (scenario === 'destination changed') await fsp.writeFile(copied, 'XYZ');
+          });
+        }
+        return handle;
+      });
+      if (scenario === 'stable') {
+        await moveEntry(src, dst);
+        assert.ok(!existsSync(src));
+        assert.equal(await fsp.readFile(copied, 'utf8'), 'ABC');
+      } else {
+        await assert.rejects(moveEntry(src, dst), /changed|incomplete/);
+        assert.equal(await fsp.readFile(original, 'utf8'), scenario === 'edited' ? 'XYZ' : 'ABC');
+        if (scenario === 'added') assert.equal(await fsp.readFile(path.join(src, 'new'), 'utf8'), 'late');
+      }
+    });
+  }
 });
 
 describe('fs-write createTextFile', () => {
@@ -1303,6 +1379,58 @@ describe('the .whale metadata folder is off-limits to every file operation', () 
 });
 
 describe('importExternal cache reconciliation', () => {
+  it('distinguishes failed metadata from failed copies and keeps the imported file', async (t) => {
+    const root = await fsp.mkdtemp(path.join(realpathSync.native(os.tmpdir()), 'whale-import-meta-'));
+    setAllowedRoots([root]);
+    t.after(async () => {
+      setAllowedRoots([]);
+      await fsp.rm(root, { recursive: true, force: true });
+    });
+    const from = path.join(root, 'from');
+    await fsp.mkdir(path.join(from, '.whale'), { recursive: true });
+    await fsp.writeFile(path.join(from, '.whale', 'wsd.json'), '{broken');
+    const source = path.join(from, 'a.txt');
+    await fsp.writeFile(source, 'payload');
+    const result = await importExternal([source], root);
+    assert.equal(result.copied, 1);
+    assert.deepEqual(result.errors, []);
+    assert.deepEqual(result.metadataFailures, [path.join(root, 'a.txt')]);
+    assert.equal(await fsp.readFile(result.importedPaths[0], 'utf8'), 'payload');
+    assert.equal(await fsp.readFile(path.join(from, '.whale', 'wsd.json'), 'utf8'), '{broken');
+  });
+
+  it('batches copied metadata and retains unrelated tags when stamping a workflow stage', async (t) => {
+    const root = await fsp.mkdtemp(path.join(realpathSync.native(os.tmpdir()), 'whale-drop-'));
+    setAllowedRoots([root]);
+    t.after(async () => {
+      setAllowedRoots([]);
+      await fsp.rm(root, { recursive: true, force: true });
+    });
+    const from = path.join(root, 'from');
+    await fsp.mkdir(from);
+    const files = Array.from({ length: 8 }, (_, i) => path.join(from, i + '.md'));
+    await Promise.all(files.map((file) => fsp.writeFile(file, 'hello')));
+    await writeSidecars(files.map((filePath) => ({
+      filePath, meta: { tags: ['client', 'pending'], description: 'preserved' },
+    })));
+    const reads = t.mock.method(fsp, 'readFile');
+    const writes = t.mock.method(fsp, 'rename');
+    const result = await importExternal(files, root);
+    assert.equal(result.copied, 8);
+    assert.deepEqual(result.errors, []);
+    assert.equal(reads.mock.calls.filter((call) => call.arguments[0] === path.join(from, '.whale', 'wsd.json')).length, 1);
+    assert.equal(writes.mock.calls.filter((call) => call.arguments[1] === path.join(root, '.whale', 'wsd.json')).length, 1);
+    await editDirectoryTags(result.importedPaths.map((filePath) => ({
+      filePath, add: ['review'], remove: [],
+    })), new Set(['pending', 'review']));
+    const { sidecars } = await readSidecarsDetailed(root, files.map((file) => path.basename(file)));
+    assert.equal(Object.keys(sidecars).length, 8);
+    for (const meta of Object.values(sidecars)) {
+      assert.deepEqual(meta.tags, ['client', 'review']);
+      assert.equal(meta.description, 'preserved');
+    }
+  });
+
   it('invalidates the destination once after a partly successful batch', async () => {
     const scratch = await fsp.mkdtemp(path.join(os.tmpdir(), 'whale-import-batch-'));
     const rootPath = path.join(scratch, 'location');

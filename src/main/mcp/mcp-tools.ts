@@ -438,6 +438,11 @@ function withIndexSync(sync: IndexWriteSync[]): { indexSync?: IndexWriteSync[] }
   return sync.length > 0 ? { indexSync: sync } : {};
 }
 
+/** These paths reached their destinations and must not be retried as failed files. */
+function withMetadataFailures(paths: string[]): { metadataFailures?: string[] } {
+  return paths.length ? { metadataFailures: paths } : {};
+}
+
 /** Register every tool on a (per-session) McpServer instance. */
 export function registerMcpTools(server: McpServer): void {
   // ---- discovery ----------------------------------------------------------
@@ -1205,7 +1210,7 @@ export function registerMcpTools(server: McpServer): void {
       title: 'Move files',
       description:
         'Move files/folders into a destination folder. Never overwrites (a name clash ' +
-        'fails that entry). Sidecar metadata and thumbnails move along automatically. ' +
+        'fails that entry). metadataFailures lists moved destinations whose tags or descriptions did not sync. ' +
         'Runs without user approval unless the server is read-only.',
       inputSchema: {
         paths: z.array(z.string()).min(1).max(200),
@@ -1222,13 +1227,15 @@ export function registerMcpTools(server: McpServer): void {
         const errors: { path: string; error: string }[] = [];
         let moved = 0;
         const touched: string[] = [];
+        const metadataFailures: string[] = [];
         for (const p of paths) {
           // Capture the source spelling before it disappears: index rows are
           // keyed by exact path, so the old row can only be purged by it.
           const source = casedPath(p);
           const target = path.join(destDir, path.basename(p));
           try {
-            await moveEntry(p, target);
+            const result = await moveEntry(p, target);
+            if (!result.metadataSynced) metadataFailures.push(casedPath(target));
             moved += 1;
             touched.push(source, casedPath(target));
           } catch (e) {
@@ -1236,7 +1243,7 @@ export function registerMcpTools(server: McpServer): void {
           }
         }
         const indexSync = await syncIndexAfterWrite(touched);
-        return batchResult({ moved, errors, ...withIndexSync(indexSync) }, paths.length);
+        return batchResult({ moved, errors, ...withMetadataFailures(metadataFailures), ...withIndexSync(indexSync) }, paths.length);
       } catch (e) {
         return fail('whale_move_files', e);
       }
@@ -1250,8 +1257,8 @@ export function registerMcpTools(server: McpServer): void {
       description:
         'Rename files/folders in place (same directory; use whale_move_files to move). ' +
         'Never overwrites: a name clash — including a letter-case-only change on Windows ' +
-        'or macOS — fails that entry. Sidecar metadata (tags, description) and thumbnails ' +
-        'follow automatically. Runs without user approval unless the server is read-only.',
+        'or macOS — fails that entry. metadataFailures lists renamed destinations whose ' +
+        'tags or descriptions did not sync. Runs without user approval unless the server is read-only.',
       inputSchema: {
         items: z
           .array(
@@ -1280,13 +1287,15 @@ export function registerMcpTools(server: McpServer): void {
         const results: { from: string; to: string }[] = [];
         const errors: { path: string; error: string }[] = [];
         const touched: string[] = [];
+        const metadataFailures: string[] = [];
         for (const { item, target } of plan) {
           // Capture the old spelling before it disappears: index rows are
           // keyed by exact path, so the old row can only be purged by it.
           const source = casedPath(item.path);
           try {
             if (!existsSync(item.path)) throw new Error(`No such file or folder: ${item.path}`);
-            await renameEntry(item.path, target);
+            const result = await renameEntry(item.path, target);
+            if (!result.metadataSynced) metadataFailures.push(casedPath(target));
             results.push({ from: source, to: casedPath(target) });
             touched.push(source, casedPath(target));
           } catch (e) {
@@ -1295,7 +1304,7 @@ export function registerMcpTools(server: McpServer): void {
         }
         const indexSync = await syncIndexAfterWrite(touched);
         return batchResult(
-          { renamed: results.length, results, errors, ...withIndexSync(indexSync) },
+          { renamed: results.length, results, errors, ...withMetadataFailures(metadataFailures), ...withIndexSync(indexSync) },
           items.length
         );
       } catch (e) {
@@ -1310,7 +1319,7 @@ export function registerMcpTools(server: McpServer): void {
       title: 'Copy files',
       description:
         'Copy files/folders into a destination folder (recursive). Never overwrites. ' +
-        'Sidecar metadata and thumbnails are carried along. ' +
+        'metadataFailures lists successful copies whose tags or descriptions did not sync. ' +
         'Runs without user approval unless the server is read-only.',
       inputSchema: {
         paths: z.array(z.string()).min(1).max(200),
@@ -1327,10 +1336,12 @@ export function registerMcpTools(server: McpServer): void {
         const errors: { path: string; error: string }[] = [];
         let copied = 0;
         const touched: string[] = [];
+        const metadataFailures: string[] = [];
         for (const p of paths) {
           const target = path.join(destDir, path.basename(p));
           try {
-            await copyEntry(p, target);
+            const result = await copyEntry(p, target);
+            if (!result.metadataSynced) metadataFailures.push(casedPath(target));
             copied += 1;
             touched.push(casedPath(target));
           } catch (e) {
@@ -1338,7 +1349,7 @@ export function registerMcpTools(server: McpServer): void {
           }
         }
         const indexSync = await syncIndexAfterWrite(touched);
-        return batchResult({ copied, errors, ...withIndexSync(indexSync) }, paths.length);
+        return batchResult({ copied, errors, ...withMetadataFailures(metadataFailures), ...withIndexSync(indexSync) }, paths.length);
       } catch (e) {
         return fail('whale_copy_files', e);
       }

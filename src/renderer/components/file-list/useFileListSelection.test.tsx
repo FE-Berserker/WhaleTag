@@ -89,6 +89,30 @@ function selectedNames(selection: () => FileListSelection): string[] {
 }
 
 describe('useFileListSelection — gestures', () => {
+  it('resolves a sparse selection in display order without scanning unrelated paths', () => {
+    const visible = Array.from({ length: 1000 }, (_, i) => entry(i + '.txt'));
+    const index = new Map(visible.map((item, i) => [item.path, i]));
+    const entryIndex = (path: string) => index.get(path) ?? -1;
+    let reads = 0;
+    const unrelated = visible[200];
+    visible[200] = { ...unrelated, get path() { reads++; return unrelated.path; } };
+    let selection!: FileListSelection;
+    function Scope() {
+      selection = useFileListSelection({
+        visible, entryIndex, currentDirectoryPath: '/root', ensureTrayVisible: () => undefined,
+      });
+      return null;
+    }
+    render(<Scope />);
+    act(() => selection.setSelected(() => new Set([visible[950].path, '/hidden', visible[2].path])));
+    assert.deepEqual(selection.selectedEntries, [visible[2], visible[950]]);
+    assert.equal(selection.selectAllState, 'indeterminate');
+    assert.equal(reads, 0);
+    act(() => selection.selectAll());
+    assert.equal(selection.selectedEntries.length, visible.length);
+    assert.equal(selection.selectAllState, 'checked');
+  });
+
   it('only redraws changed virtual cells and follows range, all, replace and clear', () => {
     const visible = [A, B, C];
     const entryIndex = (path: string) => visible.findIndex((e) => e.path === path);

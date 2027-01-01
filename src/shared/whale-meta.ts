@@ -292,7 +292,7 @@ export interface AggregatedSidecar {
   /** Local filesystem evidence for entries explicitly tagged by this version.
    * Kept out of SidecarMeta so IPC patches cannot supply object identities. */
   identities?: Record<string, string>;
-  /** One hashed basename → latest collection commit digest. A tag clear
+  /** One hashed basename → latest collection or retry commit digest. A tag clear
    * may leave a digest even when its sparse files entry is gone. */
   collectionCommits?: Record<string, string>;
 }

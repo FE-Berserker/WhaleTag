@@ -171,7 +171,8 @@ Calendar 的共享类型、工具条与五档周期视图位于 [src/renderer/co
 | `prefs.ts` | `PREFS_KEY_PREFIX` / `CalendarPrefs` / `loadCalendarPrefs`(localStorage,per-location) |
 | `CalendarToolbar.tsx` | 顶部工具条三段(日期导航 / grouping + range 筛选 / 视图模式 + year 变体 + PNG 导出),range 变化经 `onRangeChange` 交给宿主做 cursor 跳转 |
 | `MonthView.tsx` / `WeekView.tsx` / `TimelineView.tsx` / `AgendaView.tsx` / `YearView.tsx` | 五档周期视图;`YearView` 内含 `YearMonthTile` |
-| `YearCharts.tsx` | 年视图的 `YearHeatmap` 与 `YearTrendChart`(ECharts) |
+| `YearCharts.tsx` | 切到年视图的热力图时才加载 `YearHeatmap` 与 `YearTrendChart`。月历、周历和年历平铺都无需为此加载 ECharts。 |
+| `LunarLabel.tsx` | 仅在中文界面开启农历的月历与周历中加载 `lunar-typescript`。同一日历的日期格共用一个懒加载组件，每格按日期缓存结果。 |
 | `DayCell.tsx` | 日格：drop 目标（内部拖拽走批量日期回调）、左键空区新建、右键新建菜单；`CalendarEntryItem.tsx` 为格内条目行 |
 | `DatePickerPopover.tsx` | 跳转日期弹层 |
 

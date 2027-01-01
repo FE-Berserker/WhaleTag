@@ -86,7 +86,7 @@ export interface FileListViewProps {
   gridRowHeight: number;
   gridColumns: number;
   gridColumnWidth: number;
-  onGridResize: (width: number) => void;
+  gridViewport: { width: number; height: number } | null;
   listRef: MutableRefObject<ListImperativeAPI | null>;
   gridRef: MutableRefObject<GridImperativeAPI | null>;
   /** Customizable workflow stages for the Task perspective. */
@@ -123,7 +123,7 @@ export default function FileListView({
   gridRowHeight,
   gridColumns,
   gridColumnWidth,
-  onGridResize,
+  gridViewport,
   listRef,
   gridRef,
   stages,
@@ -242,24 +242,26 @@ export default function FileListView({
         </PerspectiveErrorBoundary>
       ) : viewMode === 'grid' ? (
         <VirtualFileViewport className="file-viewport" data-testid="view-grid">
-          <VirtualGrid
-            gridRef={gridRef}
-            style={{ width: '100%', height: '100%' }}
-            columnCount={gridColumns}
-            columnWidth={gridColumnWidth}
-            rowCount={Math.ceil(data.entries.length / gridColumns)}
-            rowHeight={gridRowHeight}
-            cellComponent={GridCell}
-            onResize={({ width }) => {
-              onGridResize(width);
-            }}
-            cellProps={{
-              ...data,
-              columnCount: gridColumns,
-              entrySize,
-              cellWidth: gridColumnWidth,
-            }}
-          />
+          {gridViewport && (
+            <VirtualGrid
+              gridRef={gridRef}
+              // Columns fit the viewport. A fractional scrollbar at non-integer
+              // display scaling must not trigger a second, horizontal scrollbar.
+              style={{ width: gridViewport.width, height: gridViewport.height, overflowX: 'hidden' }}
+              overscanCount={1}
+              columnCount={gridColumns}
+              columnWidth={gridColumnWidth}
+              rowCount={Math.ceil(data.entries.length / gridColumns)}
+              rowHeight={gridRowHeight}
+              cellComponent={GridCell}
+              cellProps={{
+                ...data,
+                columnCount: gridColumns,
+                entrySize,
+                cellWidth: gridColumnWidth,
+              }}
+            />
+          )}
         </VirtualFileViewport>
       ) : (
         <VirtualFileViewport className="file-viewport" data-testid="view-list">

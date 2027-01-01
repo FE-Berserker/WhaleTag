@@ -18,7 +18,7 @@
 ┌────────────────────────────────────────────────────┐
 │ PRELOAD (src/main/preload.ts)                       │
 │   contextBridge.exposeInMainWorld('whale', whaleApi) │
-│   122 个 invoke 通道 + 8 个事件订阅                  │
+│   129 个 invoke 通道 + 9 个事件订阅                  │
 └────────────────────────────────────────────────────┘
                        ↕ window.whale.* + 推送
 ┌────────────────────────────────────────────────────┐
@@ -71,6 +71,8 @@ folder/
 
 - **`pinUserDataToProductName()`**:`app.whenReady()` **之前** 调 `app.setPath('userData', ...)` + `app.setName(...)`,强制 `userData` 落到 `%APPDATA%/WhaleTag/`。少了这一步 `app.getPath('userData')` 会退化为 `AppData/Roaming/Electron/`,跟打包应用分两套 userData,"无法保存"的错觉根因
 - **单实例锁**:紧跟其后 `app.requestSingleInstanceLock()`;拿不到锁的第二个进程 `app.quit()` 且**不进入** `bootstrap()`,避免重复注册 IPC handler、并发写同一个 `index.db` / `wsd.json`、抢 MCP 端口;持锁实例收到 `second-instance` 就把窗口 `restore/show/focus`(窗口已销毁则重建)。锁文件在 `userData` 内,所以必须在 `pinUserDataToProductName()` 之后取
+- **跨卷移动恢复**　[文件服务](../src/main/services/fs-write.ts)在复制前将[源清单](../src/main/services/cross-volume-move.ts)写入待处理队列。在最后一个文件的数据写完前独占创建目标，保存该文件的身份和其他目标项的状态摘要。即使还没提交清理清单就退出，重启后也能用这些凭据核验归属。只有源清单时，位置授权后读取列表可核对副本完整性。只有两端身份都已记录，才能通过独立 IPC 与原生确认逐项继续清理。清理完成后同一任务转为标签同步，见 [docs/02](./02-file-io.md)。
+- **元数据重试**　主进程取得单实例锁并保护应用数据目录后，在注册 IPC 前读取[待处理队列](../src/main/services/metadata-retry-store.ts)。启动时不访问任务中的文件路径，用户重试时按本次会话的位置权限核验。队列逐项保存写入前的状态，目标元数据与提交摘要一起原子替换。确认写入后才移除任务，无法确认的项目暂停等待核对。队列写入失败后，主进程定时补存。退出前等待正在进行的文件操作和队列保存，仍有未保存的改动时在销毁窗口、停止服务前[提醒用户](../src/main/services/metadata-retry-exit.ts)，见 [docs/02](./02-file-io.md)。
 - **CSP**:`onHeadersReceived` 设 renderer CSP(`default-src 'self'; img-src 'self' https: http: data: blob: ...`;`whale-extension://` 响应跳过,见 §3)
 - **权限策略**:permission request / check 的默认拒绝、按真实用途精确放行策略在 [src/main/permissions.ts](../src/main/permissions.ts)(`createApplicationPermissionHandlers`,只 import `type { WebContents }`,可脱离 Electron 直测);main.ts 的 `configurePermissions` 只负责把它接到 `session` 上,细节见 [docs/13 §12](./13-security.md)
 - **whale-file 网关**:[src/main/protocol/whale-file.ts](../src/main/protocol/whale-file.ts) 的 `handleWhaleFileRequest` 依次过不触盘的词法闸 `assertLexicallyWithinAllowedRoot`、异步 `stat`、完整的 `assertWithinAllowedRoot`,再从磁盘按 Range 读(只认单段 `bytes=` 范围);Range 逻辑在 [protocol-range.ts](../src/main/protocol-range.ts)(`createFileRangeResponse`),统一响应头在 [whale-file-headers.ts](../src/main/whale-file-headers.ts);细节见 [docs/02 §3](./02-file-io.md)
@@ -84,7 +86,7 @@ folder/
 
 - **所有 FS 操作** = `invoke('fs:*' | 'sidecar:*' | 'thumbnail:*' | ...)`;Windows 文件剪贴板另有固定的 `clipboard:writeFiles` / `clipboard:hasFiles` / `clipboard:importFiles`,分别只接受位置内路径、返回布尔存在性,或由主进程校验系统来源、经原生确认与快照复核后直接交给既有外部导入实现
 - **主进程 → 渲染层事件**:`index:progress` / `fs:dirChanged` / `window:maximizeChange` / `app:update-*` / `app:request-flush`,preload 各自暴露 `onX(cb)` 返回 unsubscribe。**均为固定通道,不泛化整桥**
-- **redux-persist**:`persistRead/persistWrite/persistDelete` 异步 IPC,主进程 `atomicWriteText` 原子落盘(Chromium localStorage 异步 flush 在 OS 强杀 / 8s close-fallback 时会丢数据);读失败 / `.bak` / localStorage 迁移等语义见 [docs/02 §8](./02-file-io.md)
+- **redux-persist** 通过异步 IPC 读写。渲染层在恢复失败或超时时暂停保存，按顺序等待写入和回执确认。主进程按配置文件串行执行备份、原子写入和删除，详见 [docs/02 §8](./02-file-io.md)。
 
 ## 6. 状态管理
 
@@ -110,7 +112,7 @@ CurrentLocation → DirectoryContent → DirectoryTreeRefresh
 
 - `contextIsolation: true` `nodeIntegration: false` `sandbox: true`
 - 渲染层**永不**直接碰 Node,只经 `window.whale`
-- 文件 IO 的 IPC 入口在 [src/main/ipc/](../src/main/ipc/)(按域拆分:fs-read / fs-write / fs-roots / clipboard / dialogs / shell / search-index / meta / thumbnails / extensions / window / persist / win-share / app / onboarding(创建示例位置,docs/10 §18)/ mcp([src/main/mcp/ipc-mcp.ts](../src/main/mcp/ipc-mcp.ts)));`fs-roots` 在 `setAllowedRoots` 之前先经 known-roots(`acceptRootsFromRenderer`)过滤,只有用户实际选取过的目录才成为位置 root;读写**核心**在 [src/main/services/](../src/main/services/)(`fs-read.ts` / `fs-write.ts`,桌面 IPC 与 MCP 工具共用同一实现,写侧的 `assertWithinAllowedRoot` / 只读 / 自身子树守卫留在核心函数内)。通道的参数 / 返回值契约在 [ipc-types.ts](../src/shared/ipc-types.ts) 的 `IpcChannels`(122 个通道,即应用的全部 `invoke` 通道):主进程用 [typed.ts](../src/main/ipc/typed.ts) 的 `typedHandle` 注册、preload 一律用 `invokeChannel` 调用,渲染层 `WhaleApi` 的对应方法都是 `IpcInvoke<'…'>`(仍手写的只剩事件订阅、即发即弃调用,以及渲染层签名不同于线上的 `importExternalFiles` / `setUserCommandTemplates`);`ipc-contract.typecheck.ts` 在 `npm run type-check` 里钉住传错参数 / 写错返回值的反例,`typed.test.ts` 断言 `src/main` 下裸 `ipcMain.handle('…'` 的注册数为 0——新通道只能从契约表开始
+- 文件 IO 的 IPC 入口在 [src/main/ipc/](../src/main/ipc/)(按域拆分:fs-read / fs-write / fs-roots / clipboard / dialogs / shell / search-index / meta / thumbnails / extensions / window / persist / win-share / app / onboarding(创建示例位置及核对旧说明,docs/10 §18)/ mcp([src/main/mcp/ipc-mcp.ts](../src/main/mcp/ipc-mcp.ts)));`fs-roots` 在 `setAllowedRoots` 之前先经 known-roots(`acceptRootsFromRenderer`)过滤,只有用户实际选取过的目录才成为位置 root;读写**核心**在 [src/main/services/](../src/main/services/)(`fs-read.ts` / `fs-write.ts`,桌面 IPC 与 MCP 工具共用同一实现,写侧的 `assertWithinAllowedRoot` / 只读 / 自身子树守卫留在核心函数内)。通道的参数 / 返回值契约在 [ipc-types.ts](../src/shared/ipc-types.ts) 的 `IpcChannels`(129 个通道,即应用的全部 `invoke` 通道):主进程用 [typed.ts](../src/main/ipc/typed.ts) 的 `typedHandle` 注册、preload 一律用 `invokeChannel` 调用,渲染层 `WhaleApi` 的对应方法都是 `IpcInvoke<'…'>`(仍手写的只剩事件订阅、即发即弃调用,以及渲染层签名不同于线上的 `importExternalFiles` / `setUserCommandTemplates`);`ipc-contract.typecheck.ts` 在 `npm run type-check` 里钉住传错参数 / 写错返回值的反例,`typed.test.ts` 断言 `src/main` 下裸 `ipcMain.handle('…'` 的注册数为 0——新通道只能从契约表开始
 - 扩展 iframe sandbox = `allow-same-origin allow-scripts allow-modals allow-downloads`;渲染层宿主只接受 `event.source === iframe.contentWindow` **且** `event.origin === whale-extension://<extId>` 的消息(共享层 `extensionOrigin`),主进程 `will-frame-navigate` 把子 frame 钉在 `whale-extension:` / `about:` / `blob:` / `data:`
 - 外部链接走 `shell.openExternal` / 系统浏览器,不在扩展内跳转
 - Windows 文件夹共享([docs/22](./22-win-share.md))不是应用自带的网络面:主进程只在用户点「应用」时以 UAC 提权跑一段 PowerShell,把文件夹交给 Windows 自己的 SMB 服务共享(共享名 / 访问用户 / 密码),局域网访问由系统提供;WhaleTag 自身除回环地址上的本地 MCP 服务外没有任何网络监听(「添加网络位置」的计算机发现是主进程主动发起的出站 TCP 连接——本机网段各地址的 445 端口,只连不监听)

@@ -153,6 +153,17 @@ export function useFileListSelection({
       const index = entryIndex(path);
       return index < 0 ? [] : [visible[index]];
     }
+    // Sparse selections can use the shared path index. Sort only the hits
+    // into display order. For dense ranges a linear pass stays cheaper.
+    if (entryIndex && selected.size * Math.log2(selected.size + 1) < visible.length) {
+      const indices: number[] = [];
+      for (const path of selected) {
+        const index = entryIndex(path);
+        if (index >= 0) indices.push(index);
+      }
+      indices.sort((a, b) => a - b);
+      return indices.map((index) => visible[index]);
+    }
     return visible.filter((e) => selected.has(e.path));
   }, [visible, entryIndex, selectedTick]);
 

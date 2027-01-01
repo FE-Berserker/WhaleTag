@@ -20,6 +20,7 @@ import type { TFunction } from 'i18next';
 import {
   createTaggedEntryCore,
   importExternalCore,
+  stampImportedTags,
   importOutcomeNotices,
   runImportWithNotices,
 } from './IOActionsContextProvider';
@@ -63,6 +64,31 @@ function makeRecorder(): Recorder {
 }
 
 describe('importExternalCore', () => {
+  it('stamps the destination with a delta and the active workflow', async () => {
+    await stampImportedTags(['/copy'], ['review'], ['review', 'pending'], async (edits, stages, origin) => {
+      assert.equal(origin, 'file-operation');
+      assert.deepEqual(edits, [{ filePath: '/copy', add: ['review'], remove: [] }]);
+      assert.deepEqual(stages, ['review', 'pending']);
+      return [{ tags: ['project', 'review'] }];
+    });
+  });
+
+  it('reports individual tag failures without replaying successful edits', async () => {
+    let calls = 0;
+    const paths = ['/good', '/failed'];
+    const result = await importExternalCore({
+      sources: paths, destDir: '/', tagToApply: 'review',
+      importer: async () => ({ copied: 2, importedPaths: paths, errors: [], metadataFailures: ['/good'] }),
+      sidecarWriter: (items, tags) => stampImportedTags(items, tags, [], async () => {
+        calls++;
+        return [{ tags }, { error: 'disk full' }];
+      }),
+    });
+    assert.equal(calls, 1);
+    assert.deepEqual(result.tagWriteFailures, ['/failed']);
+    assert.deepEqual(result.metadataFailures, ['/good']);
+  });
+
   it('calls the importer with sources + destDir', async () => {
     const r = makeRecorder();
     r.importerResponse = {
@@ -444,6 +470,16 @@ describe('importOutcomeNotices (docs/19 P3-37: a drop is never silent)', () => {
     assert.deepEqual(
       importOutcomeNotices({ dropped: 3, copied: 1, errors: [] }, t),
       [{ message: 'importSkippedNoPath:{"count":2}', severity: 'warning' }]
+    );
+  });
+
+  it('does not count a failed metadata copy as a failed file copy', () => {
+    assert.deepEqual(
+      importOutcomeNotices({ dropped: 2, copied: 1, errors: [], metadataFailures: ['/copy'] }, t),
+      [
+        { message: 'importMetadataFailed:{"failed":1}', severity: 'warning' },
+        { message: 'importSkippedNoPath:{"count":1}', severity: 'warning' },
+      ]
     );
   });
 

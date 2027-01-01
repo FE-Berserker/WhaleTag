@@ -1,7 +1,7 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useTheme } from '@mui/material/styles';
-import { Box, Snackbar, Typography } from '@mui/material';
+import { Box, CircularProgress, Snackbar, Typography } from '@mui/material';
 import { useSelector } from 'react-redux';
 
 import type { DirEntry } from '../../shared/ipc-types';
@@ -84,6 +84,10 @@ export default function CalendarView({ data }: CalendarViewProps) {
   // H.24 P2-6: lunar labels are opt-in (settings) AND zh-locale-only.
   const showLunar = useSelector((s: RootState) => s.settings?.showLunar ?? false);
   const showLunarLabel = showLunar && locale.toLowerCase().startsWith('zh');
+
+  // Share one lazy type across all day cells. A view retry remounts this
+  // owner and therefore also clears any rejected chunk import.
+  const [LunarLabel] = useState(() => lazy(() => import('./calendar/LunarLabel')));
 
   // H.24 P2-4: PNG export of the calendar body (not the toolbar). modern-screenshot
   // turns the DOM subtree into a PNG; useImageExport handles save/save-as/clipboard.
@@ -378,64 +382,66 @@ export default function CalendarView({ data }: CalendarViewProps) {
       ) : null}
 
       {/* Body */}
-      {viewMode === 'month' ? (
-        <MonthView
-          cursor={cursor}
-          weekStartsOn={weekStartsOn}
-          labels={labels}
-          buckets={buckets}
-          data={data}
-          entryTimeLabel={entryTimeLabel}
-          showLunar={showLunarLabel}
-          onOpenCalendarMenu={setCalMenu}
-        />
-      ) : viewMode === 'week' ? (
-        <WeekView
-          cursor={cursor}
-          weekStartsOn={weekStartsOn}
-          labels={labels}
-          buckets={buckets}
-          data={data}
-          entryTimeLabel={entryTimeLabel}
-          showLunar={showLunarLabel}
-          onOpenCalendarMenu={setCalMenu}
-        />
-      ) : viewMode === 'agenda' ? (
-        <AgendaView
-          buckets={buckets}
-          locale={locale}
-          data={data}
-          entryTimeLabel={entryTimeLabel}
-          onOpenCalendarMenu={setCalMenu}
-        />
-      ) : viewMode === 'week-timeline' ? (
-        <TimelineView
-          cursor={cursor}
-          weekStartsOn={weekStartsOn}
-          labels={labels}
-          hourBuckets={hourBuckets}
-          data={data}
-          entryTimeLabel={entryTimeLabel}
-          onOpenCalendarMenu={setCalMenu}
-        />
-      ) : (
-        <YearView
-          cursor={cursor}
-          weekStartsOn={weekStartsOn}
-          buckets={buckets}
-          locale={locale}
-          data={data}
-          yearVariant={yearVariant}
-          onSelectMonth={(month) => {
-            setCursor(startOfDay(month));
-            setViewMode('month');
-          }}
-          onSelectDate={(d) => {
-            setCursor(startOfDay(d));
-            setViewMode('month');
-          }}
-        />
-      )}
+      <Suspense fallback={<CircularProgress size={20} />}>
+        {viewMode === 'month' ? (
+          <MonthView
+            cursor={cursor}
+            weekStartsOn={weekStartsOn}
+            labels={labels}
+            buckets={buckets}
+            data={data}
+            entryTimeLabel={entryTimeLabel}
+            LunarLabel={showLunarLabel ? LunarLabel : undefined}
+            onOpenCalendarMenu={setCalMenu}
+          />
+        ) : viewMode === 'week' ? (
+          <WeekView
+            cursor={cursor}
+            weekStartsOn={weekStartsOn}
+            labels={labels}
+            buckets={buckets}
+            data={data}
+            entryTimeLabel={entryTimeLabel}
+            LunarLabel={showLunarLabel ? LunarLabel : undefined}
+            onOpenCalendarMenu={setCalMenu}
+          />
+        ) : viewMode === 'agenda' ? (
+          <AgendaView
+            buckets={buckets}
+            locale={locale}
+            data={data}
+            entryTimeLabel={entryTimeLabel}
+            onOpenCalendarMenu={setCalMenu}
+          />
+        ) : viewMode === 'week-timeline' ? (
+          <TimelineView
+            cursor={cursor}
+            weekStartsOn={weekStartsOn}
+            labels={labels}
+            hourBuckets={hourBuckets}
+            data={data}
+            entryTimeLabel={entryTimeLabel}
+            onOpenCalendarMenu={setCalMenu}
+          />
+        ) : (
+          <YearView
+            cursor={cursor}
+            weekStartsOn={weekStartsOn}
+            buckets={buckets}
+            locale={locale}
+            data={data}
+            yearVariant={yearVariant}
+            onSelectMonth={(month) => {
+              setCursor(startOfDay(month));
+              setViewMode('month');
+            }}
+            onSelectDate={(d) => {
+              setCursor(startOfDay(d));
+              setViewMode('month');
+            }}
+          />
+        )}
+      </Suspense>
 
       </Box>
 

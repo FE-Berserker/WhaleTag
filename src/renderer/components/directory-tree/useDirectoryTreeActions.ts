@@ -5,6 +5,7 @@ import type { WhaleLocation } from '../../../shared/ipc-types';
 import type { ConfirmRequest } from '-/components/ConfirmDialogProvider';
 import type { IOActionOptions } from '-/hooks/IOActionsContextProvider';
 import { ipcApi } from '-/services/ipc-api';
+import { notifyTransferResult } from '-/services/transfer-notice';
 import {
   basename,
   isSameOrDescendant,
@@ -175,7 +176,8 @@ export function useDirectoryTreeActions({
     try {
       const parent = await ipcApi.parentDir(dirPath);
       const newPath = joinPath(parent, newName);
-      await ipcApi.rename(dirPath, newPath);
+      const result = await ipcApi.rename(dirPath, newPath);
+      notifyTransferResult(result, newName, t);
       // Renaming the folder the file list is standing in (or one above it)
       // must not leave the main area on the dead path: follow the rename.
       if (
