@@ -66,7 +66,7 @@ type ThumbKind = 'image' | 'svg' | 'video' | 'pdf' | 'font';
 
 - 列表和网格通过 [thumbnail-viewport.ts](../src/renderer/services/thumbnail-viewport.ts) 按滚动容器测量已挂载的单元格，合并同批变化。容器高度在注册时读取，后续由 `ResizeObserver` 更新，滚动时只读取一次滚动位置来计算方向和位移。优先处理可见项，沿滚动方向预取 200 px 内的内容。单次移动达到半屏时取消过时的排队请求，在动画帧核对滚动位置后处理落点。其他视图使用 [共享 IntersectionObserver](../src/renderer/services/thumb-visibility.ts)。
 - [加载队列](../src/renderer/services/thumb-load-queue.ts) 有 4 个通用并发位置，另有 2 个供视口内位图使用。预取只在队列空闲时启动，最多 1 个。同一键的待处理任务可提升优先级。[thumbnail-requests.ts](../src/renderer/services/thumbnail-requests.ts) 让网格、属性栏等同时需要相同缩略图的组件共用排队和进行中的请求。任一使用者可见就以可见优先级排队。最后一个使用者离开时才取消排队。已经发出的 IPC 可供快速返回的组件复用，结果只交给仍在等待的组件。
-- 每个文件只调用一次 `thumbnail:get`。主进程依据源文件时间和大小检查缓存，同一会话内可发现带更早时间戳的替换。首次读磁盘时用缩略图时间与源文件时间比较。生成时直接返回原子提交的 JPEG 字节。缓存读取有 500 条 data URL 的内存上限。
+- 同一缓存键的排队或进行中请求共用一次 `thumbnail:get`。退出队列、加载失败后重试或源文件变化时可再次请求。主进程检查时间与大小，命中时复用缓存，生成时返回提交的 JPEG 数据。内存中读取缩略图的 LRU 最多保留 500 项。
 - `thumbCache` 的[缓存键](../src/renderer/services/thumb-key.ts)包含路径、修改时间和文件大小。预览中尚未读到真实属性的条目不会写入共享缓存。复用行只显示当前键的结果，未命中时显示占位。
 - 加载/解码失败会 catch 并回退类型或文件夹图标，不产生 unhandled rejection；失败结果不写 `thumbCache`，之后重新进入视口仍可重试
 
@@ -108,8 +108,7 @@ type ThumbKind = 'image' | 'svg' | 'video' | 'pdf' | 'font';
 
 ## 6. 缓存与生命周期
 
-- 已生成的缩略图命中缓存,无重新生成的闪烁
-- 文件 delete / rename / move / copy → 对应 `.whale/thumbs/<basename>.jpg` 跟随清理
+- 缓存有效时复用已有预览。删除、改名、移动和复制文件时，[文件服务](../src/main/services/fs-write.ts)尝试清理、移动或复制对应缩略图。缩略图属于可重建缓存。
 - 同一文件并发只生成一次(in-flight 去重)
 - 单个文件生成失败不影响其它
 

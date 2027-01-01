@@ -34,7 +34,16 @@
 
 读不变、只拒写:sidecar / 目录元数据 / 标签库的读取照旧(把 `.whale` 挪到别处的极少见布局下标签仍然看得见)。索引库与递归扫描缓存是派生数据,经链接的一律当"不存在":`indexStatus` 返回 `exists: false` 并带 `error`,dir-watcher 因此不重建、也不进退避重试([docs/04](./04-search-index.md) §10)。缩略图与递归缓存的自动生成静默跳过;用户显式的设置目录缩略图 / 背景则响亮拒绝。清理类操作(`removeThumbnail`、`clearFolderThumbnail`、`invalidateRecursiveScan`、`cleanupRevisionsForLocation`)经链接不删——递归 `rm` 会删到被指向目录里的同名文件。`backupRevision` 同样拒绝,所以 `.whale` 被重定向时内置编辑器存不了盘(与恢复的既有取舍一致)。MCP 的 `whale_build_index` 在遍历之前就拒绝,`whale_roots` 把 `error` 解释成"索引不可用"而不是"未建索引"([docs/21](./21-mcp.md) §5)。
 
-读取入口也遵守同一位置边界：`fs:readTextFile` / `fs:readFileBase64` / `fs:listDirectory` / `fs:directorySnapshot` / `fs:directoryChanges` / `fs:listDirectoryRecursive` / `folderMeta:read` 都过 `assertWithinAllowedRoot`——目录枚举同样能揭示位置外路径，递归扫描还会写 `<dir>/.whale/` 缓存，所以不能只防"读内容"；不提供无校验的 `fs:pathExists` 一类通道。目录缩略图与背景加载都会校验目录（缩略图缺图时可能自动生成并写 `.whale`），设置/清除目录缩略图与背景会校验目标目录并拒绝只读位置；source 图片由原生对话框选出、可以位于位置外，但主进程只认**自己刚交出去的那个路径**：对话框处理器在返回前用 [picked-sources.ts](../src/main/picked-sources.ts) 的 `rememberPickedFile` 记一条十分钟内有效且绑定 `image-source` / `image-export` / `text-export` 用途的凭据（错误用途的通道既不能消费也不能升级它），`setFolderThumbnail` / `setFolderBackground` 用 `isPickedFile` 消费它（一次性），渲染层自报的路径一律 `Refused: image source was not picked by the user`。"图片另存"同理：`dialog:saveImage` 选中的位置外路径授权 `fs:writeBinaryFile` 写入恰好一次，其余位置外写入照旧被拒;选中的路径本身仍过 `assertWritableResolved`,途中经 junction 落进只读位置的一律拒绝(见本节开头)。知识图谱 JSON 导出采用同一授权模型：`dialog:saveText` 只返回 `.json` 目标并授权 `fs:writeTextFile` 原子写入恰好一次（没填扩展名、或名字只以一个句点结尾时会补成 `.json`）；取消、错误扩展、`.whale`、未授权越界与只读目标均在写盘前拒绝。应用自身的数据目录（`<userData>`，由 `setProtectedDirs` 登记）对另存通道同样关闭：`dialog:saveImage` / `dialog:saveText` 在弹出前就用 `assertNotProtectedDir` 拒绝指向它的 `defaultPath`——否则系统提示框会让用户"确认覆盖"自己的位置信任记录或持久化状态；用户在对话框里另行导航进去时，`fs:writeTextFile` / `fs:writeBinaryFile` 的授权分支同样拒绝，因为该分支跳过了 `assertWithinAllowedRoot`，这一检查落在解析后的导出目标上（经 junction 进入也算）。文本与图片导出还会 realpath 目标父目录，防止 junction 把词法上普通的导出路径重定向进 `.whale` 或数据目录；`atomicWrite` 在临时文件落盘后的同步 `beforePublish` 中再检一次，失败会清理临时文件并保留旧目标。单文件缩略图(`thumbnail:get`：缓存命中直接返回，否则生成后再返回——单条 IPC，省去各自都要重跑一遍校验的两次往返)同样先校验文件路径；`fs:zipEntries` 的归档目标也校验(名字是渲染层拼的用户输入，`..\..\x.zip` 不得越界)，`fs:zipDirectory` 的目标由主进程从源路径推导、保持豁免。调系统 `zip` 时以 `-` 开头的源名一律传成 `./-name`——直接传 `-name` 会被 zip 当成命令行选项(option injection)。`index:query` / `index:advanced` / `index:advancedPage` / `index:tags` / `index:status` / `fulltext:search` / `fulltext:has` 均在访问索引前校验 root。侧车批量读（`sidecar:readManyDetailed` / `sidecar:directorySnapshot` / `sidecar:readForPathsDetailed`）同样校验——目录参数过 `assertWithinAllowedRoot`，路径列表逐个先过不触盘的词法校验，再按父目录去重、每个目录各做一次 realpath 校验（递归视图一次可读上万条路径，而真正的边界是目录：这批读取只会打开 `<dir>/.whale/` 下的文件），任一路径越界整批拒绝。
+**派生路径与导出授权**
+
+| 入口 | 校验 |
+|---|---|
+| 读取与列目录 | 文件、目录快照、递归扫描及目录元数据均限制在已授权位置内。批量读取先逐条做词法校验，再校验去重后的父目录，越界时拒绝整批。 |
+| 缩略图与背景 | 加载先校验条目，设置与清除还要求目标可写。外部来源必须经过原生选择框。 |
+| 另存图片与 JSON | [原生选择凭据](../src/main/picked-sources.ts)按 `image-source`、`image-export`、`text-export` 分用途，限时且一次性。JSON 只授权 `.json` 文件。原生选择不能绕过只读、元数据目录和应用数据目录限制。 |
+| 写入发布 | 再次核对目标父目录的真实路径，在临时文件发布前复查。失败时不发布该临时文件。 |
+| ZIP | [打包服务](../src/main/services/fs-write.ts)校验归档来源和目标。调用系统 zip 时防止以连字符开头的文件名被当作选项。 |
+| 搜索和索引 | 访问数据库前校验位置根。不可用的索引与未建索引分别报告。 |
 
 `fs:importExternal`(从系统拖入文件)的**源路径来自 preload,不来自页面**(渲染层能传任意字符串就等于把 `~/.ssh/id_rsa` 复制进位置再读回):[src/main/preload.ts](../src/main/preload.ts) 的 `importExternalFiles(files, destDir)` 对每个 `File` 调 `webUtils.getPathForFile`,只把真实拖入项的路径交给主进程(页面自造的 Blob 没有路径,被跳过,渲染层会提示跳过了几项);`WhaleApi` 上没有接收字符串路径的 `importExternal` / `getPathForFile`。主进程仍校验 `sources` 形状(非空字符串数组,否则 `Refused: import sources must be non-empty paths`)与**目标目录**的 `assertWithinAllowedRoot`。
 
@@ -80,7 +89,7 @@ Windows 文件剪贴板保持同一边界:[file-clipboard.ts](../src/main/ipc/fi
 `whale-file://` 协议:
 
 - 每个响应都带 `X-Content-Type-Options: nosniff` 与文档策略 CSP `default-src 'none'; style-src 'unsafe-inline'; sandbox`([whale-file-headers.ts](../src/main/whale-file-headers.ts))。这个协议只为给 `<img>` / `<video>` / `fetch()` 喂字节,不该成为页面,而渲染层 CSP 不该是唯一的一道:前者阻止文本类型被内容嗅探提升成可脚本化的文档(`mimeForPath` 按扩展名标注 `text/html` 等类型,所以缺扩展名的图片仍是 `application/octet-stream`、照常嗅探成图片显示),后者只在响应被当作文档加载时生效——届时文档无 origin、无脚本、无表单。子资源加载忽略 `sandbox` 指令,Range 逻辑([protocol-range.ts](../src/main/protocol-range.ts))不受影响
-- 特权注册含 `corsEnabled`([privileged-schemes.ts](../src/main/protocol/privileged-schemes.ts)):渲染层 `fetch('whale-file://…')`(灯箱图片的 Blob + object URL 缓存)需要它,否则 Chromium 以「Cross origin requests are only supported for protocol schemes…」直接拒绝。该授权对所有能发请求的文档生效,边界由 CSP 把关——壳页 `connect-src` 含 `whale-file:`,而扩展 baseline 与所有扩展策略的 `connect-src` 都不含([csp-policy.json](../src/extensions/shared/csp-policy.json)),所以扩展 iframe 仍不能 fetch 文件字节(只能经 postMessage 拿 data URL,见 [docs/20 §3](./20-relative-links.md))
+- 特权注册含 `corsEnabled`([privileged-schemes.ts](../src/main/protocol/privileged-schemes.ts)):渲染层 `fetch('whale-file://…')`(灯箱图片的 Blob + object URL 缓存)需要它,否则 Chromium 以「Cross origin requests are only supported for protocol schemes…」直接拒绝。该授权对所有能发请求的文档生效,边界由 CSP 把关——壳页 `connect-src` 含 `whale-file:`,而扩展 baseline 与所有扩展策略的 `connect-src` 都不含([csp-policy.json](../src/extensions/shared/csp-policy.json)),所以扩展 iframe 仍不能 fetch 文件字节(只能经 postMessage 拿 data URL,见 [文件链接与嵌入资源](./20-relative-links.md))
 
 ## 4. 扩展 iframe 沙箱
 
@@ -128,17 +137,9 @@ Windows 文件剪贴板保持同一边界:[file-clipboard.ts](../src/main/ipc/fi
 - **`spawn` + `detached` + `child.unref()`**(fire-and-forget,新终端窗口归用户);永不 `exec`。macOS 走 `osascript`,脚本字符串**先双写 `\` 再转义 `"`**(顺序反了会让命令里的反斜杠吃掉转义);终端进程 spawn 失败(`error` 事件)reject 到渲染层,不返回 `{ ok: true }` 假装启动成功。**macOS 还等真实退出码**:Automation 权限被拒 / 终端缺失 / AppleScript 报错都发生在 spawn 之后,非 0 退出 reject 并附 stderr 末尾(最多 4KB);Windows 的 `cmd /k` 窗口常驻不退出,仍只等 `spawn`。
 - **不按只读位置拒绝**:命令是用户显式 opt-in 的外部进程(可能只读分析),只保留 `assertWithinAllowedRoot` 这道基础闸。
 
-## 9. 已知不在范围
+## 9. 保护范围
 
-| 项 | 状态 | 说明 |
-|---|---|---|
-| **位置级加密**(AES-256-GCM + scrypt) | ❌ 不实现 | 主进程 `crypto:` 模块未写;只在调研阶段;生产用户没强需求 |
-| **云存储加密** | 🚫 不实现 | 云存储本身(S3 / WebDAV)不在范围 |
-| **导入 / 导出** | 🚫 不实现 | 配置 / 标签库 / 位置 JSON 备份 与 `.ts → .whale` 迁移工具均不做 |
-| **安全审计日志** | ⏳ 未做 | 用户没强需求 |
-| **应用自带的局域网文件服务** | 🚫 不实现 | 不内置 HTTP 文件服务;局域网访问由 Windows 自己的 SMB 共享提供(§14),传输与认证交给系统 |
-
-> 任何"安全加强"需求先列到对应模块文档的"已知取舍 / 遗留"或新章节,不开"未来加密"段。
+应用没有位置级加密或独立的安全审计日志。`.whale/` 中的标签、描述和索引可能包含敏感信息，访问控制依赖文件系统和共享权限。配置备份、崩溃日志与文件修订各有用途，不能替代整库备份。局域网文件共享由 Windows SMB 提供。
 
 ## 10. 读侧边界
 
@@ -168,16 +169,11 @@ Windows 文件剪贴板保持同一边界:[file-clipboard.ts](../src/main/ipc/fi
 - `exif:extractGps` / `exif:load-processed` / `exif:mark-processed-many` / `exif:clear-processed` 同样过闸（[search-index.ts](../src/main/ipc/search-index.ts)）。
 - **遗留**：扩展能力是“全有或全无”，manifest 尚无 permissions / capabilities 字段，所有内置扩展共享宿主能力面。引入第三方 / 用户扩展前，必须按 manifest 声明的能力白名单放行 `request*` 消息类型。
 
-## 11. 本地 MCP 服务器(0.5.0)
+## 11. 本地 MCP 服务器
 
-外部 AI 客户端的文件操作入口(详见 [./21-mcp.md](./21-mcp.md)):
-
-- 只监听 `127.0.0.1`,默认关闭;每个请求必须携带 Bearer token(`timingSafeEqual` 比较,设置页可再生成);token 优先经 OS 密钥库(`safeStorage`)加密落盘,无可用密钥库时回退明文并在配置里标记(`tokenStorage`),旧明文配置下次写入自动迁移;Host 头必须是回环自身(先于 401 返回 403,防 DNS rebinding)。
-- 所有工具路径过 `assertWithinAllowedRoot`;rename/move/copy 的源与目的地都必须在 roots 内(`assertBothEndsInside`),与渲染层 IPC 一致。
-- 写操作分级:sidecar 级(标签/描述)与全部文件级操作(rename/move/copy/zip/create)免审批——它们不会移除已有数据,且仍在 allowedRoots 等守卫之内;只有**删除文件(`whale_delete_files`)**与**添加位置**(`whale_add_location`,它决定免审批写入能落在哪些目录)显示原生右下角系统 Toast 并同步推送应用内弹窗,主窗口最小化、未聚焦或已关闭(应用仍运行)时请求仍可见。Windows/macOS 的 Toast 动作 0=拒绝、1=允许,**只有显式允许动作可放行**;**添加位置的 Toast 不带按钮**——路径不在 Toast 里,一键放行等于批准一个用户没见过的目录,只能在点击正文打开的详情窗口里作答(删除到回收站保留快捷按钮,永久删除另有原生确认);Toast 正文只含工具与摘要,不含路径,避免锁屏和通知中心历史泄露;点击正文仅打开非置顶详情窗口查看完整路径。**手动消除 Toast / 通知投递失败 / 关闭详情 / 加载或 preload 失败 / 渲染进程崩溃 / 60s 超时 / 拒绝一律视为拒绝**(fail-closed);Toast 转入通知中心不提前结算,60s 队列时钟仍是唯一超时依据。系统通知不可用时回退应用内弹窗,两者都不可用立即拒绝。详情窗口保持安全三件套,专用 preload 只暴露接收请求与提交作答两个方法;不可信参数经 IPC 传递并写入 `textContent`,不插值进 HTML,导航与新窗口均被拒绝。任一界面作答后同步关闭通知、详情与应用内副本,重复作答无效;只有应用窗口与当前详情窗口可调用审批作答/读取 IPC,主进程同时校验 sender 与参数类型。免审批与审批一样不绕过 allowedRoots、位置 root、只读、禁止覆盖或禁止移入自身等守卫——allowedRoots 围栏是唯一边界,审批不是文件操作的第二道防线。弹窗里展示的 `summary` 与每条 `details` 都先过 `visibleApprovalText`(控制字符与 bidi 覆盖字符换成 U+FFFD)——否则文件名里的双向覆盖符能把"允许 / 拒绝"的显示顺序翻过来。
-- 只读模式(默认开)拒绝一切变更工具;删除默认仅回收站。`whale_delete_files` 的可选 `permanent: true` 是客户端对不可恢复删除的显式请求,不是失败时的自动回退:正常 MCP 审批之外,主进程还调用 `confirmPermanentDelete` 弹出列出条目、默认取消的原生确认;任一道拒绝或取消都不删。原生确认后及每一项删除前都检查全局只读,逐项删除仍由 `deletePath` 复查 allowedRoots、位置只读、`.whale` 与位置 root;原生框只选未销毁的应用窗口作父窗口,审批详情窗口除外,没有可用窗口时独立显示。原生框中的条目名与 MCP 审批一样替换控制字符和 bidi 覆盖符。
-- JSON-RPC batch 元素数上限 32(`MAX_BATCH_ELEMENTS`,[mcp-http.ts](../src/main/mcp/mcp-http.ts)):4 MiB body 上限单独不足以阻止单请求塞入十万条小调用串行占用主线程;超限 413。
-- MCP 配置在 POSIX 上以 `0o600` 落盘(见 §12):无可用密钥库时该文件含明文 bearer token,不能让同机其他用户读到。
+- [服务与工具权限](./21-mcp.md)默认关闭、只读，开启后仅绑定回环地址。Host 和令牌都需要通过检查。令牌优先使用 `safeStorage`，环境不支持时可能保存为明文。
+- 读写服务遵守已配置位置、可写性和保护目录限制。允许写入后，建索引、改标签与描述、改名、移动、复制、打包和新建均可直接执行。删除或添加位置须经应用批准，永久删除另需原生确认。
+- [审批请求](../src/main/mcp/mcp-approval.ts)只允许队首结算。请求摘要过滤控制字符和双向覆盖字符。详情窗口使用[最小预加载桥](../src/main/mcp/mcp-approval-preload.ts)，主进程校验发送窗口及参数，避免重复作答。
 
 ## 12. 进程权限与敏感文件模式
 
@@ -206,9 +202,10 @@ Windows 文件剪贴板保持同一边界:[file-clipboard.ts](../src/main/ipc/fi
 - **载荷不可信**:主进程 `parseApplyRequest` 重新校验形状、字符集与长度(与渲染层共用 [win-share-rules.ts](../src/shared/win-share-rules.ts)),文件夹必须 `realpathSync.native` 后存在且是目录;路径还必须不是 UNC 或设备命名空间(`isNetworkOrDevicePath`,在触盘之前拒绝)——解析网络路径本身就会用当前登录身份向载荷指名的主机开一次 SMB 会话,而 Windows 只能共享本机的文件夹;提权脚本里对共享名 / 账户名再按同一套规则(字符集、保留名、尾 `$` / 尾点)校验一次——两份实现由 [scripts.test.ts](../src/main/win-share/scripts.test.ts) 的同一组测试向量锁定,并从每个要共享的文件夹向上查一遍链接(junction / symlink / 挂载点):主进程校验与 UAC 之间被换成链接的文件夹整次拒绝,什么都不改。`share:apply` 同一时刻只跑一个(`withLock`),两次应用不会交错读写共享列表。
 - **应用数据目录与系统目录不可共享**:`shares` 请求里的每个文件夹 `realpathSync.native` 之后,是应用数据目录(`setProtectedDirs` 登记的目录)、在它里面或包含它,直接拒绝(`Refused: … is or contains the app's own data folder, which may not be shared`)——否则被注入的渲染层可以用自己起的密码把 persist 存储、`known-roots.json`、`approved-command-templates.json` 整个暴露给局域网,绕过上文的保护;是或包含 Windows 目录、`Program Files` 的同样拒绝。这些都在弹 UAC 之前。
 - **只托管自己创建的东西**:共享与账户的 Description 带 `WhaleTag folder share` 标记;没有标记的同名账户不会被改密码、不会被删除;带密码的用户若撞上 Windows 里已有、且没有标记的同名账户,在非提权预检就拒绝,不弹 UAC。
-- **密码不持久保存**:只在 IPC 载荷、主进程内存、一次性临时目录(`input.json`,`finally` 整目录删除)与提权进程里存在;`win-share.json` 与 redux-persist 都不含密码。崩溃留下的临时目录(超过一小时的)在下次运行前**以及应用启动时**清理。
+- **共享密码的生命周期**　密码不写入 `win-share.json` 或 Redux。设置成功后，本次会话可在渲染层内存中保留密码供复制。主进程会临时写入 PowerShell 的 `input.json`，退出异常或清理失败可能残留。详见[临时文件清理](./22-win-share.md#credentials)。
 - **连接别人的共享,WhaleTag 不替用户存密码**:「添加网络位置」里输入的账号密码走同一条路——IPC → `CONNECT_SCRIPT` 的 `input.json`(同一套临时目录,`finally` 删除);只有用户勾选「记住账户」时才交给 **Windows 凭据管理器**保存。真正添加文件夹位置前,主进程用原生确认绑定准确的 UNC 地址,取消则不发连接,成功后才写入位置来历;因此这个通道不能被注入的渲染层用来静默扩张 allowed roots。发现局域网里的计算机只是主进程主动发起的出站 TCP 连接(本机网段各地址的 445 端口),不监听端口、不发送凭据、不猜测密码。
 - **共享说明文件不含机密**:`.whale/wss.json` 只有共享名 / 计算机名 / 地址 / 共享者 / 这个共享的访问用户名单 / 时间;按元数据目录的规则校验,经链接读到的不认。`share:listRemoteShares` / `share:connectShare` / 看板查询的入参在主进程再校验一遍(主机名、共享名、凭据长度与字符),与 `share:apply` 一样不信任渲染层;看板与五个留言通道的位置路径必须是绝对路径、不含 `.whale` 段、不是设备命名空间,且词法上落在某个配置过的位置里(§2 的 `assertLexicallyWithinAllowedRoot`)——越界的路径在 `realpath` / SMB 之前就拒绝,校验本身不会先替攻击者开一次 SMB 认证。
 - **留言与留言请求同样不信任渲染层**:[docs/22 §8](./22-win-share.md)——五个留言 IPC 在主进程重新定位位置并确认它参与共享,草稿经 `shareMessageProblem` 整体校验,@ 的账号还会对照当前共享名单,写入前做写探测;读到的留言文件逐个按 schema 校验,不合格的不显示。留言不可改写;删除走 `share:deleteMessage`,单次请求只能给当前身份写删除标记,只读共享不能删除;仍在共享名单中的作者与全部接收者都删除后才移除共享留言文件与身份标记。共享账号是本机自选身份、不是独立认证主体,恶意写用户可以切换身份或伪造 SMB 文件,因此该机制是协作语义而非抗抵赖授权边界。本机的 `share-messages.json` 只有账号名与已读 id,不含密码。
 - **已接受取舍**:① UAC 提示不显示将共享哪个文件夹,同意门就是 UAC 本身;② Windows 的「密码保护共享」、防火墙、网络发现等全局开关不碰;③ 文件夹的 NTFS 授权直接用 `icacls` 加 ACE,不做继承之外的权限整理;④ 连接别人的共享遇到 1219(本机已用别的身份连着那台计算机)时,只有用户点「断开旧会话并重试」才会断开现有会话,否则不动。
-- **已知缺口**(待修,余项登记在 [docs/19](./19-code-audit.md)「2026-12-19 全仓架构审阅」):提权脚本里的链接复查只守「要共享的文件夹」这一个方向,只做移除的方向(被移除共享的旧文件夹、授权回收)不查链接——被调包时最坏是替一个受管账户在别处撤掉授权,不会多共享出任何东西([docs/22 §9](./22-win-share.md))。同一轮审阅里的其余项已关闭:`share:connectShare` 的 `force` 不再直达脚本,主进程先用 `dialog.showMessageBox` 问一次([ipc/win-share.ts](../src/main/ipc/win-share.ts) `confirmForceConnect`:「关闭它们并连接」/「取消」,默认与 Esc 都是取消),拒绝则返回 `{ ok: false, code: 1219, cancelled: true }`、不跑 `CONNECT_SCRIPT`;apply 互斥、UAC 期间的链接调包与看板 / 留言通道的位置闸门见 docs/19 P3-20。
+- **路径置换**　[提权脚本](../src/main/win-share/scripts.ts)检查目标及其祖先目录。待共享路径出现重解析点会拒绝应用。仅撤销授权时，遇到链接会跳过该目录并记入 `skipped`，原授权可能仍在，需核对结果。
+- **连接冲突**　[主进程](../src/main/ipc/win-share.ts)处理 Windows 错误 1219 时，对强制断开旧连接另行弹出原生确认。取消或按 Esc 不执行强制连接。

@@ -4,25 +4,26 @@
 
 > `wsd.json` 聚合 sidecar、标签库、标签组、互斥家族(评分/工作流/象限/smart date/期间)、颜色三级回退、`InlineTagInput`、`tagDisplayLabel`。
 
-## 1. 存储:纯 sidecar,不做文件名嵌入
+## 1. 标签存储位置
 
-**只用 `wsd.json`**:标签、描述、颜色写在这里。**不嵌入文件名**(`name[tag1 tag2].ext` 形式),打标绝不改动文件名 / 文件夹结构,便于迁移、版本控制、同步工具不被污染。
-
-`src/shared/tags.ts` 保留 `extractTags` 的读侧兼容(识别已有 `[tag]` 文件名),**只作为读取语义,不作为写入手段**。
+- 文件的标签、颜色和描述保存在父目录的 [`.whale/wsd.json`](../src/main/sidecar.ts)。文件夹自身的标签和视角等保存在该目录的 [`.whale/wsm.json`](../src/main/folder-meta.ts)。
+- [extractTags](../src/shared/tags.ts)兼容读取文件名中已有的 `[tag]`。应用打标签时不改名。
 
 ## 2. 聚合 sidecar `.whale/wsd.json`
 
-同目录所有带元数据的文件合并到一个目录级 JSON,形如 `{ version: 1, files: { [basename]: { tags?, color?, description?, created?, modified? } } }`,key 为 basename,**稀疏存储**(`tags` 为空且 color / description / created / modified 全空的文件不占条目——只有描述、颜色或时间戳的文件同样占条目)。首次写入元数据时才创建。
+`files` 按文件名稀疏存储。只有描述、颜色或时间戳的文件也可以有条目。`identities` 用于核对文件归属，`collectionCommits` 用于判断提交是否已完成。字段定义见[共享类型](../src/shared/whale-meta.ts)。
 
 [src/main/sidecar.ts](../src/main/sidecar.ts):
 
 - `readSidecars(dir, names)` 读取聚合文件并筛选名称。发现旧经纬度字段时才复制文件映射，迁移到 `geo:` 标签并在同一次迁移中移除旧字段。可写目录在锁内重读合并，只读目录只在内存转换。
 - 平铺目录达到 512 项时，`sidecar:directorySnapshot` 通过 JSON 字符串传输文件名和读取结果。主进程每次重读 `wsd.json`。没有身份记录时，目录、请求名称和文件字节完全相同才复用健康读取结果。最多缓存一份，原始字节和两个字符串合计按 8 MiB 限制。有身份记录的目录每次重新核实对象。迁移、缺失和读取异常不写入缓存，写操作不使用该缓存。
 - `readSidecar(filePath)` 单文件读 —— 优先 wsd.json,缺失回退老 per-file `<file>.json`(搬迁兼容)
-- `readSidecardsForPaths(paths)` 按父目录分组，通过 `Promise.allSettled` 对每个目录调用一次 `readSidecarsDetailed`。聚合文件缺失时，`readAfterMiss` 按需迁移旧版逐文件元数据。
+- 跨目录读取由 `readSidecardsForPathsDetailed` 按父目录分组。每个目录分别读取，报告失败与归属问题。聚合文件缺失时按权限处理旧版逐文件记录。详见[批量读取](./08-data-depth.md)。
 - `writeSidecar`、`removeSidecar`、`moveSidecar` 和 `copySidecar` 在各自的写入目录内加锁，再读取、修改并提交。标签族、归属合并与增量计算集中在 [sidecar-tags.ts](../src/main/sidecar-tags.ts)。外部导入先按目录复制元数据，再用与普通打标相同的增量规则应用落点标签。
 - 写盘统一经 `persistWsd` → `atomicWriteJson`。写前通过 `assertRealMetaPath` 检查，拒绝链接形式的 `.whale`。`files` 为空且没有旧版逐文件元数据和提交摘要时删除 `wsd.json`。存在旧版元数据时保留空聚合，防止读回已清除的标签。只读位置或 `.whale` 为链接时，经纬度迁移仅在内存完成，保留旧版文件。
-- 智能集合写入和[文件操作后的元数据重试](./02-file-io.md)共用顶层 `collectionCommits`。重试编号带 `retry/` 前缀，与集合操作编号分开。键为按平台处理大小写后的文件名摘要，值为操作编号、文件名、对象标识与实际提交的元数据（清空时为 `null`）组成的 JSON 数组的 SHA-256 摘要。每个名称只保留最近一次集合或重试提交的摘要，清空最后一个标签也不在此字段中保留明文文件名、操作编号或标签。普通编辑使对应摘要失效，同目录其他文件的摘要保留。单独追加标签失败时，若已读到旧标签便一并保存。重试只在旧标签仍一致时替换同组互斥值，缺少原值时保留目标已有的选择。
+- 智能集合、[元数据重试](./02-file-io.md)和[旧说明标签迁移](./02-file-io.md#guide-recovery)共用 `collectionCommits`。[重试摘要](../src/main/sidecar.ts)使用 `retry/` 前缀。[旧说明迁移](../src/main/sample-guide-migration.ts)的操作编号还带有 `guide/` 前缀。每个文件名只保留最近的提交摘要。普通编辑使对应摘要失效，其他条目的摘要保留。
+- 摘要绑定操作、文件名、文件身份和实际提交的元数据。清空时用 `null` 表示空值。单独追加标签失败时，重试需要核对原值后才可替换同族互斥标签。
+
 - **写入是 patch 语义**(`writeSidecar` / `writeSidecars`):补丁里**出现**的字段才替换已存值——`tags: [...]` 整体替换标签集合;字符串字段(`color` / `description` / `created` / `modified`)给出非空值即替换,给出 `''`(或 `tags: []`)即清除;`undefined` 表示"这次没发",已存值原样保留。合并只有一份实现:[whale-meta.ts](../src/shared/whale-meta.ts) 的 `mergeSidecarPatch`,主进程落盘与渲染层内存镜像(`DirectoryContentContextProvider`)共用,所以属性面板只保存描述不会再把标签抹掉,批量写里对同一项的两次更新也依次叠加;合并后什么都不剩的条目从聚合里删除
 
 **按目录写锁**　[进程内队列](../src/main/dir-lock.ts) 先按目录排队。[跨进程锁](../src/main/sidecar-lock.ts) 在同一 `.whale` 内准备一个带唯一持有者标记的非空目录，原子改名为 `wsd.lock` 后才读取、合并并提交。打标、清空、描述更新、恢复、旧版迁移及移动和复制的目标写入共用这把锁。不同目录可并行。跨目录移动先写目标，再回到来源核对旧值，只有未变时才移除。复制来源不会因为读取创建锁或迁移旧文件。

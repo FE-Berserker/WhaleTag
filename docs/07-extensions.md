@@ -28,7 +28,7 @@ src/extensions/
 
 > 协议类型(`ExtensionManifest` / `HostMessage` / `ExtensionMessage` 等)统一在 [src/shared/extension-types.ts](../src/shared/extension-types.ts),不在 `shared/` 目录内。
 
-构建产物 = `release/app/dist/extensions/<id>/`,生成 `registry.json`(主进程读,renderer 经 `ext:getRegistry` 取)与 `csp-policy.generated.json`(每扩展已预合并的 CSP 响应头策略,主进程 `protocol.handle` 读,见 §1.5)。注册表缺失 = 合法的空安装;文件存在但读取或 `JSON.parse` 失败时主进程抛错,renderer 置错误态并 `notifyApp` 提示。
+构建产物 = `release/app/dist/extensions/<id>/`,生成 `registry.json`(主进程读,renderer 经 `ext:loadRegistry` 取)与 `csp-policy.generated.json`(每扩展已预合并的 CSP 响应头策略,主进程 `protocol.handle` 读,见 §1.5)。注册表缺失 = 合法的空安装;文件存在但读取或 `JSON.parse` 失败时主进程抛错,renderer 置错误态并 `notifyApp` 提示。
 
 **Manifest**(`ExtensionManifest`):
 
@@ -212,12 +212,7 @@ Draw.io 的本地 Link/Lightbox 会请求 `drawio-assets` 目录 URL。`extensio
 - **保存失败不拆编辑器**:`onRequestSave` 被拒(文件已被改名 / 删除、位置只读、磁盘错误)只显示一条可关闭的提示「图表保存失败,修改仍保留在编辑器中,请重试保存。」(locale `saveFailed`),画布与未保存的修改原样保留,可以再保存或另存。此前保存失败走的是与加载失败相同的 `handleError`,整个面板被换成致命错误界面,没保存的修改随之丢失。
 - 同路径 `fileContent` 带**新内容**会重载图表(外部编辑 / 文件夹监听的刷新路径);`file.force`(revision 恢复)连逐字相同的字节也重载并清 dirty,而相同字节且无 `force` 不重载——否则每次保存后的回读都会把图表重灌一遍、丢掉刚拖进来的编辑状态。
 
-**文件链接按相对路径存储**(共享的纯路径工具 [src/extensions/shared/relpath.ts](../src/extensions/shared/relpath.ts),来龙去脉见 [docs/20](./20-relative-links.md)):drawio 的 `<UserObject link="…">`(以及 drawio 自己写出的 `<mxCell link="…">`)和 excalidraw 的 `element.link` 在盘上都存成相对图表文件所在目录的 `./sub/foo.png`(一律正斜杠加 `./` 前缀,与操作系统无关);只有目标落在图表目录**之内**才转相对,需要 `..` 的、指向目录外的、外部 URL(http / mailto …)保持原样。盘符 / UNC 路径判断「在不在目录内」时不分大小写,POSIX 路径分大小写,对不上就不转、保持绝对(哪边都安全)。
-
-- drawio:加载时 `rewriteDrawioLinksToAbsolute`([drop-xml.ts](../src/extensions/drawio-editor/drop-xml.ts))把相对链接还原成绝对 `file://` URL 再交给 drawio,运行时与旧的绝对链接世界逐字节一致,宿主的点击转发(`openLinkExternally` → `openPath`)不用改;保存时 `rewriteDrawioLinksToRelative` 把目录内的绝对 `file://` 链接转回相对,老图里仍是绝对链接的打开再保存就自动迁移。重写用 `DOMParser` 按属性 `[link]` 匹配,XML 解析失败时原样返回。
-- excalidraw:场景里的 `element.link` 加载时**不**改写,保持相对;点击时 `onLinkOpen` 用 `linkToAbsolute` 就地解析成绝对路径再 `openLinkExternally`([app.tsx](../src/extensions/excalidraw-editor/app.tsx))。**每个链接都交给宿主**:此前 `http(s)` 被筛掉、留给 Excalidraw 自己 `window.open`,而扩展 iframe 的 sandbox 没有 `allow-popups`,点了外部链接毫无反应;现在 http(s) 原样转发,宿主用 `window.open` 打开,由主进程的 `setWindowOpenHandler` 交给系统浏览器。保存时 `rewriteExcalidrawJsonToRelative` 做一遍迁移(插入文件时也直接写相对链接),JSON 解析失败时原样返回、不因链接重写挡住保存。
-
-真机端到端(拖文件 → 存盘 → 移动目录 → 重开点击)尚未验证,见 docs/20 §12。
+**图表链接**　两种编辑器保存时均可将图表目录内的文件链接写成 `./…`。Draw.io 在载入时还原为绝对链接，Excalidraw 在点击时解析。图片嵌入另行处理。见[路径规则与迁移验收](./20-relative-links.md)。
 
 ## 7. 扩展 i18n 与主题
 

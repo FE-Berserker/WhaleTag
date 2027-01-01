@@ -12,33 +12,12 @@
 - **`DirectoryUIContext`(ui)** —— 只在**加载/排序/视角/尺寸/用户动作**时变。hook:`useDirectoryUI()`。
 - 合并 hook `useDirectoryContentContext()`(读两片,给 FileList / TagMetaContext 等同时要数据和 UI 的用)。
 
-```ts
-interface DirectoryContentMetaValue {
-  entries: DirEntry[];                   // 文件 + 目录混合(viewDepth 内所有可见)
-  dirs: DirEntry[];                      // 仅目录(FolderViz 重建树用)
-  tagsByName: Map<string, string[]>;     // path → tags
-  descByName: Map<string, string>;       // path → description
-  geoByName: Map<string, { lat: number; lng: number } | null>; // path → geo
-  recursiveTruncated: boolean;            // 递归扫描被 MAX_RECURSIVE_ENTRIES 截断
-  flatTruncated?: boolean;                // 平铺列表实际超过 MAX_DIRECTORY_ENTRIES
-  sidecarIssues?: SidecarIssue[];        // 损坏、读不出的 wsd.json 或待核对的标签归属
-}
-interface DirectoryUIValue {
-  loading: boolean;
-  error: string | null;
-  sort: SortState;
-  setSort: (sort: SortState) => void;
-  refresh: () => Promise<void>;          // 触发重新扫描
-  applySidecarUpdates: (updates: readonly { path: string; meta: SidecarMeta }[]) => void;
-  // 仅在调用方确认写盘成功后本地补丁；不重扫目录，也不负责失败回滚
-  viewMode: ViewMode;                    // per-folder 视角(wsm.json 覆盖 ?? 全局默认)
-  entrySize: number;                     // per-folder 网格单元边长(px)
-  setViewMode: (mode: ViewMode) => void;
-  setEntrySize: (px: number) => void;
-}
-// 合并(legacy,读两片):
-type DirectoryContentContextValue = DirectoryContentMetaValue & DirectoryUIValue;
-```
+| 状态 | 主要字段和用途 |
+|---|---|
+| `DirectoryContentMetaValue` | `entries` 与 `dirs` 为条目及子目录。`tagsByName`、`descByName`、`geoByName` 均按完整路径索引。另提供平铺与递归截断标志、元数据读取问题。 |
+| `DirectoryUIValue` | 读取状态、排序、当前视角与尺寸，以及刷新和应用已提交元数据的操作。 |
+
+类型与默认值见 [DirectoryContentContextProvider](../src/renderer/hooks/DirectoryContentContextProvider.tsx)。
 
 三个 Map 由**单趟遍历未排序 entries**产出。`entries` / `dirs` 的排序只改变显示数组；标签、描述、地理三张 Map 依赖未排序条目与 `sidecarsByPath`，因此翻转排序不会重建这些内容投影。
 
@@ -83,19 +62,15 @@ type DirectoryContentContextValue = DirectoryContentMetaValue & DirectoryUIValue
 
 发现[改名与旧名复用](./03-tagging.md#改名与标签归属)时，增量刷新立即撤下冲突旧名的元数据并完整复查。平铺和递归读取都保留同目录健康条目。已发出的本地写入稍后返回时，不得将原标签重新覆盖到待核对路径上。
 
-[src/main/ipc/meta.ts](../src/main/ipc/meta.ts) 注册 `sidecar:readForPathsDetailed` handler；入参逐个过 `assertWithinAllowedRoot`，任一路径在已配置位置之外整批拒绝。主进程 [src/main/sidecar.ts](../src/main/sidecar.ts) 的 `readSidecardsForPathsDetailed(paths)` 采用**单趟按目录读取**：
+[标签 IPC](../src/main/ipc/meta.ts) 的 `sidecar:readForPathsDetailed` 逐条检查路径是否在授权范围内，再对去重后的父目录做真实路径校验。越界请求整批拒绝。通过验证后，[读取服务](../src/main/sidecar.ts)按父目录批量处理。
 
 1. 按 `path.dirname` 分组，记录每个目录要查询的 basename。
 2. 通过 `Promise.allSettled` 对每个目录调用一次 `readSidecarsDetailed(dir, names)`；单目录失败不影响其他目录，错误进入 `issues`。
 3. 目录没有 `wsd.json` 时，[readAfterMiss](../src/main/sidecar.ts) 先检查旧版逐文件 sidecar。只有存在待迁移文件且位置可写、路径未重定向时，才取得跨进程目录锁，重读后按需合并到 `wsd.json`。只读位置或链接目录只在内存中读取，空目录不会创建 `.whale`。
 
-整个批量只走一次 IPC，并保留目录级 `wsd.json` 读取的摊销与 legacy 兼容。
-
 ## 4. IPC 注册与命名约束
 
-`readSidecardsForPathsDetailed` 定义在 `sidecar.ts`，handler 在 [src/main/ipc/meta.ts](../src/main/ipc/meta.ts) 注册，由 [src/main/ipc/index.ts](../src/main/ipc/index.ts) 调用 `registerMetaHandlers()`。新增 IPC 模块必须同步两处：在 `src/main/ipc/index.ts` 调用注册函数，并在 `src/main/ipc.test.ts` 的 `IPC_MODULE_SPECS`（每个用例前清 require 缓存的模块清单）登记。
-
-`preload.ts` 暴露的桥名是 `readSidecardsForPathsDetailed`（`cards`，沿用现有拼写，**不改名**）。主进程函数 `readSidecars` / `readSidecarsDetailed` 用 `cars`，而 `readSidecardsForPaths` / `readSidecardsForPathsDetailed` 用 `cards`；改名必须同时修改渲染层、preload、共享类型与文档。
+调用链为 [预加载桥](../src/main/preload.ts) `readSidecardsForPathsDetailed` → `sidecar:readForPathsDetailed` → [主进程](../src/main/ipc/meta.ts)同名函数。跨目录批量接口沿用 `Sidecards` 拼写，单目录接口为 `readSidecarsDetailed`。
 
 ## 5. 排序行为
 
@@ -144,4 +119,3 @@ context 暴露:
 
 - **递归扫描缓存**由 [recursive-cache.ts](../src/main/recursive-cache.ts) 管理。`.whale/index-recursive/d<深度>.json` 保存含隐藏项的扫描，`d<深度>-visible.json` 保存过滤后的扫描，均不缓存 sidecar。读取校验目录路径、修改时间和扫描时间。通过链接到达的缓存不读写，位置只读时不写缓存。
 - **缓存失效**由文件操作和 [目录监听](./04-search-index.md) 触发。监听广播前按变更所在目录更新相关祖先与深度的失效时间，丢失文件名时标记整个位置。主进程最多记录 4,096 个目录，超出后让更早的缓存全部失效。普通请求可以共享同一份在途扫描，强制刷新会跳过磁盘缓存和早先的请求。旧扫描不能覆盖新缓存，刷新失败后下次会重新扫描。
-- 不支持按文件夹覆盖深度；如确有需求，再考虑与视角、尺寸一样写入 `wsm.json`。

@@ -24,20 +24,16 @@
 
 ## 2. 索引构建 / 重建
 
-```ts
-// IPC 入口(src/main/ipc/search-index.ts → index utilityProcess)与对应的 preload API
-index:build        → buildLocationIndex(rootPath)    // 全量重建:目录遍历(目录并发 8 / 条目并发 16)
-index:refreshPaths → (无渲染层 IPC)                   // 定向重建:只重扫一批路径——dir-watcher 的小批量变更(§10)与 MCP 的 whale_build_index { paths } / 写后刷新(见 docs/21 §5)
-fulltext:build → buildFulltextIndex(rootPath)    // 全文增量重建(遍历 + 抽取,每批 100 条)
+[主进程 IPC](../src/main/ipc/search-index.ts)校验位置权限后，通过[工作进程协议](../src/main/index-protocol.ts)提交任务。
 
-// 以下是 index-db.ts 的内部函数,不是 IPC(渲染层不可见)
-ingestFiles(rootPath)                       // 增量
-insertFulltext / deleteFulltextPaths        // 增量 delta 的两半
-markFulltextInitialized(rootPath)           // 标记空索引也已完成构建
-markExifProcessed(rootPath, record)         // 单条标记已抽 GPS(只有 index worker 内部调用,没有对应 IPC)
-markExifProcessedMany(rootPath, records[])  // 批量(一个事务 + fsync)—— Mapique 抽 GPS 用(IPC `exif:mark-processed-many`)
-loadExifProcessed(rootPath)                 // 查询(IPC `exif:load-processed`)
-```
+| 任务 | 入口 | 行为 |
+|---|---|---|
+| 文件与标签 | `buildLocationIndex` → `index:build` | 遍历位置并更新文件与标签索引。 |
+| 指定路径 | `index:refreshPaths` | 由监听器、MCP 或写后同步调用，渲染层没有对应的直接入口。 |
+| 正文 | `buildFulltextIndex` → `fulltext:build` | 按增量抽取变化内容，批量更新正文索引。 |
+| EXIF | `exif:load-processed`、`exif:mark-processed-many` | 地图读取已处理记录并批量标记，单条记录写入由工作进程内部处理。 |
+
+[数据库实现](../src/main/index-db.ts)负责分批导入、删除失效正文和标记初始化状态。已完成构建但没有匹配内容的空索引与未构建的索引需要区分。
 
 `TaskReminder` 在功能启用、已配置位置且有待办阶段 tag 时先探测 `indexStatus`:已有索引直接查询,不为每次启动检查重 build;从未建过索引的位置首次检查会构建一次,保证待办提醒不依赖用户预先手动建索引。这些依赖变化后会重跑,功能关闭时不构建。
 

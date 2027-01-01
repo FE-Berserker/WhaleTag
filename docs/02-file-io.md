@@ -40,14 +40,14 @@
 
 | 操作 | 实现路径 |
 |---|---|
-| 重命名 | `fs:rename` → 先 rename 文件 / 目录;sidecar 与缩略图随后 best-effort 跟随(跨目录的 sidecar 先写目的端、再按旧值守卫删源条目),标签同步失败会通知调用方 |
+| 重命名 | `fs:rename` 先改文件或目录名称，再同步元数据与缩略图。标签同步失败单独报告。 |
 | 移动 | `fs:move` 优先使用 `rename`。遇到跨卷 `EXDEV` 时，[跨卷移动](../src/main/services/cross-volume-move.ts)先保存源清单，再独占创建副本、记录目标身份并核验两端，最后逐项清理源文件。复制中断可检查副本，清理中断可从原记录继续。待处理期间禁止重复移动同一来源、它的祖先或子项。跨卷移动没有整批回滚。 |
-| 复制 | `fs:copy` 二进制复制;sidecar 单独 follow-up 写 |
+| 复制 | `fs:copy` 检查目标冲突后复制，单独处理标签与缩略图。文件成功但标签失败时只重试元数据。 |
 | 删除 | 默认走 **`shell.trashItem`**(系统回收站);设置 `deleteToTrash: false` 走 `fs.rm` 永久删除;toast 附"打开回收站"按钮。**没有回收站的卷**先拒绝再删除:[trash-support.ts](../src/main/services/trash-support.ts) 用 `Get-CimInstance Win32_LogicalDisk` 按盘符缓存 DriveType,UNC 路径、映射网络盘(4)、可移动盘(2)与光驱(5)上 `shell.trashItem` 会**永久删除却照样报成功**,所以 `deletePath(…, true)` 在这些卷上抛 `TRASH_UNAVAILABLE`、一个字节都不动;查询失败或类型未知按"有"处理且不缓存(误判成"无"会让每次删除都变成真永久删除)。渲染层删除前先问 `fs:trashAvailable(paths)`,确认框按实际能力选文案。永久删除(`useTrash=false`)在主进程再过一道原生确认([permanent-delete.ts](../src/main/permanent-delete.ts),见 [docs/13 §7](./13-security.md)):应用内确认通过后先 `fs:confirmPermanentDelete` 登记,`fs:delete` 才不弹框;没有回收站的卷上不弹应用内框,直接由主进程弹原生"永久删除"确认。MCP 的 `whale_delete_files` 默认同样只回收站;只有客户端显式传 `permanent: true`,且 MCP 审批与主进程列出条目的原生"永久删除"确认都通过后,才走 `fs.rm`,取消任一道都不删。非 Windows 平台恒视为可用 |
 | 打包 | `zipEntries` → Windows 用 PowerShell `Compress-Archive`,其余平台 `zip -r`(未安装时退回 `python3` + 内置 `zipfile`,布局相同、空目录不入包);POSIX 从**所有源的最近公共父目录**(`commonParentDir`)执行,多选跨目录时条目仍保留相对路径。三种外部进程统一 `timeout=120s`、`killSignal=SIGKILL`、`maxBuffer=1MiB`,超时 / 失败直接上抛,错误不回显整段 argv 与源路径。OS 工具先写目标旁唯一 `.tmp-….zip` staging,完整成功后以**不覆盖**方式发布(`copyFile` + `COPYFILE_EXCL`;`rename` 会静默替换 120 秒窗口内新出现的同名文件),失败清理 staging,不留阻断同名重试的半个 ZIP;多选撞名报"已存在",整文件夹打包自动改用下一个空闲名。**不跟随越界链接**:`Compress-Archive` / `zip -r` 会把符号链接 / junction 指向的内容打进归档,而 `assertWithinAllowedRoot` 只校验链接自身的路径——打包前 [fs-write.ts](../src/main/services/fs-write.ts) 的 `assertNoEscapingLinks` 递归 `lstat` 全部源,目标在位置之外、或指回自己的文件夹树(会让遍历无限展开)的链接让整个打包在外部工具启动前拒绝;指向位置内的链接与悬空链接照常处理 |
 | 新建 | `createTextFile` / `createDirectory` —— **不覆盖已有**(不可变偏好);文本创建用 `writeFile(..., { flag: 'wx' })` 原子拒绝已存在目标,不靠 `existsSync` 预检查;`createDirectory` 先逐级补齐父目录,再对末一级用不带 `recursive` 的 `mkdir`:已存在即报 `File already exists: <路径>`(此前静默当作成功,带标签新建同名文件夹时会把标签写进**已有**文件夹的 sidecar) |
 | 打开 | 优先内置扩展(dispatch 选 `selectExtension`);无匹配走 `shell.openPath`;程序 / 脚本 / 安装包 / 快捷方式(exe、bat、cmd、msi、ps1、js、lnk、url…,按扩展名 + Windows `PATHEXT` + 尾随点空格 / ADS 伪装判定,见 [executable-launch.ts](../src/main/executable-launch.ts))先弹原生确认框,取消返回 `cancelled`，`shell.openPath` 成功返回 `opened`，打开失败抛错 |
-| 从外部拖入 | `importExternalFiles(files, destDir)`:preload 用 `webUtils.getPathForFile` 取真实拖入项的路径,页面不能传字符串源路径;目标目录过 `assertWithinAllowedRoot`,同名不覆盖:同名项经 [`nextAvailableName`](../src/shared/dedupe-name.ts) 自动改名为 `名字 (n).扩展名`,每个主进程批次的复制并发上限 4;渲染层首批固定为 8 个拖入项,后续批量随已处理数递增,兼顾早期可见反馈与目标目录去重快照的扫描次数;每批完成就更新进度并刷新,不再等数百项全部复制完才有反馈;没有路径的拖入项在 preload 被跳过,渲染层按拖入数与结果数之差提示跳过了几项([docs/10](./10-ui.md))。去重按平台的大小写规则比较(`CASE_INSENSITIVE_FS`):大小写只差一点的同名项同样得到 ` (n)` 后缀(此前被当成两个名字,复制时才撞上已有文件而报错)。**源不得是目标目录自身或其子树**(`assertNotOwnSubtree`):把文件夹拖进自己(或自己的下级)会在复制前整项报错,同批其余项照常导入——此前会递归复制到磁盘 / 路径耗尽 |
+| 从外部拖入 | 预加载脚本用 `webUtils.getPathForFile` 提取路径。导入按批更新进度，提示无法取得路径的项。目标目录需可写，同名时用 [nextAvailableName](../src/shared/dedupe-name.ts) 生成新名称。禁止把目录复制到自身或子目录。 |
 
 **文件已到位，标签同步失败**　`fs:rename`、`fs:move` 和 `fs:copy` 在文件操作失败时抛错。文件操作完成后，[主进程](../src/main/services/fs-write.ts) 等待 sidecar 和缓存更新分别结束，返回 `metadataSynced` 标记。值为 `false` 时，[界面](../src/renderer/services/transfer-notice.ts) 显示带目标名称的警告，仍按实际文件位置刷新列表、目录树和已打开的标签页。单独的缩略图或扫描缓存错误只记日志。
 
@@ -108,7 +108,10 @@
 - `readFileBase64`:Main 用 `Buffer.toString('base64')` 一次编码,供扩展嵌图;避免 Renderer 对大 `Uint8Array` 逐字节转字符串。入口同样过 `assertWithinAllowedRoot`
 - `readFile` / `readTextFile` / `readFileBase64` 仍是**无统一字节上限的整文件读取**:合法大 TIFF / 图片与任意扩展二进制都依赖这条兼容路径,不能用一个武断的小阈值把它们一并拒绝。超大日志应使用 `openNative`;大小限制由具体消费者定义(例如 MCP 文本 16 MiB、全文 PDF 128 MiB),不在这里假装有全局流式保护
 
-**`whale-file://` 文件流协议**:渲染层的 `<img>` / `<video>` / `fetch()` 取文件内容不走 `fs:readFileBase64` 的 base64 往返,而由 [protocol/whale-file.ts](../src/main/protocol/whale-file.ts) 的 `handleWhaleFileRequest`(`registerWhaleFileProtocol` 接到 `protocol.handle('whale-file')` 上)直接以流响应。URL 解码失败回 400;随后**先过不触盘的词法闸** `assertLexicallyWithinAllowedRoot`,再异步 `stat`(只服务普通文件,否则 404;先异步 stat 是为了让不可达的 SMB 共享或卡住的设备节点不会把主线程冻结数秒),最后过完整的 `assertWithinAllowedRoot`(解析 symlink,指向位置外的链接同样被拒);错误消息以 `Refused` 开头时回 403,其余 404。支持单段 `Range: bytes=START-END` / `bytes=START-`(回 206 + `Content-Range` + `Accept-Ranges`),后缀范围、多段范围、越界或格式非法一律回退完整的 200(与 nginx 一致);Node 的 `createReadStream` 经 [protocol-range.ts](../src/main/protocol-range.ts) 适配成带背压、可取消的 Web Stream。MIME 由 [extension-protocol.ts](../src/main/extension-protocol.ts) 的 `mimeForPath` 按扩展名给出(未知为 `application/octet-stream`);每个响应统一带 `Cache-Control: no-cache`、`X-Content-Type-Options: nosniff` 与 `sandbox` CSP([whale-file-headers.ts](../src/main/whale-file-headers.ts)),这样位置里的 HTML / SVG 即使被当作文档加载也不能在同源下执行脚本。协议以 `standard + secure + supportFetchAPI + stream + corsEnabled` 注册([privileged-schemes.ts](../src/main/protocol/privileged-schemes.ts)):`corsEnabled` 是渲染层 `fetch('whale-file://…')`(灯箱图片的 Blob + object URL 缓存)能跨源读取的必要条件;扩展 iframe 仍被自己的 CSP `connect-src` 拦住,见 [docs/13 §3](./13-security.md)。
+**文件流**　图片、音视频和灯箱可以通过 [`whale-file://`](../src/main/protocol/whale-file.ts) 读取。先解码并进行不触盘的路径校验，再异步检查普通文件及真实路径。无法解码返回 400，拒绝访问返回 403，文件不可用返回 404。
+
+- [范围响应](../src/main/protocol-range.ts)支持单段字节请求。有效范围返回 206 和 `Content-Range`，普通读取返回 200。流在消费者取消时释放。
+- [响应头](../src/main/whale-file-headers.ts)限制内容执行。协议权限与扩展的 CSP 限制见[安全模型](./13-security.md)。
 
 ## 4. 右键菜单
 
@@ -265,9 +268,9 @@ atomicWriteText(path, data, options) / atomicWriteJson(path, value, options) / a
 
 **`autoMergeLevel1` reconciler 行为**:每个 slice key 单独处理 —— `originalState[key] !== reducedState[key]` 时**跳过该 slice 的 rehydration**。所以 sanitize / migrate 这类函数必须**逐键比较,真改了才替换 `base`**;否则 reconciler 看到引用变化 → 整个 slice 落回默认(典型症状:`themeMode` / `viewDepth` 关闭重启后回到默认值)。
 
-## 9. 已知坑(本模块反复踩过)
+## 9. 排错入口
 
-`pinUserDataToProductName`、atomic-write 的 `datasync`、redux-persist 跳过 rehydration 见 [docs/09 §2](./09-known-issues.md),`assertWithinAllowedRoot` 的 symlink 逃逸见 [docs/09 §10](./09-known-issues.md),`autoMergeLevel1` 根因见 §8。本模块独有的一条:Windows `explorer /select,path` 用 `child_process.execFile` 加引号会被 comma 拆分 → 改用 `shell.showItemInFolder`。
+配置恢复检查 [autoMergeLevel1](./09-known-issues.md) 和第 8 节的保存流程。路径拒绝先核对授权根与链接。Windows 定位文件使用 `shell.showItemInFolder`，避免手动拼接资源管理器参数时错误拆分路径。
 
 ## 10. 持久化与 IO 边界
 

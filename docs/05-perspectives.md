@@ -17,8 +17,8 @@
 | `task` | active | TaskView | 第三档子视图:Kanban / Matrix / Gantt |
 | `calendar` | active | CalendarView | 5 档子视图:month / week / year / agenda / week-timeline(year 另有 tiles / heatmap 两种变体) |
 | `mapique` | active | MapiqueView | Leaflet 地图 + 右侧详情托盘 |
-| `folderviz` | active | FolderVizView | 4 图:tree / radial / treemap / sunburst(复用 Provider 递归结果,前端重建嵌套树);图表数据、图表选项、工具栏、节点右键菜单与各个 hook 在 [folder-viz/](../src/renderer/components/folder-viz/) 下,`FolderVizView.tsx` 只做数据投影、编排与组装(292 行) |
-| `tagcloud` | active | TagCloudView | echarts-wordcloud,字号按文件数 sqrt;字号自适应跟随**当前**图表容器(回调 ref + `ResizeObserver`,加载 / 空态 / matrix 互换时重新挂到新元素),prefs 每次变化只写一次(200ms 防抖),切位置 / 卸载时立即 flush;数据、两套 option、偏好、字号、图片动作、事件、工具栏与右键菜单在 [tag-cloud/](../src/renderer/components/tag-cloud/) 下,`TagCloudView.tsx` 只做编排与组装(270 行) |
+| `folderviz` | active | FolderVizView | 4 图:tree / radial / treemap / sunburst(复用 Provider 递归结果,前端重建嵌套树);图表数据、图表选项、工具栏、节点右键菜单与各个 hook 在 [folder-viz/](../src/renderer/components/folder-viz/) 下,`FolderVizView.tsx` 只做数据投影、编排与组装 |
+| `tagcloud` | active | TagCloudView | echarts-wordcloud,字号按文件数 sqrt;字号自适应跟随**当前**图表容器(回调 ref + `ResizeObserver`,加载 / 空态 / matrix 互换时重新挂到新元素),prefs 每次变化只写一次(200ms 防抖),切位置 / 卸载时立即 flush;数据、两套 option、偏好、字号、图片动作、事件、工具栏与右键菜单在 [tag-cloud/](../src/renderer/components/tag-cloud/) 下,`TagCloudView.tsx` 只做编排与组装 |
 | `knowledge-graph` | active | KnowledgeGraphView | ECharts `series-graph` 标签共现网络与手工语义关系视图；共现节点大小表示覆盖条目数、边宽表示共同条目数，语义视图以标签 / 文件 / 文件夹为端点，显示有向 / 对称关系并支持创建、编辑、删除、缺失重连与条目定位。语义探索支持关系 / 端点筛选、1–3 跳邻里、有向或忽略方向的最短路径与步骤、关联条目列表；命名视图保存探索意图，当前显示图可导出 JSON / 2× PNG。保留搜索、详情与显式列表筛选；名称默认全部显示并按节点错开方位，过长的名称悬停或选中后查看，设置里的「精简标签」可只保留重要标签 |
 | `workbench` | active(条件) | [ShareBoard](../src/renderer/components/ShareBoard.tsx) | 位置级工作台:位置参与 Windows 文件夹共享时才提供([docs/22 §6](./22-win-share.md)),不是文件视角 |
 | `mindmap` | **legacy** | (无对应视图) | 旧 `ViewMode = 'mindmap'` 迁移为 `knowledge-graph` |
@@ -79,8 +79,8 @@ Eisenhower 2×2 四象限 + 底部未分类托盘。托盘常显，空时显示 
 - **数据源** = period 标签(`YYYYMMDD-YYYYMMDD`),**不发明新元数据**
 - **Triage drop** = `onRemoveEntryDateTags(entries)`(一次批量清 period;host 内部走**一次** `saveMany`,legacy host 才回退逐条 `onRemoveEntryDateTag`)
 - **底部 Triage** 沿用 Matrix `UntaggedTray` 模式并常显；空时显示 `ganttTriageEmpty`，保留“拖回取消排期”的放置目标。
-- **模块划分**([docs/19 P3-28](./19-code-audit.md)):[GanttView.tsx](../src/renderer/components/GanttView.tsx)(334 行)只做派生数据与组装;时间轴本体 [gantt/GanttTimeline.tsx](../src/renderer/components/gantt/GanttTimeline.tsx),工具栏与「所有行都被过滤」提示 [gantt/GanttToolbar.tsx](../src/renderer/components/gantt/GanttToolbar.tsx),底部托盘 [gantt/GanttTriage.tsx](../src/renderer/components/gantt/GanttTriage.tsx);状态与动作在 `gantt/` 的 hook 里——缩放档位 / 快捷区间 / 可见跨度 / Today 滚动 [useGanttScale.ts](../src/renderer/components/gantt/useGanttScale.ts),两个筛选维度与行判定 [useGanttRowFilter.ts](../src/renderer/components/gantt/useGanttRowFilter.ts),PNG 导出与提示 [useGanttExport.ts](../src/renderer/components/gantt/useGanttExport.ts),右键菜单状态 [useGanttEntryMenu.ts](../src/renderer/components/gantt/useGanttEntryMenu.ts),落到某天 / 拖拽提交 / 单击改期 [useGanttTimelineActions.ts](../src/renderer/components/gantt/useGanttTimelineActions.ts),Triage 放置目标与呼吸提示 [useGanttTriage.ts](../src/renderer/components/gantt/useGanttTriage.ts)
-- **时间轴本体的内部划分**([docs/19 P3-36](./19-code-audit.md)):[gantt/GanttTimeline.tsx](../src/renderer/components/gantt/GanttTimeline.tsx)(373 行)只做组装(滚轮转横向滚动、刻度与今天线的位置、四个 hook 的接线、空态分支、滚动容器与窗口内的行);刻度行与今天线 [GanttTimelineTicks.tsx](../src/renderer/components/gantt/GanttTimelineTicks.tsx),每条泳道顶部的标签条 [GanttTimelineLaneHeaders.tsx](../src/renderer/components/gantt/GanttTimelineLaneHeaders.tsx),被过滤泳道的占位行 [GanttTimelineHiddenLanePlaceholder.tsx](../src/renderer/components/gantt/GanttTimelineHiddenLanePlaceholder.tsx),空态 [GanttTimelineEmptyState.tsx](../src/renderer/components/gantt/GanttTimelineEmptyState.tsx);泳道分组与压平后的行列表 [useTimelineLanes.ts](../src/renderer/components/gantt/useTimelineLanes.ts),渲染窗口 [useTimelineWindow.ts](../src/renderer/components/gantt/useTimelineWindow.ts),键盘操作 [useTimelineKeyboard.ts](../src/renderer/components/gantt/useTimelineKeyboard.ts),放置目标 [useTimelineDropTarget.ts](../src/renderer/components/gantt/useTimelineDropTarget.ts);纯函数 [timelineTicks.ts](../src/renderer/components/gantt/timelineTicks.ts) / [timelineLayout.ts](../src/renderer/components/gantt/timelineLayout.ts)
+- [GanttView](../src/renderer/components/GanttView.tsx)组装筛选、工具栏、待安排条目和时间轴。[甘特图目录](../src/renderer/components/gantt/)包含缩放、筛选、导出、菜单和拖放逻辑。
+- [GanttTimeline](../src/renderer/components/gantt/GanttTimeline.tsx)负责刻度、泳道和可见行窗口。键盘导航与拖放目标共享时间轴坐标，修改时同时检查横向滚动与折叠行。
 
 ## 3. 共享渲染三件套
 
@@ -119,7 +119,7 @@ Mapique 的数据、marker、工具条与详情模块位于 [src/renderer/compon
 | `useMapiqueContextMenu.ts` | 右键菜单的单一状态与四个入口（地图空白处、托盘行、marker、视角根节点） |
 | `useHoveredPinBounce.ts` | 托盘行悬停时让对应 marker 弹跳 |
 
-`MapiqueView.tsx`（457 行，[docs/19 P3-30](./19-code-audit.md)）只做 hook 编排与组装：按固定顺序调用上表的 hook，把结果拼成 `MapiqueMap` 与 `MapiqueSidePanel` 的 props，并挂 Snackbar。相关测试：`mapique/` 下 11 个（`tray-data`、`MapiqueToolbar` 与九个 hook 的共置测试）和 `MapiqueView.test.tsx`。
+[MapiqueView](../src/renderer/components/MapiqueView.tsx)组合地图数据、过滤、选择和操作反馈。具体实现与测试在 [mapique](../src/renderer/components/mapique/)。
 
 ### 3a1. KnowledgeGraph 共现网络
 
@@ -242,5 +242,5 @@ Calendar 的共享类型、工具条与五档周期视图位于 [src/renderer/co
 ## 9. 当前限制与地图约束
 
 - Gantt 不包含依赖箭头、里程碑节点、撤销重做、资源泳道分组和打印视图。
-- 若实现地名搜索，必须经 main 进程 IPC，处理输入防抖与服务限频；坐标统一经过 `toDisplay` / `fromDisplay`，内部与存储使用 WGS-84，GCJ-02 只用于高德显示层。
-- `mapProvider` 只有 `'gaode' | 'osm'`（默认 gaode）；组件没有 `flyTo`，只有 `FitBounds`；`nameQuery` 是文件名筛选，不是地名搜索。
+- 地图筛选框按文件名查找，不提供地名检索。存储使用 WGS-84，地图层通过 `toDisplay` 和 `fromDisplay` 转换显示坐标。
+- `mapProvider` 支持高德和 OSM，使用 `FitBounds` 调整显示范围。
