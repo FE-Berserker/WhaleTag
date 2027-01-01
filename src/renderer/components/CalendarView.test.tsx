@@ -26,6 +26,7 @@ import { createRequire } from 'module';
 
 const require_ = createRequire(__filename);
 type TestingLibrary = typeof import('@testing-library/react');
+let act: TestingLibrary['act'];
 let render: TestingLibrary['render'];
 let fireEvent: TestingLibrary['fireEvent'];
 let cleanup: TestingLibrary['cleanup'];
@@ -193,7 +194,7 @@ before(async () => {
   // before render(). Returns a cleanup fn but we keep it for the lifetime
   // of the test process.
   globalJsdom();
-  ({ render, fireEvent, cleanup, waitFor } = await import('@testing-library/react'));
+  ({ act, render, fireEvent, cleanup, waitFor } = await import('@testing-library/react'));
 
   // Emotion selects its SSR, non-forwardRef wrappers at module-load time when
   // no document exists. Load MUI through CalendarView only after jsdom is up.
@@ -792,11 +793,15 @@ describe('CalendarView P2-6: per-day label work is memoized', () => {
     try {
       assert.ok(!require_.cache[lunar], 'English skips lunar data');
       view.rerender(calendarTree(data));
-      await i18next.changeLanguage('zh');
+      await act(async () => { await i18next.changeLanguage('zh'); });
       assert.ok(!require_.cache[lunar], 'Chinese without the setting skips lunar data');
-      view.rerender(calendarTree(data, enabled));
+      // Flush the lazy import and Suspense retry before checking the labels.
+      // A cold import can outlast Testing Library's one-second query timeout.
+      await act(async () => {
+        view.rerender(calendarTree(data, enabled));
+      });
       const label = /^初[二三四五六七八九]$/;
-      await view.findAllByText(label);
+      assert.ok(view.queryAllByText(label).length > 0, 'Chinese with lunar labels enabled');
       assert.ok(require_.cache[lunar]);
       view.rerender(calendarTree(data));
       assert.equal(view.queryAllByText(label).length, 0);
