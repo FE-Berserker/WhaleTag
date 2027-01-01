@@ -49,6 +49,9 @@ const DEFAULT_STALL_MS = 4 * 60 * 1000;
 const MIN_STALL_MS = 1000;
 const HARD_LIMIT_MS = 30 * 60 * 1000;
 const WATCH_INTERVAL_MS = 1000;
+// CreateProcessW includes the executable and terminating NUL in its 32,767
+// UTF-16 code unit limit. Leave room for quoting and the terminator.
+const WINDOWS_COMMAND_BUDGET = 32_000;
 
 /** Sorted absolute paths of every test file below `root`/`searchDirs`. */
 function discoverTestFiles({ root = ROOT, searchDirs = SEARCH_DIRS } = {}) {
@@ -115,9 +118,10 @@ function resolveStallMs({ env = process.env } = {}) {
   return Math.max(MIN_STALL_MS, readPositiveInteger('WHALE_TEST_STALL_MS', raw));
 }
 
-/** Electron CLI arguments for one run of `testFiles`. */
-function buildArgs(testFiles, concurrency) {
-  return [
+/** Preserve the exact discovery list, even when a single Windows command
+ * cannot fit all the paths. Every child runs with the repository as cwd. */
+function buildArgBatches(command, testFiles, concurrency, budget = process.platform === 'win32' ? WINDOWS_COMMAND_BUDGET : Infinity) {
+  const flags = [
     '--test',
     `--test-concurrency=${concurrency}`,
     // Piped output is not a TTY: name the reporter so the `ℹ tests …` summary
@@ -131,8 +135,29 @@ function buildArgs(testFiles, concurrency) {
     path.resolve(ROOT, 'scripts/test-asset-stub.cjs'),
     '--require',
     path.resolve(ROOT, 'scripts/test-mui-lazy.cjs'),
-    ...testFiles,
   ];
+  // These are switches and file paths, never shell fragments. Allow a space
+  // and both quotes per argument, including paths containing whitespace.
+  const cost = (arg) => arg.length + 3;
+  const overhead = [command, ...flags].reduce((sum, arg) => sum + cost(arg), 0);
+  const batches = [];
+  let size = overhead;
+  let args = [...flags];
+  for (const file of testFiles) {
+    const relative = path.relative(ROOT, file);
+    if (overhead + cost(relative) > budget) {
+      throw new Error(`test path exceeds the command line budget: ${relative}`);
+    }
+    if (size + cost(relative) > budget) {
+      batches.push(args);
+      args = [...flags];
+      size = overhead;
+    }
+    args.push(relative);
+    size += cost(relative);
+  }
+  if (args.length > flags.length) batches.push(args);
+  return batches;
 }
 
 /** Kills `child` together with every process it started (the per-file runners). */
@@ -250,6 +275,23 @@ function runSuite({
   });
 }
 
+/** Batches share one deadline and run sequentially so the configured worker
+ * count is still the maximum. An ordinary test failure must survive later
+ * successful batches, while a stall triggers the existing full serial retry. */
+async function runBatches(command, batches, stallMs, run = runSuite) {
+  const deadline = Date.now() + HARD_LIMIT_MS;
+  let status = 0;
+  for (const [index, args] of batches.entries()) {
+    if (batches.length > 1) console.log(`run-tests: batch ${index + 1}/${batches.length}`);
+    const hardLimitMs = deadline - Date.now();
+    if (hardLimitMs <= 0) return { status: null, hardTimedOut: true };
+    const result = await run({ command, args, stallMs, hardLimitMs });
+    if (result.error || result.stalled || result.hardTimedOut || result.status === null) return result;
+    if (result.status !== 0) status = result.status;
+  }
+  return { status };
+}
+
 async function main() {
   let testFiles;
   try {
@@ -290,7 +332,9 @@ async function main() {
   console.log(
     `run-tests: discovered ${testFiles.length} test file(s), concurrency ${concurrency}.`
   );
-  const first = await runSuite({ command: electronBin, args: buildArgs(testFiles, concurrency), stallMs });
+  const execute = (workers) =>
+    runBatches(electronBin, buildArgBatches(electronBin, testFiles, workers), stallMs);
+  const first = await execute(concurrency);
   if (first.error) {
     console.error(`run-tests: failed to spawn electron: ${first.error.message}`);
     return 1;
@@ -305,7 +349,7 @@ async function main() {
     `\nrun-tests: no output for ${Math.round(stallMs / 1000)} s with concurrency ${concurrency}` +
       ' — the run was killed and is now repeated serially (WHALE_TEST_CONCURRENCY=1).'
   );
-  const retry = await runSuite({ command: electronBin, args: buildArgs(testFiles, 1), stallMs });
+  const retry = await execute(1);
   if (retry.error) {
     console.error(`run-tests: failed to spawn electron: ${retry.error.message}`);
     return 1;
@@ -325,10 +369,11 @@ module.exports = {
   DEFAULT_STALL_MS,
   HARD_LIMIT_MS,
   MAX_CONCURRENCY,
-  buildArgs,
+  buildArgBatches,
   discoverTestFiles,
   resolveConcurrency,
   resolveStallMs,
+  runBatches,
   runSuite,
 };
 

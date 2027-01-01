@@ -14,18 +14,26 @@ import { Writable } from 'node:stream';
 const {
   DEFAULT_STALL_MS,
   MAX_CONCURRENCY,
-  buildArgs,
+  buildArgBatches,
   discoverTestFiles,
   resolveConcurrency,
   resolveStallMs,
+  runBatches,
   runSuite,
 } = require('./run-tests.cjs') as {
   DEFAULT_STALL_MS: number;
   MAX_CONCURRENCY: number;
-  buildArgs: (files: string[], concurrency: number) => string[];
+  buildArgBatches: (command: string, files: string[], concurrency: number, budget?: number) => string[][];
   discoverTestFiles: (options?: { root?: string; searchDirs?: string[] }) => string[];
   resolveConcurrency: (options?: { env?: NodeJS.ProcessEnv; cpuCount?: number }) => number;
   resolveStallMs: (options?: { env?: NodeJS.ProcessEnv }) => number;
+  runBatches: (
+    command: string,
+    batches: string[][],
+    stallMs: number,
+    run: (options: { args: string[]; hardLimitMs: number; stallMs: number }) =>
+      Promise<{ status: number | null; stalled?: boolean }>
+  ) => Promise<{ status: number | null; stalled?: boolean }>;
   runSuite: (options: {
     command: string;
     args: string[];
@@ -124,7 +132,8 @@ describe('run-tests — concurrency and watchdog settings', () => {
   });
 
   it('passes concurrency, the spec reporter and the ts-node preload hooks to Electron', () => {
-    const args = buildArgs(['a.test.ts', 'b.test.tsx'], 4);
+    const files = ['a.test.ts', 'b.test.tsx'].map((name) => path.join(ROOT, name));
+    const [args] = buildArgBatches(process.execPath, files, 4);
     assert.equal(args[0], '--test');
     assert.ok(args.includes('--test-concurrency=4'));
     assert.ok(args.includes('--test-reporter=spec'));
@@ -141,9 +150,63 @@ describe('run-tests — concurrency and watchdog settings', () => {
     ]);
     assert.deepEqual(args.slice(-2), ['a.test.ts', 'b.test.tsx']);
   });
+
+  it('keeps the entire suite in order and within the Windows command budget', () => {
+    const command = path.join(ROOT, 'node_modules', 'electron', 'dist', 'electron.exe');
+    const files = [
+      ...discoverTestFiles(),
+      ...Array.from({ length: 1000 }, (_, i) =>
+        path.join(ROOT, 'src', 'nested folder', `新文件-${i}.test.tsx`)
+      ),
+    ];
+    for (const workers of [4, 1]) {
+      const batches = buildArgBatches(command, files, workers, 32_000);
+      assert.ok(batches.length > 1);
+      const actual = batches.flatMap((args) => {
+        assert.ok(args.includes(`--test-concurrency=${workers}`));
+        const length = [command, ...args].map((arg) => `"${arg}"`).join(' ').length + 1;
+        assert.ok(length <= 32_000, `command takes ${length} UTF-16 code units`);
+        const paths = args.slice(args.lastIndexOf('--require') + 2);
+        assert.ok(paths.length > 0 && paths.every((file) => !path.isAbsolute(file)));
+        return paths.map((file) => path.resolve(ROOT, file));
+      });
+      assert.deepEqual(actual, files);
+    }
+  });
+
+  it('refuses a single path that cannot fit instead of launching an empty --test', () => {
+    assert.throws(() =>
+      buildArgBatches(process.execPath, [path.join(ROOT, 'a.test.ts')], 4, 10),
+      /command line budget/
+    );
+  });
 });
 
 describe('run-tests — suite process control', () => {
+  it('runs every batch without masking an earlier failure or resetting the deadline', async () => {
+    const seen: string[] = [];
+    const times: number[] = [];
+    const result = await runBatches('electron', [['a'], ['b']], 1234, async (options) => {
+      seen.push(...options.args);
+      times.push(options.hardLimitMs);
+      assert.equal(options.stallMs, 1234);
+      return { status: options.args[0] === 'a' ? 1 : 0 };
+    });
+    assert.deepEqual(seen, ['a', 'b']);
+    assert.ok(times[1] <= times[0] && times[1] > 0);
+    assert.equal(result.status, 1);
+  });
+
+  it('forwards a stall to the serial retry without starting another batch', async () => {
+    let calls = 0;
+    const result = await runBatches('electron', [['a'], ['b']], 1000, async () => {
+      calls++;
+      return { status: null, stalled: true };
+    });
+    assert.equal(result.stalled, true);
+    assert.equal(calls, 1);
+  });
+
   it('forwards stdout and stderr and reports the exit status', async () => {
     const out = sink();
     const err = sink();

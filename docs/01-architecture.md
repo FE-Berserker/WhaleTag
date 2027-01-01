@@ -73,6 +73,8 @@
 | `npm test` | `pretest` 先运行类型检查，然后由 [runner](../scripts/run-tests.cjs) 发现 `src/` 和 `scripts/` 中的 `*.test.ts(x)`，检查原生模块 ABI 后通过 Electron 执行。 |
 | `npm run test:serial` | 直接串行运行测试，单独调用时不会触发 `pretest`。 |
 
+测试文件按仓库相对路径传给 Electron。Windows 下，运行器将包含程序名、参数和引号的命令限制在 32,000 个 UTF-16 码元内。超出时按原顺序分批，每批内并行，批次间共享 30 分钟上限。任一批的测试失败都会使本轮失败。见[运行器回归测试](../scripts/run-tests.test.ts)。
+
 默认并发为 `min(8, ceil(cpu/2))`。整轮测试连续 4 分钟无输出时，运行器结束进程树并串行重试。可用 `WHALE_TEST_CONCURRENCY` 和 `WHALE_TEST_STALL_MS` 调整。Windows [CI](../.github/workflows/ci.yml) 另跑生产构建，运行时审计仅报告。
 
 ## 11. 设置面板
