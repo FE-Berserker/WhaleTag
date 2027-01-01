@@ -7,6 +7,10 @@
 > **现状**:Tier 0–3 全部闭环;单层 `listDirectory` 的条目上限、`assertWithinAllowedRoot` 的目录级 realpath 缓存与 i18n 语言包按需加载均已于 2026-12-20 接上,同日「2026-12-07 审阅待办」的最后一条(高级搜索的标签过滤)也已实施——当前没有未实施的性能项。0.4.9 瘦身移除的 office / CAD / 电子书 / 压缩包 / pdf-viewer / md-editor / AI 助手模块,以及 2026-12-23(commit `fd83fc1`)移除的 html-viewer / json-viewer / font-viewer(内置扩展剩 drawio-editor、excalidraw-editor、heic-viewer、image-viewer、text-editor 五个),其专属性能项已随代码删除、不再追踪,通用教训见「可复用范式」。
 >
 > **2026-11-23 GUI 审核 P2 视图性能**(已完成):稳定 `columnLabels`/`commandsDeps`/`cellData` 引用以恢复 memo;目录树缓存原始列表、把隐藏过滤下沉到行构建;MediaLightbox 键盘监听不再随缩放重绑;Mapique 删多余 forceRender;Calendar 的 DayCell/常量数组 memo 化;KnowledgeGraph 的 prefs 写入只在切位置/卸载各一次;四视图的新增/删除/拖拽统一走 `lookupEntry`/`lookupEntryIndex` 的 O(1) 查找;GridCell/PropertiesTray 与 Row 统一 `listDateFormat`。实现细节见对应组件注释。
+>
+> ✅ 列表与网格按需生成媒体播放序列，稀疏多选只排序命中的可见下标。日历按视图加载图表与农历，共享面板按需加载并支持局部重试。生产构建复用异步视图的公共模块，页面图标使用小尺寸 PNG。详见 [视图](./05-perspectives.md)、[文件列表](./10-ui.md) 和 [打包](./14-packaging.md)。
+>
+> ✅ 网格先测量再加载卡片，屏幕外仅预留一行。缩略图按键共用请求，离开视口只解除自己的订阅。见 [界面](./10-ui.md) 与 [缩略图](./06-thumbnails.md)。
 
 ---
 

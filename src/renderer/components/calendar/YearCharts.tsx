@@ -1,4 +1,4 @@
-import { Fragment, useCallback, useMemo } from 'react';
+import { type ComponentProps, Fragment, useCallback, useMemo } from 'react';
 import type { TFunction } from 'i18next';
 import { alpha, lighten, useTheme } from '@mui/material/styles';
 import { Box, Typography } from '@mui/material';
@@ -22,7 +22,7 @@ import { echarts } from '../../services/echarts-setup';
  * - Non-empty cells use a stronger alpha range so they remain visible in all
  *   presets.
  */
-export function YearHeatmap({
+function YearHeatmap({
   cursor,
   weekStartsOn,
   buckets,
@@ -286,7 +286,7 @@ export function YearHeatmap({
  * Aggregates the same date buckets by month and renders a compact bar chart so
  * users can see the distribution trend across the year at a glance.
  */
-export function YearTrendChart({
+function YearTrendChart({
   year,
   buckets,
   locale,
@@ -386,5 +386,15 @@ export function YearTrendChart({
         opts={{ renderer: 'svg' }}
       />
     </Box>
+  );
+}
+
+export default function YearCharts(props: ComponentProps<typeof YearHeatmap>) {
+  const { cursor, buckets, locale, t } = props;
+  return (
+    <>
+      <YearHeatmap {...props} />
+      <YearTrendChart year={cursor.getFullYear()} buckets={buckets} locale={locale} t={t} />
+    </>
   );
 }

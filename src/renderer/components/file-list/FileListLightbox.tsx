@@ -1,10 +1,11 @@
+import { useMemo } from 'react';
 import type { DirEntry } from '../../../shared/ipc-types';
 import MediaLightbox from '-/components/MediaLightbox';
 import { isMediaEntry } from '../../domain/gallery';
 
 export interface FileListLightboxProps {
   /** Entry the user double-clicked / opened through `whale:open-lightbox`. */
-  entry: DirEntry | null;
+  entry: DirEntry;
   /** Playlist derived from the current `visible` entries. */
   playlist: DirEntry[];
   /** Single-entry fallback used when `entry` is not in `playlist`. */
@@ -30,8 +31,10 @@ export default function FileListLightbox({
   thumbCache,
   onClose,
 }: FileListLightboxProps) {
-  if (entry === null) return null;
-  const idx = playlist.findIndex((e) => e.path === entry.path);
+  const idx = useMemo(
+    () => playlist.findIndex((e) => e.path === entry.path),
+    [playlist, entry.path]
+  );
   if (idx < 0) {
     if (!isMediaEntry(entry)) return null;
     return (

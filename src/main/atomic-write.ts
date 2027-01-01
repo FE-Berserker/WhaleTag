@@ -61,6 +61,8 @@ async function removeFailedTemp(key: string, tmp: string, expected?: string): Pr
  */
 /** Extra knobs shared by the three atomic-write helpers. */
 export interface AtomicWriteOptions {
+  /** Never replace a name claimed during staging. */
+  exclusive?: boolean;
   /**
    * POSIX permission bits for the final file (e.g. `0o600` for documents that
    * hold a bearer token). Omitted means Node's default 0o666 & ~umask.
@@ -75,6 +77,9 @@ export interface AtomicWriteOptions {
    * this cache directory. Both scopes act only on our own failed writes.
    */
   sweepScope?: 'target' | 'directory';
+  /** Inspect the identity of the synced staging file before
+   * publication. The returned callback runs before failed-temp cleanup. */
+  preparePublish?: (tmp: string) => Promise<() => void>;
   /** Synchronous final guard before every rename attempt, including retries. */
   beforePublish?: (filePath: string) => void;
 }
@@ -140,6 +145,7 @@ async function atomicWriteNow(
   const tmp = tmpPathFor(filePath, options.collectionReceipt === true);
   // An exclusive open failure conveys no ownership. Never remove that path.
   let fd: fsp.FileHandle | undefined = await fsp.open(tmp, 'wx', options.mode);
+  let abort: (() => void) | undefined;
   try {
     await write(fd);
     if (options.mode !== undefined) {
@@ -151,11 +157,21 @@ async function atomicWriteNow(
     await fd.datasync();
     await fd.close();
     fd = undefined;
-    await renameWithRetry(tmp, filePath, options.beforePublish);
+    if (options.preparePublish) abort = await options.preparePublish(tmp);
+    if (options.exclusive) {
+      options.beforePublish?.(filePath);
+      // A link publishes the synced inode atomically or fails with EEXIST.
+      // Never fall back to a replacing rename on an unsupported volume.
+      await fsp.link(tmp, filePath);
+      await removeFailedTemp(key, tmp);
+    } else {
+      await renameWithRetry(tmp, filePath, options.beforePublish);
+    }
   } catch (e) {
     if (fd) {
       await fd.close().catch(() => undefined);
     }
+    abort?.();
     await removeFailedTemp(key, tmp);
     throw e;
   }
@@ -196,6 +212,22 @@ export async function atomicWriteText(
   options?: AtomicWriteOptions
 ): Promise<void> {
   return atomicWrite(filePath, (fd) => fd.writeFile(data, 'utf8'), options);
+}
+
+/** Make a published name durable where Node supports directory fsync.
+ * Windows does not expose a syncable directory handle through fs.open. */
+export function syncParentDirectory(filePath: string): Promise<void> {
+  return syncDirectory(path.dirname(filePath));
+}
+
+export async function syncDirectory(directory: string): Promise<void> {
+  if (process.platform === 'win32') return;
+  const dir = await fsp.open(directory, 'r');
+  try {
+    await dir.sync();
+  } finally {
+    await dir.close();
+  }
 }
 
 /** Atomic write of a JSON value (pretty-printed with 2-space indent). */

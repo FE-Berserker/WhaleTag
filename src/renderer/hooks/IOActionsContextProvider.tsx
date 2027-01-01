@@ -13,9 +13,11 @@ import { useConfirmOptional } from '-/components/ConfirmDialogProvider';
 import { useDispatch, useSelector } from 'react-redux';
 
 import { ipcApi } from '-/services/ipc-api';
+import { notifyTransferResult } from '-/services/transfer-notice';
 import { joinPath, basename, parentDir } from '-/services/path-util';
 import { notifyApp, type AppNoticeSeverity } from '-/services/app-notice';
 import { normalizeSmartTags } from '../../shared/smart-tags';
+import type { ImportExternalResult } from '../../shared/ipc-types';
 import { DELETE_CANCELLED, TRASH_UNAVAILABLE } from '../../shared/trash';
 import { RootState } from '-/reducers';
 import { markMilestone } from '-/reducers/settings';
@@ -120,7 +122,7 @@ export interface IOActionsContextValue {
   importExternalFiles: (
     files: File[],
     options?: { tagToApply?: string | null }
-  ) => Promise<{ importedPaths: string[]; copied: number; errors: string[] }>;
+  ) => Promise<ImportExternalResult>;
   openNative: (targetPath: string) => Promise<void>;
 }
 
@@ -167,20 +169,16 @@ export interface ImportExternalCoreDeps<TSource = File> {
   importer: (
     sources: TSource[],
     destDir: string
-  ) => Promise<{ copied: number; errors: string[]; importedPaths: string[] }>;
-  /** Batch form: one call per imported chunk, with a per-file fallback on error. */
-  sidecarWriter: (filePaths: string[], tags: string[]) => Promise<void>;
+  ) => Promise<ImportExternalResult>;
+  /** Return known failures by path. Only a rejected batch needs a per-file retry. */
+  sidecarWriter: (filePaths: string[], tags: string[]) => Promise<void | string[]>;
   /** Runs after a chunk is copied and its optional tag write has settled. */
   onBatchImported?: (result: ImportExternalCopyResult) => void;
   onProgress?: (progress: ImportExternalProgress) => void;
   onSuccess?: (result: ImportExternalCopyResult) => void;
 }
 
-export interface ImportExternalCopyResult {
-  importedPaths: string[];
-  copied: number;
-  errors: string[];
-}
+export type ImportExternalCopyResult = ImportExternalResult;
 
 export interface ImportExternalProgress {
   /** Dropped entries whose copy attempt has finished, not bytes copied. */
@@ -195,6 +193,18 @@ export interface ImportExternalCoreResult extends ImportExternalCopyResult {
 
 /** The first two four-way copy waves get a visible result out quickly. */
 export const IMPORT_EXTERNAL_BATCH_SIZE = 8;
+
+export async function stampImportedTags(
+  paths: string[], tags: string[], workflow: string[], edit: typeof ipcApi.editTags
+): Promise<string[]> {
+  const results = await edit(paths.map((filePath) => ({ filePath, add: tags, remove: [] })), workflow, 'file-operation');
+  return paths.filter((filePath, index) => {
+    const result = results[index];
+    if (result && 'tags' in result) return false;
+    console.warn('[IOActions] failed to write tags for', filePath, result?.error ?? 'missing result');
+    return true;
+  });
+}
 
 export async function importExternalCore<TSource = File>(
   deps: ImportExternalCoreDeps<TSource>
@@ -224,13 +234,17 @@ export async function importExternalCore<TSource = File>(
     copiedResult.importedPaths.push(...importedPaths);
     copiedResult.copied += result.copied;
     copiedResult.errors.push(...result.errors);
+    if (result.metadataFailures?.length) {
+      (copiedResult.metadataFailures ??= []).push(...result.metadataFailures);
+    }
     deps.onProgress?.({
       processed: end,
       total: deps.sources.length,
     });
     if (normalized.length > 0 && importedPaths.length > 0) {
       try {
-        await deps.sidecarWriter(importedPaths, normalized);
+        const failed = await deps.sidecarWriter(importedPaths, normalized);
+        if (failed) tagWriteFailures.push(...failed);
       } catch (error) {
         // A batch failure must not discard the successful copies or prevent
         // healthy entries from getting their tag. Retry each path once; this
@@ -241,7 +255,8 @@ export async function importExternalCore<TSource = File>(
         );
         for (const p of importedPaths) {
           try {
-            await deps.sidecarWriter([p], normalized);
+            const failed = await deps.sidecarWriter([p], normalized);
+            if (failed?.length) tagWriteFailures.push(p);
           } catch (singleError) {
             tagWriteFailures.push(p);
             console.warn('[IOActions] failed to write tags for', p, singleError);
@@ -281,7 +296,7 @@ export interface ImportOutcomeNotice {
  * from a browser, a rich-text snippet).
  */
 export function importOutcomeNotices(
-  outcome: { dropped: number; copied: number; errors: readonly string[] },
+  outcome: { dropped: number; copied: number; errors: readonly string[]; metadataFailures?: readonly string[] },
   t: TFunction
 ): ImportOutcomeNotice[] {
   const { dropped, copied, errors } = outcome;
@@ -300,6 +315,12 @@ export function importOutcomeNotices(
         reason: describeImportFailure(errors[0], t),
       }),
       severity: partial ? 'warning' : 'error',
+    });
+  }
+  if (outcome.metadataFailures?.length) {
+    notices.push({
+      message: t('importMetadataFailed', { failed: outcome.metadataFailures.length }),
+      severity: 'warning',
     });
   }
   if (skipped > 0) {
@@ -329,7 +350,7 @@ export interface ImportWithNoticesDeps<TResult> {
  * injected for the same reason as in `importExternalCore`.
  */
 export async function runImportWithNotices<
-  TResult extends { copied: number; errors: string[] },
+  TResult extends { copied: number; errors: string[]; metadataFailures?: string[] },
 >(deps: ImportWithNoticesDeps<TResult>): Promise<TResult> {
   let result: TResult;
   try {
@@ -342,7 +363,7 @@ export async function runImportWithNotices<
     throw error;
   }
   for (const notice of importOutcomeNotices(
-    { dropped: deps.dropped, copied: result.copied, errors: result.errors },
+    { dropped: deps.dropped, copied: result.copied, errors: result.errors, metadataFailures: result.metadataFailures },
     deps.t
   )) {
     deps.notify(notice.message, notice.severity);
@@ -401,6 +422,7 @@ export function IOActionsContextProvider({
   const nextImportId = useRef(0);
   // Optional: bare-mounted in component tests → window.confirm fallback.
   const confirm = useConfirmOptional();
+  const stages = useSelector((s: RootState) => s.workflow?.stages);
   const deleteToTrash = useSelector(
     (s: RootState) => s.settings?.deleteToTrash ?? true
   );
@@ -442,17 +464,20 @@ export function IOActionsContextProvider({
   const renameEntry = useCallback(
     (oldPath: string, newName: string) =>
       runAndRefresh(async () => {
-        await ipcApi.rename(oldPath, joinPath(currentDirectoryPath, newName));
+        const result = await ipcApi.rename(oldPath, joinPath(currentDirectoryPath, newName));
+        notifyTransferResult(result, newName, t);
         refreshTree(currentDirectoryPath);
       }),
-    [currentDirectoryPath, runAndRefresh, refreshTree]
+    [currentDirectoryPath, runAndRefresh, refreshTree, t]
   );
 
   const moveEntry = useCallback(
     (oldPath: string, destDirPath: string, options?: IOActionOptions) =>
       runAndRefresh(
         async () => {
-          await ipcApi.move(oldPath, joinPath(destDirPath, basename(oldPath)));
+          const name = basename(oldPath);
+          const result = await ipcApi.move(oldPath, joinPath(destDirPath, name));
+          notifyTransferResult(result, name, t);
         },
         options,
         () => {
@@ -460,16 +485,17 @@ export function IOActionsContextProvider({
           refreshTree(destDirPath);
         }
       ),
-    [runAndRefresh, refreshTree]
+    [runAndRefresh, refreshTree, t]
   );
 
   const copyEntry = useCallback(
     (sourcePath: string, newName: string, destDirPath = currentDirectoryPath) =>
       runAndRefresh(async () => {
-        await ipcApi.copy(sourcePath, joinPath(destDirPath, newName));
+        const result = await ipcApi.copy(sourcePath, joinPath(destDirPath, newName));
+        notifyTransferResult(result, newName, t);
         refreshTree(destDirPath);
       }),
-    [currentDirectoryPath, runAndRefresh, refreshTree]
+    [currentDirectoryPath, runAndRefresh, refreshTree, t]
   );
 
   const deleteEntry = useCallback(
@@ -581,12 +607,15 @@ export function IOActionsContextProvider({
             // Either kind is a new row of the directory tree.
             refreshTree(currentDirectoryPath);
           },
-          sidecarWriter: (filePath, tags) =>
-            ipcApi.writeSidecar(filePath, { tags }),
+          sidecarWriter: async (filePath, tags) => {
+            const failed = await stampImportedTags([filePath], tags,
+              (stages ?? []).map((stage) => stage.value), ipcApi.editTags);
+            if (failed.length) throw new Error('Failed to tag the new entry');
+          },
         });
         if (!stamped) notifyApp(t('createdTagWriteFailed'), 'warning');
       }),
-    [currentDirectoryPath, runAndRefresh, refreshTree, t]
+    [currentDirectoryPath, runAndRefresh, refreshTree, stages, t]
   );
 
   // Native (OS file manager) → Whale directory import. The single entry
@@ -607,11 +636,7 @@ export function IOActionsContextProvider({
     async (
       files: File[],
       options?: { tagToApply?: string | null }
-    ): Promise<{
-      importedPaths: string[];
-      copied: number;
-      errors: string[];
-    }> => {
+    ): Promise<ImportExternalResult> => {
       if (!files?.length) {
         return { importedPaths: [], copied: 0, errors: [] };
       }
@@ -630,12 +655,9 @@ export function IOActionsContextProvider({
               sources: files,
               destDir: currentDirectoryPath,
               tagToApply: options?.tagToApply ?? null,
-              // One aggregate write per copied chunk. The core falls back to
-              // individual writes only to preserve partial success on failure.
-              sidecarWriter: (filePaths, tags) =>
-                ipcApi.writeSidecars(
-                  filePaths.map((filePath) => ({ filePath, meta: { tags } }))
-                ),
+              // Apply a delta so existing project tags on the copy survive.
+              sidecarWriter: (paths, tags) => stampImportedTags(paths, tags,
+                (stages ?? []).map((stage) => stage.value), ipcApi.editTags),
               // File chunks still go straight to the preload, which resolves
               // them with webUtils; this layer never builds a source path.
               importer: ipcApi.importExternalFiles,
@@ -665,6 +687,7 @@ export function IOActionsContextProvider({
     [
       currentDirectoryPath,
       currentLocation?.isReadOnly,
+      stages,
       refresh,
       refreshTree,
       t,
@@ -675,9 +698,8 @@ export function IOActionsContextProvider({
   // Opening with the OS default app counts for the getting-started checklist
   // (docs/10 §18) just like opening in an extension tab does.
   const openNative = useCallback(
-    (targetPath: string) => {
-      dispatch(markMilestone('open-file'));
-      return ipcApi.openNative(targetPath);
+    async (targetPath: string) => {
+      if (await ipcApi.openNative(targetPath) === 'opened') dispatch(markMilestone('open-file'));
     },
     [dispatch]
   );

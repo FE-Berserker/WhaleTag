@@ -40,20 +40,63 @@
 
 | 操作 | 实现路径 |
 |---|---|
-| 重命名 | `fs:rename` → 先 rename 文件 / 目录;sidecar 与缩略图随后 best-effort 跟随(跨目录的 sidecar 先写目的端、再按旧值守卫删源条目),同步失败只告警,不让已完成的 rename 失败 |
-| 移动 | `fs:move` 优先 rename;**跨卷 EXDEV** 回退 `fsp.cp(recursive) + fsp.rm`(确保不静默失败) |
+| 重命名 | `fs:rename` → 先 rename 文件 / 目录;sidecar 与缩略图随后 best-effort 跟随(跨目录的 sidecar 先写目的端、再按旧值守卫删源条目),标签同步失败会通知调用方 |
+| 移动 | `fs:move` 优先使用 `rename`。遇到跨卷 `EXDEV` 时，[跨卷移动](../src/main/services/cross-volume-move.ts)先保存源清单，再独占创建副本、记录目标身份并核验两端，最后逐项清理源文件。复制中断可检查副本，清理中断可从原记录继续。待处理期间禁止重复移动同一来源、它的祖先或子项。跨卷移动没有整批回滚。 |
 | 复制 | `fs:copy` 二进制复制;sidecar 单独 follow-up 写 |
 | 删除 | 默认走 **`shell.trashItem`**(系统回收站);设置 `deleteToTrash: false` 走 `fs.rm` 永久删除;toast 附"打开回收站"按钮。**没有回收站的卷**先拒绝再删除:[trash-support.ts](../src/main/services/trash-support.ts) 用 `Get-CimInstance Win32_LogicalDisk` 按盘符缓存 DriveType,UNC 路径、映射网络盘(4)、可移动盘(2)与光驱(5)上 `shell.trashItem` 会**永久删除却照样报成功**,所以 `deletePath(…, true)` 在这些卷上抛 `TRASH_UNAVAILABLE`、一个字节都不动;查询失败或类型未知按"有"处理且不缓存(误判成"无"会让每次删除都变成真永久删除)。渲染层删除前先问 `fs:trashAvailable(paths)`,确认框按实际能力选文案。永久删除(`useTrash=false`)在主进程再过一道原生确认([permanent-delete.ts](../src/main/permanent-delete.ts),见 [docs/13 §7](./13-security.md)):应用内确认通过后先 `fs:confirmPermanentDelete` 登记,`fs:delete` 才不弹框;没有回收站的卷上不弹应用内框,直接由主进程弹原生"永久删除"确认。MCP 的 `whale_delete_files` 默认同样只回收站;只有客户端显式传 `permanent: true`,且 MCP 审批与主进程列出条目的原生"永久删除"确认都通过后,才走 `fs.rm`,取消任一道都不删。非 Windows 平台恒视为可用 |
 | 打包 | `zipEntries` → Windows 用 PowerShell `Compress-Archive`,其余平台 `zip -r`(未安装时退回 `python3` + 内置 `zipfile`,布局相同、空目录不入包);POSIX 从**所有源的最近公共父目录**(`commonParentDir`)执行,多选跨目录时条目仍保留相对路径。三种外部进程统一 `timeout=120s`、`killSignal=SIGKILL`、`maxBuffer=1MiB`,超时 / 失败直接上抛,错误不回显整段 argv 与源路径。OS 工具先写目标旁唯一 `.tmp-….zip` staging,完整成功后以**不覆盖**方式发布(`copyFile` + `COPYFILE_EXCL`;`rename` 会静默替换 120 秒窗口内新出现的同名文件),失败清理 staging,不留阻断同名重试的半个 ZIP;多选撞名报"已存在",整文件夹打包自动改用下一个空闲名。**不跟随越界链接**:`Compress-Archive` / `zip -r` 会把符号链接 / junction 指向的内容打进归档,而 `assertWithinAllowedRoot` 只校验链接自身的路径——打包前 [fs-write.ts](../src/main/services/fs-write.ts) 的 `assertNoEscapingLinks` 递归 `lstat` 全部源,目标在位置之外、或指回自己的文件夹树(会让遍历无限展开)的链接让整个打包在外部工具启动前拒绝;指向位置内的链接与悬空链接照常处理 |
 | 新建 | `createTextFile` / `createDirectory` —— **不覆盖已有**(不可变偏好);文本创建用 `writeFile(..., { flag: 'wx' })` 原子拒绝已存在目标,不靠 `existsSync` 预检查;`createDirectory` 先逐级补齐父目录,再对末一级用不带 `recursive` 的 `mkdir`:已存在即报 `File already exists: <路径>`(此前静默当作成功,带标签新建同名文件夹时会把标签写进**已有**文件夹的 sidecar) |
-| 打开 | 优先内置扩展(dispatch 选 `selectExtension`);无匹配走 `shell.openPath`;程序 / 脚本 / 安装包 / 快捷方式(exe、bat、cmd、msi、ps1、js、lnk、url…,按扩展名 + Windows `PATHEXT` + 尾随点空格 / ADS 伪装判定,见 [executable-launch.ts](../src/main/executable-launch.ts))先弹原生确认框,取消则不打开 |
+| 打开 | 优先内置扩展(dispatch 选 `selectExtension`);无匹配走 `shell.openPath`;程序 / 脚本 / 安装包 / 快捷方式(exe、bat、cmd、msi、ps1、js、lnk、url…,按扩展名 + Windows `PATHEXT` + 尾随点空格 / ADS 伪装判定,见 [executable-launch.ts](../src/main/executable-launch.ts))先弹原生确认框,取消返回 `cancelled`，`shell.openPath` 成功返回 `opened`，打开失败抛错 |
 | 从外部拖入 | `importExternalFiles(files, destDir)`:preload 用 `webUtils.getPathForFile` 取真实拖入项的路径,页面不能传字符串源路径;目标目录过 `assertWithinAllowedRoot`,同名不覆盖:同名项经 [`nextAvailableName`](../src/shared/dedupe-name.ts) 自动改名为 `名字 (n).扩展名`,每个主进程批次的复制并发上限 4;渲染层首批固定为 8 个拖入项,后续批量随已处理数递增,兼顾早期可见反馈与目标目录去重快照的扫描次数;每批完成就更新进度并刷新,不再等数百项全部复制完才有反馈;没有路径的拖入项在 preload 被跳过,渲染层按拖入数与结果数之差提示跳过了几项([docs/10](./10-ui.md))。去重按平台的大小写规则比较(`CASE_INSENSITIVE_FS`):大小写只差一点的同名项同样得到 ` (n)` 后缀(此前被当成两个名字,复制时才撞上已有文件而报错)。**源不得是目标目录自身或其子树**(`assertNotOwnSubtree`):把文件夹拖进自己(或自己的下级)会在复制前整项报错,同批其余项照常导入——此前会递归复制到磁盘 / 路径耗尽 |
+
+**文件已到位，标签同步失败**　`fs:rename`、`fs:move` 和 `fs:copy` 在文件操作失败时抛错。文件操作完成后，[主进程](../src/main/services/fs-write.ts) 等待 sidecar 和缓存更新分别结束，返回 `metadataSynced` 标记。值为 `false` 时，[界面](../src/renderer/services/transfer-notice.ts) 显示带目标名称的警告，仍按实际文件位置刷新列表、目录树和已打开的标签页。单独的缩略图或扫描缓存错误只记日志。
+
+**恢复跨卷移动**　主进程以同一个任务 ID 记录复制、清理与元数据同步。所有阶段都按原有位置权限约束访问，两端父目录须保持原身份。禁止顶层链接和无法确认身份的源项。见[复制中断测试](../src/main/services/cross-volume-intent.test.ts)和[清理中断测试](../src/main/services/cross-volume-move.test.ts)。
+
+**复制前记录**　目标尚不存在时，主进程先读取源树，包括目录中的元数据文件。按父目录在前的顺序记录相对路径、类型、源身份与状态摘要，以及文件内容或链接文本的 SHA-256。源清单原子保存成功后才创建第一个目标条目。首次保存失败时不复制、不清理，之后补存也不会触发文件操作。每个目录、文件和链接都要求新建，不合并已有目录。复制过程中只处理清单里的条目。
+
+**在写完前保存目标身份**　优先把清单中最后一个非空普通文件留到最后写。其余普通文件由系统用 `COPYFILE_EXCL` 复制，目录、链接分别独占新建。若普通文件全为空，选最后一个空文件。没有普通文件时，直接核验目录与链接并保存清理清单。
+
+1. 最后一个文件以 `ax` 独占创建并持有只追加句柄。记录设备号、文件 ID、创建时间、模式和单链接约束的摘要。该文件的长度和修改时间在写入时会变化，因此内容须单独匹配复制前记录的 SHA-256。其他目标项已经写完，保存包含时间戳等状态的摘要。记录逐项对应源清单，另存目标根身份与父目录身份。
+2. 主进程先原子保存归属凭据，再向持有的句柄分块追加主数据。每次写前复核身份、路径和已写长度，处理短写。保存失败即停止，留下的空文件或不完整副本不会在补存或恢复时被追加、覆盖或删除。写完后再保存包含完整状态摘要的清理清单。
+3. 在 Windows 上，[附加数据流处理](../src/main/services/move-file-streams.ts)调用系统 Windows PowerShell 枚举最后一个文件的命名流。只读枚举使用固定命令，路径以环境变量传递。主进程独占新建同名流并刷盘，有命名流时将其摘要纳入归属记录及清理清单。枚举、复制或复核失败均停止清理。
+
+**复制中断后的核对**　启动读取队列本身不会访问记录中的路径。界面请求待处理列表时，主进程先核查本次会话的两端权限，再只读核对源树、目标树及内容。可通过「重新核对」更新结果。仅完整且归属核验通过的副本可单独申请清理。其他结果只能重新核对或移除记录。所有恢复路径都不会重放复制或续写。
+
+| 核对结果 | 判定依据 |
+| --- | --- |
+| 目标不存在 | 已核实源树，目标根条目不存在 |
+| 副本不完整 | 目录缺少预期项，或较短文件与源文件相同长度的前缀一致 |
+| 内容完整且归属已确认 | 目标根、父目录及每个条目的身份与原记录一致，两端内容和清单成员全部匹配。可通过「继续清理」确认 |
+| 内容完整，身份未保存 | 所有路径、类型和内容匹配，但没有当时的目标身份凭据。即使是同内容的替换件，也不会据此赋予删除权限 |
+| 已变化 | 源项变化、目录新增条目、内容不匹配或身份冲突 |
+| 无法核对 | 位置未授权、只读、不可访问或读取失败 |
+
+**已有两端身份时**　有归属凭据但尚无清理清单时，申请清理会重新读取全部条目。列表中的状态不授予清理权限。确认后先将相同任务 ID 的清理清单持久化，保存失败不删除任何源项。
+
+1. 用户对单项选择「继续清理」并在[原生对话框](../src/main/move-cleanup-prompt.ts)确认后，主进程在目标目录锁中核对当前权限、两端父目录、清单内全部副本及仍在的源项，校验内容并要求系统刷写副本。在支持目录同步的平台还会同步目标目录与父目录。权限、目录成员、对象身份或内容不符，或者刷盘失败，都会停止清理。
+2. 按清单逆序处理，删除前再次核对该项及其祖先。目录内的链接只比较链接文本并移除链接本身。目录只能用 `rmdir` 移除空目录。重启时，只允许逆序清理对应的连续尾段已缺失，仍须验证这部分的全部副本。源目录清空到一半或最后一个源项刚删除时退出，都可按相同清单恢复。检查与文件系统删除调用之间没有跨进程原子锁。
+3. 确认源路径已空后，同一个任务转为仅同步元数据，先保存阶段，再执行下述标签同步。后续元数据失败只重试同步。批量同步不处理清理任务。「仅移除记录」保留两处现有文件。见[恢复与中断测试](../src/main/services/cross-volume-move.test.ts)。
+
+**单独重试元数据**　[重试队列](../src/main/services/metadata-retry.ts)由主进程保存失败步骤，重启应用后可手动重试。移动跨目录时先写目标，成功后只重试清理源记录。清理前核对旧路径仍为空、原目录身份、旧记录内容与目标文件的元数据归属。若目标记录消失，保留源记录供核对。复制与导入优先复用已读到的源元数据，读取失败才重新核对源文件并读取。重试时保留目标的新描述和互斥标签，合并其他标签。导入原标签和看板落点都失败时合并为一项。完成后刷新对应的索引和界面，不重新执行文件操作。见[回归测试](../src/main/services/metadata-retry.test.ts)。
+
+**重启恢复**　[本地队列](../src/main/services/metadata-retry-store.ts)位于 `userData/metadata-retries.json`，独立于 Redux 配置和各位置的 `.whale`。纯元数据任务使用版本 2，保存任务 ID、路径、文件身份、源元数据快照、已写入阶段、待追加标签和重试进度，兼容读取版本 1。含跨卷清理清单时使用版本 3，只有复制前源清单时使用版本 4，含提前保存的目标归属凭据时使用版本 5。多个阶段可以共存，按队列中要求的最高版本写入，旧版本应用会拒绝读取不支持的版本。启动时只恢复列表，退出时等待进行中的同步和写盘。主进程经 `atomicWriteText` 串行提交，每项独立确认。完成或忽略须等队列保存成功才从列表移除。队列写入失败会中止本批后续写入并提示。损坏、未知版本或外部替换的队列文件保留原样。见[重启测试](../src/main/services/metadata-retry-store.test.ts)。
+
+**队列自动补存**　首次写入失败和后续保存失败都会保留内存中的任务。主进程只设一个定时器，首次等待 1 秒，失败后等待时间翻倍，最长 30 秒，保存成功后清除计时并恢复初始间隔。定时器和手动操作共用串行写入流程，读取当前任务状态，保存期间新入队的任务由后续写入覆盖。启动时因权限等文件系统错误无法读取队列，会在恢复后验证原队列、合并新任务，再保存。已确认损坏、身份不符或不支持的队列不会被覆盖。补存不会执行源文件清理、标签同步、移动或复制。见[自动补存和退出测试](../src/main/services/metadata-retry-autosave.test.ts)。
+
+**中断后如何判断能否重试**　用户发起重试时，先检查当前权限和文件身份，再在目录写锁内判断。见[故障测试](../src/main/services/metadata-retry-crash.test.ts)。
+
+1. 写目标前，先在队列记录相关条目的原始摘要。同目录改名同时覆盖旧名和新名。临时文件写完并执行 `datasync` 后，先保存随机临时文件名和文件身份，再复核权限、目标文件、临时文件和聚合文件版本，最后原子替换 `wsd.json`。新内容和[提交摘要](./03-tagging.md)一同生效。
+2. 重启后若目标对象和提交摘要匹配，只补办完成确认。跨目录移动还要先保存目标已写入的进度，再按需清理来源。若未进入替换阶段、已确认替换失败或同一临时文件仍未发布，且相关条目保持原样，才可重新生成元数据。不会直接发布或删除上次进程遗留的临时文件。
+3. 摘要失效且无法确定是否已写入、用户修改了原条目，或版本 1 中断的任务缺少进度证据时，保留待核对项。单项、批量和过期 IPC 请求均跳过它。确认现有标签与描述后可忽略。
+
+**持久性边界**　支持目录同步的平台还会在重试的关键替换后同步父目录。Windows 下 Node 无法通过普通目录句柄执行此操作。进程强退与磁盘报错可用故障注入覆盖，实际断电的持久性仍受文件系统、存储设备和网络共享影响。首次补存成功前，新任务仍仅存在于内存中。强制结束进程、断电或明确选择不保存并退出，可能丢失尚未落盘的任务。
 
 **链接测试**　[文件操作测试](../src/main/ipc/fs-write.test.ts)和[语义关系测试](../src/main/semantic-relations.test.ts)优先创建真实文件符号链接。仅在 Windows 的 [symlink 夹具](../src/main/test-support/file-symlink.ts)返回 `EPERM` 时输出诊断，改用目录联接验证越界、悬空和元数据末级路径。复制测试仍实际复制目录，检查 `verbatimSymlinks` 和目标内容独立性。支持文件链接的环境另核对相对链接文本和解析结果。产品调用和断言中的权限错误照常失败。
 
-**批量导入的缓存失效**：`importExternal` 对每个文件并行复制 sidecar / 缩略图，整批结束后只要至少一个文件复制成功，就用首个导入文件路径执行一次 `invalidateRecursiveScan(importedPaths[0])`；该路径的目标父目录与其他成功项相同，因此一次调用会清理目标目录自身及其祖先缓存。系统拖放与 Windows 文件剪贴板导入共用这条路径。全部失败时不新增失效；失效自身失败只记录警告并上抛原有逐文件结果，不会把已复制成功的数据改算成失败。
+**批量导入的缓存失效**：`importExternal` 分批复制文件和缩略图，按目录同步 sidecar，整批结束后只要至少一个文件复制成功，就用首个导入文件路径执行一次 `invalidateRecursiveScan(importedPaths[0])`；该路径的目标父目录与其他成功项相同，因此一次调用会清理目标目录自身及其祖先缓存。系统拖放与 Windows 文件剪贴板导入共用这条路径。全部失败时不新增失效；失效自身失败只记录警告并上抛原有逐文件结果，不会把已复制成功的数据改算成失败。
 
-**批量导入的标签写入**：任务视角给每个拖入项补同一张标签时，渲染层按复制批次调用一次 `sidecar:writeMany`，不再为每个文件单独执行一次 `wsd.json` 的读改写。主进程先校验完整批次的路径与元数据形状，再按父目录分组；同目录在同一目录锁内只加载一次聚合、逐项使用与单写相同的 **patch 语义**(补丁里出现的字段才替换，见 [docs/03 §2](./03-tagging.md))，同一批次里对同一项的两次更新依次叠加，最后仍经 `persistWsd` 原子落盘。批写失败会逐文件重试以保留部分成功并报告实际失败数；不同目录不组成一个全局事务，沿用单写 API 的独立提交边界。
+**批量导入的标签写入**　[import-sidecars.ts](../src/main/services/import-sidecars.ts) 按源目录读取已复制文件的标签、颜色和描述。正常情况下每个源目录读取一次，每个目标目录经 `writeSidecars` 提交一次。源目录批读失败时逐项读取，保留其他文件的元数据。文件已复制但元数据同步失败时单独报告，保留已复制路径。拖入看板等指定落点时，渲染层再调用 `sidecar:editTags`，按当前工作流增量添加标签。互斥标签按族替换，其他标签和描述保留，见 [docs/03 §2](./03-tagging.md)。
 
 > **Toast 严重度**:FileList 的 notice([file-list/useFileListNotice.ts](../src/renderer/components/file-list/useFileListNotice.ts))是结构化 `{ text, severity, openTrash? }`,严重度由产生处显式携带(`showNotice(msg, severity?)`,默认 error),不从本地化文本前缀匹配推断(前缀匹配在 ja/ko 下恒真 → 错误显示成成功;en/zh 下 moved/packaged 成功反显示红色)。成功:movedToTrash / deletedPermanently(warning) / tagsApplied / movedItems / packaged / importedItems / folderThumbnail·Background Set·Cleared。
 
@@ -109,6 +152,21 @@
 
 ## 7. 原子写
 
+示例内容的 `exclusive` 模式在临时文件同步并关闭后用硬链接发布，再清理临时文件。同名目标会使发布失败，文件系统不支持硬链接时也会报错。普通更新使用下面的替换流程。
+
+<a id="guide-recovery"></a>
+**旧版示例说明的中断恢复**　[迁移服务](../src/main/sample-guide-migration.ts)只处理[内置映射](../src/shared/sample-library.ts)中的说明。创建硬链接前，通过 `atomicWriteJson` 在应用配置目录写入单项记录。首次写入失败时保留原文件。记录只含操作编号、校验值、文件和元数据摘要、临时文件凭据及阶段信息，不保存标签明文或用户指定路径。
+
+1. 原说明必须与内置版本逐字节相同、只有一个文件名且目标无残留元数据。独占发布后必须恰有两个名称，文件身份、修改时间、大小和内容均与原记录匹配。同名抢占导致发布失败时撤销本次记录。
+2. [标签写入](../src/main/sidecar.ts)在目标目录锁内检查原条目，发布前记录已同步的临时文件身份。目标标签与操作回执一次落盘。重启后，只有目标回执匹配才视为已提交。无法确认上次写入结果时保留两端，避免恢复用户后来清空的标签。
+3. 移除旧名称前保存清理阶段，持有源目录锁核对两端标签、目录和文件身份，再复核内容。若旧名称已移除，只处理已确认未变的残留源标签。完成后移除私有记录，只对空目录调用 `rmdir`。应用外进程可以绕过目录锁，文件系统没有提供校验与删除的一体化事务。
+4. 已授权位置及只读列表同步后、重新选择示例库时均可恢复。相同记录的恢复请求串行执行。没有记录、路径被替换、用户添加硬链接、权限不足、标签冲突或记录损坏时不会继续删除。中断发生在建链接前时，重启不会创建链接。参见[进程退出测试](../src/main/sample-guide-migration.test.ts)。
+
+**无记录硬链接的手动清理**　用户在[教程](./10-ui.md)发起核对后，主进程只读取已授权示例库的内置新旧说明路径。两端必须是同一普通文件、链接数为 2，内容与当前语言包逐字节相同。预览不创建目录或锁文件，不迁移旧标签。系统确认后复查目录及文件身份、链接数、时间、内容、权限和两端元数据。发现并发修改时需要重新核对。
+
+- 两端元数据相同或只有保留位置有元数据时，把已核对的目标摘要写入私有记录，保留该位置原来的标签文件。只有旧位置有元数据时，先用带回执的写入将其保存到保留位置。两端均无元数据时不添加默认标签。
+- 两端元数据冲突、归属待核实、发现其他回执或无法解读的旧标签时不提供清理操作。确认凭据写盘失败时不移除旧名称。落盘成功后复用上述中断恢复流程。参见[手动核对测试](../src/main/guide-review.test.ts)。
+
 [src/main/atomic-write.ts](../src/main/atomic-write.ts):
 
 ```
@@ -145,23 +203,25 @@ atomicWriteText(path, data, options) / atomicWriteJson(path, value, options) / a
 
 ## 8. redux-persist(主进程 IO)
 
-**位置**：`%APPDATA%/WhaleTag/persist/whale-root.json`。redux-persist 的 root key = `whale-root`（[configureStore.ts](../src/renderer/store/configureStore.ts)），文件名由 `persistDir() + sanitize(key) + '.json'` 拼出，特殊字符替换为 `_`。
+**位置**：`%APPDATA%/WhaleTag/persist/persist_whale-root.json`。redux-persist 的存储键为 `persist:whale-root`（[configureStore.ts](../src/renderer/store/configureStore.ts)），文件名由 `persistDir() + sanitize(key) + '.json'` 拼出，特殊字符替换为 `_`。
 
 **为什么走主进程异步 IO**：localStorage 由 Chromium 异步 flush，OS 强杀或 close-fallback 可能丢掉最后的写入；同步 `sendSync` 又会同时阻塞 renderer 与主进程。当前链路使用 async `invoke` + async fs，`setItem` resolve 时字节已落盘。rehydration 由 `PersistGate` 管理，退出时必须完成 flush 握手。
+
+**配置结构检查**　[存储适配器](../src/renderer/store/storage.ts) 对磁盘和旧 localStorage 的 `persist:whale-root` 使用同一套校验。根必须是非空对象，各分区内容必须是可解析的 JSON 字符串。对已存在的位置、最近目录、保存搜索、标签库、工作流分区，检查对应的 `items`、`groups` 或 `stages` 是否为数组。旧版本可以缺少整个分区。结构损坏或读取集合回执失败时暂停保存，迁移前校验失败会保留原 localStorage 键。
 
 **旧 localStorage 迁移是一次性的**：`storage.getItem` 在持久化文件不存在时才回退读 localStorage 里的旧 blob；文件写盘成功后同一处紧接着 `removeItem` 旧键（[storage.ts](../src/renderer/store/storage.ts)）。旧 blob 留着不会"多一份备份"——只会在文件日后单独丢失时让迁移再跑一遍，把设置退回迁移那一天；每会话写盘保留的 `.bak` 才是回退点。
 
 **调用链**：renderer `storage.getItem/setItem` → `window.whale.persistRead / persistWrite` → `ipcRenderer.invoke('persist:read' / 'write')` → main `persistRead / persistWrite`。
 
-主进程按需解析 `persistDir()`，读取用 `fsp.readFile`，写入走 `atomicWriteText`（tmp + datasync + rename）；除 `ENOENT` 外的错误均上抛（`.bak` 见下文）。
+主进程按需解析 `persistDir()`，拒绝重定向的 `persist` 子目录以及链接、多硬链接和非普通文件。通过文件句柄读取，打开前后及读完时核对文件身份与版本。配置和回执通过 `atomicWriteText` 写入，发布前再次核对路径及原文件。IPC 的键名和写入权限见[安全边界](./13-security.md)。
 
 **日志与删除**：`persist-storage.ts` 不为每次 read/write 打日志，真实 IO 失败保留 `console.error`。`persistDelete` 只把 `ENOENT` 视为已删除；EPERM / EBUSY / EIO 等错误记录后重新抛出，避免 redux-persist 误判 purge 成功、下次启动复活旧状态。
 
-**读失败 ≠ 首次运行**：`persistRead` 只把 `ENOENT` 返回为 `null`，权限 / EIO / 共享冲突等错误记录后上抛；renderer [storage.ts](../src/renderer/store/storage.ts) 也把 IPC 异常和非字符串返回值转为 reject。否则 redux-persist 在 reject 或 5 秒 rehydrate 超时后会采用默认 state，`conditionalUpdate` 可能把默认值写回并覆盖真实文件。
+**恢复失败保护**　只有首次检查未发现文件时才按首次启动处理。已发现的文件在打开或读取过程中消失也算读取失败。读取失败、空白文件、无效 IPC 返回值都会触发读失败报告。`configureStore` 的中间件在 reducer 收到带错误的根 `REHYDRATE` 前暂停持久化，覆盖 JSON 解析失败、迁移报错和 5 秒超时。此时界面可使用默认设置，关窗不会用默认设置覆盖原文件。
 
 `configureStore` 注册 `createPersistFailureReporter`（[persist-failure.ts](../src/renderer/store/persist-failure.ts)）：读失败时 `persistor.pause()` 并通过 `notifyApp(t('persistReadFailed'))` 提示；写 / 删失败提示 `persistWriteFailed`，30 秒内至多一次。窗口出现前的通知由 [app-notice.ts](../src/renderer/services/app-notice.ts) 暂存，最多 4 条，首个订阅者挂载时补发。
 
-**一次性 `.bak`**:`persistWrite` 在本次会话第一次成功写盘前,若主文件已存在则 `fsp.copyFile` 到同目录 `<key>.json.bak`(每进程每 key 只做一次;备份失败只 warn,不阻塞写)。这给"读到损坏 JSON"或误覆盖留一个最近可用的副本;`.bak` 不参与读取,也不自动恢复。
+**保存顺序与备份**　渲染层把写入、回执确认和删除按调用顺序排队，等待最近一次保存也会等待前面的操作。主进程对同一配置文件串行执行准备目录、`backupOnce`、原子写入和删除。主文件不存在时跳过备份。进程首次覆盖已有配置前，以 `atomicWriteBytes` 将原始字节写入同目录临时文件，同步后再发布到 `<key>.json.bak`，供手动恢复。备份失败会保留旧备份、记录警告，主文件仍可保存。覆盖成功后，本次会话不会再拿后续版本替换备份。若主文件在备份期间被替换，则中止本次保存并报错。
 
 **写盘节流**:`persistConfig.throttle = 1000`(毫秒),把连续 dispatch(打字、拖拽)合并进一次 `setItem`;`extensions` reducer 的 `SET_FILE_EDIT_STATE` 在 dirty/saving 未变化时返回原 state,避免无意义的 slice 更新。
 
@@ -172,7 +232,9 @@ atomicWriteText(path, data, options) / atomicWriteJson(path, value, options) / a
 - [集合和持久化状态](../src/renderer/services/collection-save-flush.ts)先执行 `persistor.flush()`。正在写入的路径标为待核对，避免下次直接重写。如果还有集合操作，等回执更新状态后再执行一次 `persistor.flush()`。
 - [扩展编辑器](../src/renderer/hooks/ExtensionContextProvider.tsx)对有未保存改动的标签页逐个调用 `requestSave`。每页最多等 5 秒，失败时保留未保存标记并报告错误。
 
-渲染层完成处理后发送 `app:flush-complete`，主进程销毁窗口。若 8 秒内未收到回应，`closeFallback` 会强制关闭。
+渲染层完成后发送 `app:flush-complete`。若 8 秒内未收到回应，`closeFallback` 结束等待渲染层的步骤。此超时不会跳过队列保存检查，也不会关闭正在显示的确认框。
+
+[主进程](../src/main/main.ts)在退出前暂停接收会新增或更改重试任务的操作，等待已开始的移动、复制、改名、导入和元数据操作完成，再立即补存。仍有未保存的任务或进度时，显示[原生确认框](../src/main/services/metadata-retry-exit.ts)。默认和 Esc 均取消退出，恢复接收操作和自动补存。选择重试保存后若再次失败会重新提示。只有保存成功或用户明确放弃保存，才会停止服务、销毁窗口并退出。重复关窗或退出共用这次确认。macOS 仅关窗时应用继续运行，自动补存仍生效。
 
 <a id="collection-receipt"></a>
 **集合打标的强退恢复**

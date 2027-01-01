@@ -2,7 +2,7 @@ import i18n from 'i18next';
 import { initReactI18next } from 'react-i18next';
 
 import en from '-/locales/en/common.json';
-import { SUPPORTED_LANGUAGES, type SupportedLanguage } from './supported-languages';
+import { isSupportedLanguage, SUPPORTED_LANGUAGES, type SupportedLanguage } from './supported-languages';
 
 export { SUPPORTED_LANGUAGES, type SupportedLanguage };
 
@@ -39,16 +39,15 @@ const loadedLanguages = new Set<string>(['en']);
  * fallback (`en`) — the caller must not be left waiting on a broken promise.
  */
 export async function ensureLanguageBundle(language: string): Promise<void> {
-  if (loadedLanguages.has(language)) return;
-  const loader = (LOADERS as Partial<Record<string, () => Promise<{ default: unknown }>>>)[
-    language
-  ];
-  if (!loader) return; // Not a shipped language: i18next falls back to `en`.
+  if (!isSupportedLanguage(language) || language === 'en' || loadedLanguages.has(language)) return;
+  const loader = LOADERS[language];
   try {
     const mod = await loader();
     const bundle = mod.default as Record<string, unknown>;
     if (typeof bundle === 'object' && bundle !== null) {
-      i18n.addResourceBundle(language, 'common', bundle, true, true);
+      // Every shipped locale supplies a complete namespace. No recursive
+      // merge of resource keys is needed, even when the profile changes language.
+      i18n.addResourceBundle(language, 'common', bundle);
     }
   } catch (error) {
     // A broken chunk (or an offline update) must not take the UI down: the

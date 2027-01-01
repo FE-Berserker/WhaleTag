@@ -348,9 +348,10 @@ export interface IpcChannels {
     args: [roots: string[], readOnlyRoots?: string[]];
     result: void;
   };
-  'fs:rename': { args: [oldPath: string, newPath: string]; result: void };
-  'fs:move': { args: [oldPath: string, newPath: string]; result: void };
-  'fs:copy': { args: [sourcePath: string, destPath: string]; result: void };
+  'fs:rename': { args: [oldPath: string, newPath: string]; result: FileTransferResult };
+  'fs:resumeMoveCleanup': { args: [id: string, workflow: string[]]; result: FileTransferResult | null };
+  'fs:move': { args: [oldPath: string, newPath: string]; result: FileTransferResult };
+  'fs:copy': { args: [sourcePath: string, destPath: string]; result: FileTransferResult };
   /**
    * The wire form of `importExternalFiles`: preload has already resolved the
    * dropped `File` objects to their paths, so main receives paths only.
@@ -379,7 +380,7 @@ export interface IpcChannels {
   'fs:createTextFile': { args: [filePath: string, content: string]; result: void };
   'fs:writeTextFile': { args: [filePath: string, content: string]; result: void };
   'fs:writeBinaryFile': { args: [filePath: string, base64: string]; result: void };
-  'fs:openNative': { args: [targetPath: string]; result: void };
+  'fs:openNative': { args: [targetPath: string]; result: 'opened' | 'cancelled' };
   'fs:zipDirectory': { args: [dirPath: string]; result: string };
   'fs:zipEntries': { args: [paths: string[], zipPath: string]; result: string };
   'shell:openTrash': { args: []; result: void };
@@ -442,8 +443,11 @@ export interface IpcChannels {
     args: [updates: { filePath: string; meta: SidecarMeta }[]];
     result: void;
   };
+  'sidecar:listRetries': { args: []; result: MetadataRetryList };
+  'sidecar:retry': { args: [ids: string[], workflow: string[]]; result: number };
+  'sidecar:discardRetry': { args: [id: string]; result: void };
   'sidecar:editTags': {
-    args: [edits: TagEdit[], workflowValues: string[]];
+    args: [edits: TagEdit[], workflowValues: string[], origin?: 'file-operation'];
     result: TagEditResult[];
   };
   'collection:canEdit': { args: [rootPath: string]; result: boolean };
@@ -539,6 +543,11 @@ export interface IpcChannels {
     args: [language: string];
     result: UpgradeSampleLocationResult;
   };
+  'onboarding:listLegacyGuides': { args: []; result: LegacyGuideReview[] };
+  'onboarding:confirmLegacyGuide': {
+    args: [token: string];
+    result: 'cleaned' | 'cancelled' | 'changed';
+  };
   'window:captureRegion': { args: [rect: CaptureRegionRect]; result: string };
   'window:minimize': { args: []; result: void };
   'window:maximizeToggle': { args: []; result: void };
@@ -568,6 +577,19 @@ export interface IpcChannels {
   'share:setMessageIdentity': { args: [req: ShareIdentityRequest]; result: ShareMessagesView };
 }
 
+/** Display-only. Only the main process can turn a one-use token back
+ * into a verified pair, and the native confirmation is still required. */
+export interface LegacyGuideReview {
+  source: string;
+  target: string;
+  sourceMeta?: SidecarMeta;
+  targetMeta?: SidecarMeta;
+  bytes?: number;
+  modified?: number;
+  reason?: 'links' | 'modified' | 'conflict' | 'readOnly' | 'unsafe';
+  token?: string;
+}
+
 /**
  * Outcome of `onboarding:createSampleLocation`. `missingCount` is how many of
  * the pack's files an existing library lacks (0 for `created`) — the
@@ -592,11 +614,37 @@ export interface CaptureRegionRect {
   height: number;
 }
 
+/** The renderer can only request an existing task by ID. */
+export interface MetadataRetryList {
+  items: MetadataRetry[];
+  storageError?: 'read' | 'write';
+}
+
+export type MoveCopyCheck = 'checking' | 'owned' | 'missing' | 'incomplete' | 'matching' | 'changed' | 'unavailable';
+
+export interface MetadataRetry {
+  /** Only the main process can verify ownership and request separate confirmation. */
+  copyCheck?: MoveCopyCheck;
+  id: string;
+  /** Only an individually confirmed source cleanup may remove user files. */
+  cleanupSource?: string;
+  target: string;
+  status: 'pending' | 'running' | 'failed' | 'changed' | 'sourceAccess' | 'review';
+}
+
+/** Resolution means the file is in place. A sidecar failure must not trigger
+ * a second move, rename or copy of the file itself. */
+export interface FileTransferResult {
+  metadataSynced: boolean;
+}
+
 /** Outcome of `fs:importExternal`: what a drop of OS files copied into a location. */
 export interface ImportExternalResult {
   copied: number;
   errors: string[];
   importedPaths: string[];
+  /** Copies that succeeded but could not carry over their original metadata. */
+  metadataFailures?: string[];
 }
 
 export type ClipboardImportResult =
@@ -663,6 +711,8 @@ export interface WhaleApi {
    */
   createSampleLocation: IpcInvoke<'onboarding:createSampleLocation'>;
   upgradeSampleLocation: IpcInvoke<'onboarding:upgradeSampleLocation'>;
+  listLegacyGuides: IpcInvoke<'onboarding:listLegacyGuides'>;
+  confirmLegacyGuide: IpcInvoke<'onboarding:confirmLegacyGuide'>;
 
   /** Register configured location roots so main can confine writes to them. */
   setAllowedRoots: IpcInvoke<'fs:setAllowedRoots'>;
@@ -672,6 +722,7 @@ export interface WhaleApi {
   // Mutations (reject on failure — never resolve success on error)
   rename: IpcInvoke<'fs:rename'>;
   move: IpcInvoke<'fs:move'>;
+  resumeMoveCleanup: IpcInvoke<'fs:resumeMoveCleanup'>;
   copy: IpcInvoke<'fs:copy'>;
   /**
    * Copy files/folders the user dragged in from the OS into `destDir`; never
@@ -815,6 +866,10 @@ export interface WhaleApi {
   writeSidecar: IpcInvoke<'sidecar:write'>;
   /** Batch form used by external import: avoids one wsd.json rewrite per file. */
   writeSidecars: IpcInvoke<'sidecar:writeMany'>;
+  listMetadataRetries: IpcInvoke<'sidecar:listRetries'>;
+  retryMetadata: IpcInvoke<'sidecar:retry'>;
+  discardMetadataRetry: IpcInvoke<'sidecar:discardRetry'>;
+  onMetadataRetriesChanged: (cb: () => void) => () => void;
   editTags: IpcInvoke<'sidecar:editTags'>;
   canEditCollection: IpcInvoke<'collection:canEdit'>;
   editCollectionTags: IpcInvoke<'collection:editTags'>;

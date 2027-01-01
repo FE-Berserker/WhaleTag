@@ -14,10 +14,19 @@ Only the unreleased work and the current minor series (0.9.x) are kept here. Rel
 
 ### Added
 
+- 在「设置 → 教程」新增「核对旧版说明」。可对照没有迁移记录的旧说明硬链接及两端标签，逐项确认移除旧名称。遇到文件变化或标签冲突时保留两端。
+  Added “Review old guides” to Settings → Tutorial. Compare legacy hard links and their tags before confirming removal of an old name. File changes or conflicting metadata leave both names intact.
+
+- **跨卷移动恢复**　应用在复制前保存源清单，并在最后一个文件写完前记录目标身份。若副本刚写完应用就退出，重启后仍可核对文件归属和内容，确认「继续清理」后只清理匹配的源文件。不会重复复制。副本不完整、身份不明或文件发生变化时，两端文件都会保留。
+  **Resume cross-volume moves**　WhaleTag saves a source manifest before copying and records destination identities before the final file finishes writing. If the app exits just after the copy completes, it can verify ownership and contents after restart. Choose Resume cleanup to remove only matching originals. No copy is replayed. Incomplete copies, missing proof or changes to either file stop cleanup.
+
+- **单独重试标签同步**　移动、重命名、复制、导入或带标签新建成功后，如果标签或描述未能同步，可在标题栏下方逐项或全部重试。待处理项保存在本机，重启后可继续手动重试。写入前重新检查文件身份和位置权限，不会再次移动或复制文件。重试中断后会跳过已确认的写入。若结果无法确认，会保留任务并提示核对，保护后来修改的标签和描述。
+  **Retry metadata sync**　After a successful move, rename, copy, import or tagged creation, retry failed tags and descriptions individually or together below the title bar. Pending items are saved locally for manual retry after a restart. Each attempt checks file identity and location permissions again and leaves files in place. After an interruption, confirmed writes are skipped. Uncertain items stay on the list for review to protect later edits to tags and descriptions.
+
 - **首次启动指引与内置教程**：尚无位置时的欢迎页新增三步指引（添加文件夹 → 浏览并打标签 → 以后再找到它）和「打开教程」入口；设置对话框在「系统与帮助」分组新增「教程」分类——首屏是四步快速上手的卡片（每张只有一行说明，进度随上手清单同步），位置 / 标签与工作流阶段 / 视图 / `.whale` 元数据四个核心概念、隐私说明与默认快捷键（含 F1 打开教程、Ctrl/⌘+, 打开设置）默认折叠，并可一键跳到视图、标签与工作流、键盘、高级四个相关分类。教程是纯静态文案，不做任何 IO，也进入设置搜索（关键词：帮助 / 教程 / 入门 / guide / onboarding）。
   **First-run guidance and an in-app tutorial**: the empty welcome screen now shows three steps (add a folder → browse and tag → find it later) plus an Open tutorial link, and Settings gains a Tutorial section in the System & help group — the first screen is a grid of four quick-start cards (one line each, progress shared with the getting-started checklist), while the four core concepts (locations, tags & workflow stages, views, `.whale` metadata), the privacy model and the default shortcuts (starting with F1 to open the tutorial and Ctrl/⌘+, for Settings) start folded; buttons jump to the related View, Tags & Workflow, Keyboard and Advanced sections. The tutorial is static copy with no IO and is reachable from the settings search (keywords such as help / guide / onboarding).
 - **创建示例位置**：欢迎页与「设置 › 教程」都可以一键创建一个示例位置，让教程里的每一步都能亲手试一遍。先弹原生对话框选一个父目录，示例内容写进其中**新建**的 `WhaleTag 示例`（英文界面为 `WhaleTag Sample`，其他语言同理）文件夹——12 个都带标签的示例文件，其中含有颜色、描述、工作流阶段、评分与优先级的用例，两个项目文件夹演示文件夹标签，两份入门说明直接放在示例根目录（一打开位置，列表、网格、画廊与知识图谱里就有带标签的文件），内容随界面语言在英文 / 简体 / 繁体 / 日文 / 韩文之间切换。创建后自动添加为位置；同名文件夹已存在且是示例内容时原样复用，不合并、不覆盖；写入失败会清理刚建的空文件夹并提示。渲染层不能指定任何路径或文件名。在教程里创建后，结果提示带「打开示例库」：切到该位置并关掉设置，直接落在示例文件里练手。
-  **Create a sample location**: the welcome screen and Settings › Tutorial offer a one-click sample location so every step of the tutorial can be tried by hand. A native dialog picks the parent folder and the content is written into a **new** `WhaleTag Sample` (localized per language) subfolder — 12 sample files, all tagged, with examples of colors, descriptions, workflow stages, ratings and priorities, plus two project folders that demonstrate folder tags; the two getting-started notes sit at the sample root, so the list, grid, gallery and knowledge graph show tagged files the moment the location opens. Content is in English / Simplified / Traditional Chinese, Japanese or Korean to match the UI language. The folder is added as a location automatically; an existing folder that already holds the sample content is reused as-is, never merged or overwritten; a failed write removes the freshly created folder and reports the error. The renderer cannot name any path or file. Created from the tutorial, the outcome offers Open sample library: it switches to that location and closes Settings so you land right in the sample files.
+  **Create a sample location**: the welcome screen and Settings › Tutorial offer a one-click sample location so every step of the tutorial can be tried by hand. A native dialog picks the parent folder and the content is written into a **new** `WhaleTag Sample` (localized per language) subfolder — 12 sample files, all tagged, with examples of colors, descriptions, workflow stages, ratings and priorities, plus two project folders that demonstrate folder tags; the two getting-started notes sit at the sample root, so the list, grid, gallery and knowledge graph show tagged files the moment the location opens. Content is in English / Simplified / Traditional Chinese, Japanese or Korean to match the UI language. The folder is added as a location automatically; an existing folder that already holds the sample content is reused as-is, never merged or overwritten; a failed write reports the error and removes only empty folders. The renderer cannot name any path or file. Created from the tutorial, the outcome offers Open sample library: it switches to that location and closes Settings so you land right in the sample files.
 - **首次提示条与「再次显示提示」**：主列表上方会出现一行 36 px 的提示条，按顺序介绍视图、属性托盘、搜索与快捷键；切到任务看板、日历或知识图谱时，各多一条只在该视图下出现的提示（拖卡片改阶段 / 日期标签落在哪天 / 共用文件的标签靠在一起）。可以「下一条」逐个看，或「不再显示」永久关闭（记录在 `settings.tipsDismissed`）。全部关闭后不再占空间；「设置 › 教程 › 再次显示提示」一键全部恢复。
   **First-run tips banner and Show tips again**: a 36 px banner above the file list introduces views, the properties tray, search and shortcuts in turn; switching to the task board, the calendar or the knowledge graph adds one tip that only shows in that view (drag cards to change stage / where date tags land / tags that share files pull together). Step through them with Next tip or dismiss any of them for good (kept in `settings.tipsDismissed`). Once every tip is dismissed the banner takes no space, and Settings › Tutorial › Show tips again brings them all back.
 - **「关于 › 本版本更新内容」**：关于页以折叠面板展示当前版本的更新摘要，内容直接读自构建时打进渲染层的 `CHANGELOG.md`（不依赖磁盘文件）；每条按「中文段 + 英文段」的约定只显示与界面语言一致的一段，并按 Added / Changed / Fixed 分组。当前版本号在变更日志里没有段落时整块不显示。
@@ -35,6 +44,51 @@ Only the unreleased work and the current minor series (0.9.x) are kept here. Rel
 
 - **F1 打开教程，教程与上手清单进度同源**：任何地方按 F1 都直接打开「设置 › 教程」（设置已经停在别的分类时同样跳过去）；教程快速上手的四步现在跟着上手清单的进度走——完成的步骤换成绿色对勾并标「已完成」，第一个未完成的标「下一步」，两边读的是同一份状态，不再各说各话。
   **F1 opens the tutorial and it shares the checklist's progress**: F1 opens Settings › Tutorial from anywhere (also while Settings sits on another section), and the tutorial's four quick-start steps now follow the getting-started checklist — finished steps turn into green ticks marked Done and the first unfinished one is marked Next up, both read from the same state so the two never disagree.
+
+### Changed
+
+- 网格首次显示时按容器实际宽度直接排成多列，减少屏幕外的卡片。网格和属性栏同时需要同一张缩略图时会共用一次请求。
+  The grid uses its measured width for the first layout and mounts fewer offscreen cards. The grid and properties tray now share requests for the same thumbnail.
+
+- 浏览大目录时，列表和网格只在画廊或灯箱需要时生成媒体播放列表。少量多选复用路径索引，文件顺序与界面一致。
+  Lists and grids build the media playlist only when the gallery or lightbox needs it. Small selections reuse the path index and preserve display order.
+- 共享工作台和文件留言按需加载，面板加载失败时可单独重试。日历仅在使用年热力图或中文农历时加载相应依赖。渲染层构建复用多个视图的公共代码，并采用小尺寸页面图标。
+  The shared workspace and file messages load on demand and can be retried independently. The calendar loads chart and lunar data only when those features are used. The renderer shares code across views and uses a smaller page icon.
+
+### Fixed
+
+- 旧版示例说明迁移中断后，应用重启并恢复位置权限时会核对文件和标签，安全清理已确认的旧名称。无法确认归属或发现后续修改时保留两端。
+  After an interrupted sample guide migration, WhaleTag checks the files and tags once location permissions are restored on restart. It removes the old name only when ownership is verified and preserves both names if changes are detected.
+
+- 补齐示例库时保留用户刚修改的标签和说明。迁移旧说明时，如果有文件被替换或目标标签保存失败，会保留旧文件及其标签。
+  Sample updates preserve recent tag and description edits. Guide migration keeps the original file and tags if either file is replaced or the destination tags cannot be saved.
+
+- 配置备份失败时保留旧备份。应用会拒绝重定向的配置路径，并在读写期间文件被替换时中止操作。集合回执只能由主进程写入。
+  Failed profile backups leave the previous backup intact. WhaleTag rejects redirected storage paths and stops if a file is replaced during a read or save. Only the main process can write collection receipts.
+
+- **标签同步队列保存失败**　磁盘空间不足或写入权限受限时，应用会保留待处理任务，定期尝试保存队列。退出前仍未保存时会提醒，可留在应用中或重试保存。自动补存不会再次移动、复制文件或写入标签。
+  **Unsaved tag sync queue**　WhaleTag keeps pending tasks in memory and retries saving the queue when disk space or permissions are unavailable. If changes remain unsaved at exit, you can stay open or retry saving. Background saves leave files and tags untouched.
+
+- 升级了翻译引擎和 Mermaid 使用的公式渲染库。语言包只从随应用发布的词典加载，并关闭了翻译资源的深度合并。
+  Updated the translation engine and Mermaid’s math renderer. Language loading uses only bundled dictionaries and no longer merges translation resources recursively.
+- 更新了 Mermaid 转换器、自动更新和本地 MCP 服务使用的传递依赖，修复运行时依赖审计报告的高危项。
+  Updated transitive dependencies used by Mermaid conversion, the app updater and the local MCP service to resolve high-severity runtime audit findings.
+- 示例库创建和更新会拒绝通过链接写入其他目录，并遵守只读位置设置。旧说明迁移前会检查两端的标签文件，避免文件与原有标签分离。
+  Sample libraries respect read-only locations and reject redirected paths. Guide migration checks metadata at both ends before moving a note.
+- 恢复配置时会检查数据结构。旧配置损坏时保留原副本并暂停保存。
+  Profile recovery validates stored data before migration. A damaged legacy profile stays in place and saving pauses.
+- 移动、重命名或复制完成后，如果标签或描述未同步，界面会提示检查目标位置，MCP 也会列出受影响的路径。
+  When a move, rename or copy completes without syncing tags or descriptions, the app warns you to check the destination and MCP lists the affected paths.
+
+- Windows 上，浏览图片后，缩略图解码缓存可能让其他应用无法立即覆盖保存原图。现在缩略图生成结束后会释放该缓存对原图的占用。
+  On Windows, the thumbnail decoder could keep photos locked after browsing. Other apps can now overwrite the original image once thumbnail generation finishes.
+
+- **文件移动与示例库** 跨卷移动会在清理前核对源和副本，遇到变更就停止。示例库创建或补齐失败时保留已有文件。
+  **Moves and sample libraries** Cross-volume moves verify the source and copy before cleanup and stop if they detect changes. Creating or updating a sample library preserves existing files on failure.
+- **配置恢复** 读取或解析失败、恢复超时时暂停保存，防止默认设置覆盖原文件。连续保存按顺序完成。
+  **Settings recovery** Failed reads, invalid JSON and recovery timeouts pause saving to protect the original profile. Consecutive saves finish in order.
+- **标签、搜索与上手清单** 拖入任务视图保留原有的其他标签。索引区分含空格的标签和多个标签，刷新目录时保留暂时读不到的标签，并区分路径大小写。取消或未能打开文件时，上手清单保持未完成。
+  **Tags, search and onboarding** Task drops preserve unrelated tags. The index distinguishes multiword tags from separate tags, preserves temporarily unreadable tags and respects path case when refreshing folders. Cancelled and failed opens leave the checklist step incomplete.
 
 ## [0.9.0] - 2026-12-30
 

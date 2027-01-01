@@ -54,7 +54,7 @@ export default merge(createBase({ esnext: true, cacheName: 'renderer-dev' }), {
       template: path.resolve(RENDERER_SRC, 'index.html'),
       filename: 'index.html',
       chunks: ['main'],
-      favicon: path.resolve(ROOT_PATH, 'resources', 'icon.ico'),
+      favicon: path.resolve(ROOT_PATH, 'resources', 'logo-32.png'),
       // Same function as the response header main.ts sends (configureCsp) and
       // as the production meta; dev only differs in HMR/eval/dev-server sources.
       templateParameters: () => ({

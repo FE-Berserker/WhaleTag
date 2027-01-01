@@ -16,6 +16,9 @@
 
 - ✅ **P0-1 redux-persist 落盘补 `datasync`**：`persist-storage.ts` 的 `persistWrite` 改调 `atomicWriteText`（原手写 `writeFile`+`rename` 缺 `datasync` 与唯一 tmp 名）。
 - ✅ **P0-2 扩展场景恢复与 dirty 保护（2026-11-22）**：Excalidraw 首份内容走 `initialData` Promise、非空 JSON 先验证场景形状（拒绝 fail-open）；恢复失败标 fatal 并阻断 Save + Retry；`editState` 的关闭/监听/LRU 统一按 `tabId`。
+- ✅ **P0-3 示例库补齐与旧说明迁移（2027-01-01）** [迁移前后](./10-ui.md)核对目录、两端文件和标签。目标标签先落盘，源文件被替换时停止清理，默认标签只在锁内补缺。[故障测试](../src/main/ipc/onboarding.test.ts)
+- ✅ **P0-4 旧说明迁移中断恢复（2027-01-01）** [建链接前持久化记录](./02-file-io.md#guide-recovery)，授权恢复后核验文件和标签再清理。[进程退出测试](../src/main/sample-guide-migration.test.ts)覆盖五个中断点及后续编辑冲突。
+- ✅ **P0-5 无记录的旧说明硬链接（2027-01-01）** [手动核对](./10-ui.md)提供两端路径及标签对照，原生确认后重新核验并保存决定。未确认、冲突及编辑后保留两端。[故障测试](../src/main/guide-review.test.ts)
 
 ---
 
@@ -68,6 +71,13 @@
 - ✅ **P1-45 边界加固：词法闸门与只读位置（2026-11-24）**：新增 `assertLexicallyWithinAllowedRoot`（纯 `path.resolve` + 前缀判断先于 `realpath`，位置之外含 UNC 的路径不再被触碰），`shell:revealPath` 补上校验（[docs/13](./13-security.md) §2）；只读位置不再被数据迁移写入；`canonicalPathKey` 统一目录锁与原子写的键（junction / 符号链接别名不再开出第二条写队列）。
 - ✅ **P1-46 第 46 轮全仓审阅：审批前不碰 UNC、无回收站卷上的删除、`.whale` 闸门、打包竞态（2026-12-16）**：`whale_add_location` 在 `realpath` 之前就拒绝 `\\`、`//`、`\\?\`、`\\.\` 前缀路径；`deletePath` 在没有 Recycle Bin 的卷（`shell.trashItem` 在那里**不报错、永久删除并 resolve**）上先抛 `TRASH_UNAVAILABLE`（[trash.ts](../src/shared/trash.ts)；卷类型由 [trash-support.ts](../src/main/services/trash-support.ts) 按盘符缓存，**查询失败一律放行且不缓存**）；渲染层先问 `fs:trashAvailable`，无回收站时直接弹「永久删除」确认；`assertNotMetaDirPath` 在 delete / rename / move / copy / import 两端做词法检查（此前 MCP 可以把文件搬进 `<root>\.whale\`）；`zipEntries` 的「目标已存在」检查移入 `withLock`；跨盘 `fsp.cp` 加 `verbatimSymlinks: true`；各视角包一层 [PerspectiveErrorBoundary](../src/renderer/components/file-list/PerspectiveErrorBoundary.tsx)。（html-viewer 一条已随该扩展于 2026-12-23 移除。）
 - ✅ **P1-47 知识图谱审阅：导出的授权分支绕过位置边界（2026-12-25）**：`fs:writeTextFile` / `fs:writeBinaryFile` 的 picked 分支只认 `text-export` / `image-export` 一次性授权、不查位置边界——一次合法的「另存为」授权就能覆盖 `<userData>` 下的 `known-roots.json`。现在 [dialogs.ts](../src/main/ipc/dialogs.ts) 弹窗前拒绝指向数据目录的 `defaultPath`，[fs-write.ts](../src/main/services/fs-write.ts) 对导出目标调用 `assertNotProtectedDir` 同样拒绝。
+- ✅ **P1-48 示例库、配置恢复与文件标签（2026-12-31）** 示例库拒绝目录链接和只读写入，旧说明迁移先核对两端元数据。配置损坏暂停保存，移动、改名、复制后的标签同步失败分别反馈给界面和 MCP。
+- ✅ **P1-49 运行时依赖复核（2026-12-31）** 更新 i18next 和 Mermaid 使用的 KaTeX。ECharts 告警涉及的 `lines` 未注册，已加回归检查，兼容限制见 [docs/13 §13](./13-security.md)。
+- ✅ **P1-50 文件操作后的元数据重试（2026-12-31）** [失败项](./02-file-io.md)可跨重启逐项重试，核对文件身份、权限和提交摘要。中断后跳过已写入步骤，保留后续编辑。队列写入失败后[自动补存并在退出前确认](../src/main/services/metadata-retry-autosave.test.ts)。
+- ✅ **P1-51 跨卷移动中断恢复（2027-01-01）** 清理前保存[两端核验清单](./02-file-io.md)，重启后单项确认，只清理仍匹配的源项。[故障测试](../src/main/services/cross-volume-move.test.ts)覆盖中途退出、同名替换、权限撤销和写盘失败。
+- ✅ **P1-52 跨卷复制前持久化（2027-01-01）** 创建目标前先保存源树和摘要。重启后[只读辨别副本完整性](../src/main/services/cross-volume-intent.test.ts)，没有原目标身份时禁止重放复制或清理。
+- ✅ **P1-53 跨卷移动目标归属（2027-01-01）** 在最后一个文件的主数据写入前[保存身份凭据](./02-file-io.md)。进程中断后重新核验全部文件并单独确认，拒绝同名替换和后续编辑。
+- ✅ **P1-54 配置、备份与集合回执（2027-01-01）** [持久化服务](./02-file-io.md)拒绝链接重定向和读写期间的文件替换，原子更新备份。[IPC](./13-security.md)仅允许写入配置，集合回执由主进程生成。[验证](../src/main/persist-storage.test.ts)
 
 ---
 
@@ -100,7 +110,7 @@
 - ✅ **P3-12 安装包体积：文件级白名单与语言包（2026-11-25）**：`resources/builder.json` 的 `files` 从整包通配改为按文件放回运行时真正加载的那部分，`electronLanguages` 只保留 5 个 `.pak`；对 `app.asar` 里每个运行时包做真实 `require`（逐包表与维护规则见 [docs/14](./14-packaging.md) §5）。Excalidraw 手写字体在打包版按 unicode-range 子集从本地按需加载（[docs/07](./07-extensions.md) §6）。
 - ✅ **P3-13 代码审阅收口：安全 / 性能 / 架构 / 工程化（2026-12-06）**：安全项见 [docs/13](./13-security.md) §2 / §3 / §4 / §10，性能项见 [docs/15](./15-perf-audit.md)「2026-12 代码审阅收口」。架构：读写核心下沉到 `src/main/services/`（桌面 IPC 与 MCP 共用）、带类型的 IPC 通道契约试点（[docs/01](./01-architecture.md) §7 / §12）；评估后**不做**状态全搬 Redux、按行数机械拆 `sidecar.ts` / `index-db.ts`。工程化：ESLint 9 flat config + type-aware 规则；`npm run type-check` 拆成 `tsconfig.node.json` / `tsconfig.web.json`。`moduleResolution` 只切了 web 侧（`bundler`）：node 侧保持 `moduleResolution: node`——`.erb/configs/*.ts` 是 CJS 却依赖 ESM-only 的 `webpack-merge` 6，且主进程 bundle 必须是 CJS（[docs/01](./01-architecture.md) §5）。
 - ✅ **P3-14 2026-12-07 全仓审阅：死代码 / 日期收口 / 文档漂移 / CI / 依赖（2026-12-07）**：删 `tags.ts` 的 `generateFileName` / `parseTagsInput`（把标签写进文件名，与红线 5 冲突）及只被它消费的 `TAG_SEPARATOR`；日期键改用 `ymdLocal`——**保留** `gantt/` 下三处 UTC 变体（语义是 UTC 日期，合并不是去重而是改行为）；[ci.yml](../.github/workflows/ci.yml) 给 `npm test` 加 `WHALE_TEST_CONCURRENCY: 4`；`runtime-audit` 作业不再为一次 `npm audit` 跑 `npm ci`。
-- ✅ **P3-15 2026-12-07 第二轮：审批闸门测试 / overrides 死配置 / 递归上限单一来源（2026-12-07）**：新增 [shell.test.ts](../src/main/ipc/shell.test.ts) 覆盖 `shell:runCommand` 审批闸门（**拒绝不被记住**；用例间要 `delete require_.cache[...]` 重新 require `./shell`，否则模块级 `approvedTemplates` 跨用例泄漏）；删 overrides 里零效果的 nanoid 条目（**遗留**：`npm audit --omit=dev` 仍报 nanoid high，修复要把传递依赖推到 ESM-only 的 5.x）；新建 [recursive-limits.ts](../src/shared/recursive-limits.ts) 作 `MAX_RECURSIVE_ENTRIES` 的单一来源。
+- ✅ **P3-15 2026-12-07 第二轮：审批闸门测试 / overrides 死配置 / 递归上限单一来源（2026-12-07）**：新增 [shell.test.ts](../src/main/ipc/shell.test.ts) 覆盖 `shell:runCommand` 审批闸门（**拒绝不被记住**；用例间要 `delete require_.cache[...]` 重新 require `./shell`，否则模块级 `approvedTemplates` 跨用例泄漏）；删 overrides 里零效果的 nanoid 条目（转换器的 nanoid 覆盖和验证见 [docs/13 §13](./13-security.md)）；新建 [recursive-limits.ts](../src/shared/recursive-limits.ts) 作 `MAX_RECURSIVE_ENTRIES` 的单一来源。
 - ✅ **P3-16 2026-12-07 第三轮：测试地板时间 / webpack 持久缓存 / main source map（2026-12-07）**：[dir-watcher.test.ts](../src/main/dir-watcher.test.ts) 的字面 `await sleep(N)` 改成「轮询到可观察条件 + deadline」，新增 `letDueTimersRun()` 让负向断言不假通过；webpack 持久缓存：`createBase(opts)` 新增**必填** `cacheName`（共用 `node_modules/.cache/webpack` 的每个 compilation 必须有独立命名空间），新增 `npm run clean:cache`；main source map 改 `hidden-source-map` 且不进安装包（**minify 是用户明确选择保留的**）。
 - ✅ **P3-17 第 46 轮工程收口：依赖钉版、peer 校验、import 规则（2026-12-16）**：`@eslint/js` 钉到 `^9.39.5`；**删除 `.npmrc`**，`npm ci` 恢复严格 peer 校验。lint 展开 `eslint-plugin-import` 的 `configs.recommended.rules`（不取它的 languageOptions——ecmaVersion 2018 会覆盖 2022）并接入 `eslint-import-resolver-typescript`；**`import/no-cycle` 直接以 error 开启**——renderer 引 main、扩展引 renderer 内部、devDependency 流进运行时从此有人管。
 - ✅ **P3-18 第 47 轮：安全纵深与状态健壮性（2026-12-16）**：`whale-file://` 每个响应带 `X-Content-Type-Options: nosniff` 与文档策略 CSP（[whale-file-headers.ts](../src/main/whale-file-headers.ts)）——位置内 HTML / SVG 不能以应用 scheme 跑成文档；CSP `frame-src` 与 `will-frame-navigate` 白名单一起删掉 `data:`；永久删除的主进程原生确认（[permanent-delete.ts](../src/main/permanent-delete.ts)：授权按 `(sender, 规范化路径)` 记、5 分钟过期、用一次即焚）；打包不跟随越界链接（`assertNoEscapingLinks`）；redux-persist 旧 localStorage blob 在迁移写盘成功后 `removeItem`。
@@ -154,7 +164,7 @@
 
 ### 全仓
 
-- ✅ **带类型的 IPC 契约覆盖全部 `invoke` 通道，裸注册归零**（第三、四批，2026-12-19）：[ipc-types.ts](../src/shared/ipc-types.ts) 的 `IpcChannels` 列出应用每一个 `invoke` 通道（现 107 个），主进程全部经 `typedHandle` 注册、[preload.ts](../src/main/preload.ts) 经 `invokeChannel`，`WhaleApi` 对应方法都是 `IpcInvoke<'…'>`（现 98 处）；[typed.test.ts](../src/main/ipc/typed.test.ts) 断言 `src/main` 下裸 `ipcMain.handle('…'` 为 0。迁移中顺带修掉 3 处契约错（如 `fs:readFile` 声明返回 `ArrayBuffer` 实际给 `Uint8Array`）。**测试桩注意**：`typed.ts` 在模块加载时绑定 `ipcMain`，用 require 缓存换桩的测试必须连 `./typed` 一起忘掉。
+- ✅ **带类型的 IPC 契约覆盖全部 `invoke` 通道，裸注册归零**（第三、四批，2026-12-19）：[ipc-types.ts](../src/shared/ipc-types.ts) 的 `IpcChannels` 列出应用每一个 `invoke` 通道（现 129 个），主进程全部经 `typedHandle` 注册、[preload.ts](../src/main/preload.ts) 经 `invokeChannel`，`WhaleApi` 对应方法都是 `IpcInvoke<'…'>`（现 113 处）；[typed.test.ts](../src/main/ipc/typed.test.ts) 断言 `src/main` 下裸 `ipcMain.handle('…'` 为 0。迁移中顺带修掉 3 处契约错（如 `fs:readFile` 声明返回 `ArrayBuffer` 实际给 `Uint8Array`）。**测试桩注意**：`typed.ts` 在模块加载时绑定 `ipcMain`，用 require 缓存换桩的测试必须连 `./typed` 一起忘掉。
 - ✅ **`main.ts` 协议拆分**（2026-12-19，第五批）：权限策略抽成 [permissions.ts](../src/main/permissions.ts)，两个自定义 scheme 的特权声明与处理函数抽成 [protocol/](../src/main/protocol/)（`whale-file.ts` / `whale-extension.ts` / `privileged-schemes.ts`），URL 解析收敛为 `parseExtensionUrl`（空 host / 凭据 / 端口一律拒绝）；`main.ts` 只剩窗口、CSP、崩溃守卫与启动编排。
 - ✅ **`folderMeta.perspective` 对未知值的处理**〔复核，干净〕：读取端 [whale-meta.ts](../src/shared/whale-meta.ts) `migrateViewMode` 把旧名迁到新名、联合之外的值一律回 `undefined`（回落全局默认视图），写入端 [folder-meta.ts](../src/main/folder-meta.ts) 不按键校验但没有读者信任原值。不改。
 

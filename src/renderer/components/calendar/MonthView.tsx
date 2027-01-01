@@ -17,7 +17,7 @@ export function MonthView({
   data,
   onOpenCalendarMenu,
   entryTimeLabel,
-  showLunar,
+  LunarLabel,
 }: MonthViewProps) {
   const days = useMemo(
     () => calendarDays(cursor.getFullYear(), cursor.getMonth(), weekStartsOn),
@@ -121,7 +121,7 @@ export function MonthView({
                     showEntryTime={false}
                     onOpenCalendarMenu={onOpenCalendarMenu}
                     entryTimeLabel={entryTimeLabel}
-                    showLunar={showLunar}
+                    LunarLabel={LunarLabel}
                   />
                 ))}
               </Box>

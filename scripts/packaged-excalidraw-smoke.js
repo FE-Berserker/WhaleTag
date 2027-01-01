@@ -430,7 +430,7 @@ async function main() {
     await electronApp.evaluate(({ dialog }, root) => {
       dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [root] });
     }, fixtureRoot);
-    await page.getByRole('button', { name: 'Add Location', exact: true }).last().click();
+    await page.getByTestId('first-run-add-location').click();
     await page.getByLabel('Location name', { exact: true }).fill('Packaged Excalidraw smoke');
     await page.getByRole('button', { name: 'Browse', exact: true }).click();
     await page.getByRole('button', { name: 'Add', exact: true }).click();

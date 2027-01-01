@@ -36,6 +36,7 @@ import os from 'os';
 import path from 'path';
 import { pathToFileURL } from 'url';
 import { setAllowedRoots, getAllowedRoots, setProtectedDirs, setReadOnlyRoots } from './allowed-roots';
+import { samplePackFor } from '../shared/sample-library';
 import type { AppHandlerDeps } from './ipc/app';
 import { clearPickedFiles, isPickedFile } from './picked-sources';
 import { closeAllWatchers } from './dir-watcher';
@@ -375,6 +376,7 @@ async function buildRig(): Promise<TestRig> {
         crashLogPath: () => '',
         onPersistFlushed: () => undefined,
         requestMainWindowClose: () => undefined,
+        requestUpdateInstall: (install: () => void) => install(),
         ...deps,
       }),
   };
@@ -804,7 +806,7 @@ describe('fs:openNative asks before launching a program or script', () => {
   it('opens a document with no prompt', async () => {
     const doc = path.join(root, 'notes.txt');
     await fsp.writeFile(doc, 'x');
-    await rig.ipcHandlers.get('fs:openNative')!({}, doc);
+    assert.equal(await rig.ipcHandlers.get('fs:openNative')!({}, doc), 'opened');
     assert.deepEqual(rig.openPathCalls, [doc]);
     assert.equal(rig.messageBoxes.length, 0);
   });
@@ -813,7 +815,7 @@ describe('fs:openNative asks before launching a program or script', () => {
     const script = path.join(root, 'payload.bat');
     await fsp.writeFile(script, '@echo off');
     // Cancelling is the user's choice, not a failure: the handler resolves.
-    await rig.ipcHandlers.get('fs:openNative')!({}, script);
+    assert.equal(await rig.ipcHandlers.get('fs:openNative')!({}, script), 'cancelled');
     assert.equal(rig.messageBoxes.length, 1);
     assert.equal(rig.openPathCalls.length, 0);
 
@@ -904,7 +906,7 @@ describe('fs:write handlers — confinement + failure-contract', () => {
     const dst = path.join(root, 'b.txt');
     await fsp.writeFile(src, 'data');
     const handler = rig.ipcHandlers.get('fs:rename')!;
-    await handler({}, src, dst);
+    assert.deepEqual(await handler({}, src, dst), { metadataSynced: true });
     assert.equal(await fsp.readFile(dst, 'utf8'), 'data');
     assert.equal(await exists(src), false, 'source must be gone after rename');
   });
@@ -1408,6 +1410,49 @@ describe('location provenance (known-roots)', () => {
     }
   });
 
+  it('does not trust a sample with a linked subtree, even after a matching guide', async () => {
+    const sample = path.join(realpathSync.native(picked), samplePackFor('en').folderName);
+    await fsp.mkdir(path.join(sample, '.whale'), { recursive: true });
+    await fsp.writeFile(path.join(sample, 'Welcome.md'), 'guide');
+    await fsp.symlink(outside, path.join(sample, 'Projects'), 'junction');
+    rig.dialogPaths.push(picked);
+    const create = rig.ipcHandlers.get('onboarding:createSampleLocation')!;
+    await assert.rejects(async () => create({}, 'en'), /link|junction/);
+    assert.equal(isKnownRoot(sample), false);
+    assert.deepEqual(await fsp.readdir(outside), []);
+  });
+
+  it('requires a new selection when a different sample library takes the same path', async () => {
+    const sample = path.join(realpathSync.native(picked), samplePackFor('en').folderName);
+    const prepare = async () => {
+      await fsp.mkdir(path.join(sample, '.whale'), { recursive: true });
+      await fsp.writeFile(path.join(sample, 'Welcome.md'), 'guide');
+    };
+    await prepare();
+    rig.dialogPaths.push(picked);
+    await rig.ipcHandlers.get('onboarding:createSampleLocation')!({}, 'en');
+    await fsp.rename(sample, sample + '-original');
+    await prepare();
+    const update = rig.ipcHandlers.get('onboarding:upgradeSampleLocation')!;
+    await assert.rejects(async () => update({}, 'en'), /changed/);
+    assert.deepEqual((await fsp.readdir(sample)).sort(), ['.whale', 'Welcome.md']);
+  });
+
+  it('rechecks the sample after the picker closes and rejects a replaced subfolder', async () => {
+    const sample = path.join(realpathSync.native(picked), samplePackFor('en').folderName);
+    await fsp.mkdir(path.join(sample, '.whale'), { recursive: true });
+    await fsp.writeFile(path.join(sample, 'Welcome.md'), 'guide');
+    rig.dialogPaths.push(picked);
+    const create = rig.ipcHandlers.get('onboarding:createSampleLocation')!;
+    const update = rig.ipcHandlers.get('onboarding:upgradeSampleLocation')!;
+    await create({}, 'en');
+    assert.equal(isKnownRoot(sample), true);
+    await fsp.symlink(outside, path.join(sample, 'Projects'), 'junction');
+    await assert.rejects(async () => update({}, 'en'), /link|junction/);
+    assert.deepEqual(await fsp.readdir(outside), []);
+    assert.equal(await fsp.readFile(path.join(sample, 'Welcome.md'), 'utf8'), 'guide');
+  });
+
   it('seeds the record from the first renderer push (upgrade path)', async () => {
     const handler = rig.ipcHandlers.get('fs:setAllowedRoots')!;
     await handler({}, [picked]);
@@ -1467,6 +1512,7 @@ describe('app:* channels (ipc/app.ts)', () => {
     );
     await rig.ipcHandlers.get('app:update-check')!({});
     await rig.ipcHandlers.get('app:update-download')!({});
+    rig.autoUpdateSubscriptions.get('downloaded')!({ version: '9.9.9' });
     rig.ipcListeners.get('app:update-quit-and-install')!({});
     assert.deepEqual(rig.autoUpdateCalls, [
       'checkForUpdates',
@@ -1492,6 +1538,20 @@ describe('app:* channels (ipc/app.ts)', () => {
       'setAutoUpdateCheckEnabled:false',
       'setAutoUpdateCheckEnabled:false',
     ]);
+  });
+
+  it('only offers a downloaded installer to the window owner and waits for exit approval', () => {
+    const installs: Array<() => void> = [];
+    rig.registerIpcHandlers({ requestUpdateInstall: (install) => installs.push(install) });
+    const request = rig.ipcListeners.get('app:update-quit-and-install')!;
+    request({});
+    assert.equal(installs.length, 0);
+    rig.autoUpdateSubscriptions.get('downloaded')!({ version: '9.9.9' });
+    request({});
+    assert.equal(installs.length, 1);
+    assert.deepEqual(rig.autoUpdateCalls, []);
+    installs[0]();
+    assert.deepEqual(rig.autoUpdateCalls, ['quitAndInstall']);
   });
 
   it('hands the shutdown handshake back to the window owner', () => {

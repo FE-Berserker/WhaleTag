@@ -9,6 +9,8 @@ import { buildIndex, buildTouchReport } from './indexer';
 import {
   ingestFiles,
   ingestTouchedPaths,
+  collectionCandidates,
+  ingestCollectionPaths,
   filesPrior,
   filesPriorForPaths,
   queryFiles,
@@ -151,6 +153,32 @@ describe('index-db (SQLite + FTS5 trigram)', () => {
       assert.deepEqual(advancedQueryPage(root, q).entries, files, 'retained tags cannot authorize a write');
       await ingestFiles(root, [fresh, { ...files[1], identity: 'f'.repeat(64) }]);
       assert.deepEqual(advancedQueryPage(root, q).entries.map((row) => row.identity), [fresh.identity, 'f'.repeat(64)]);
+    } finally {
+      closeDb(root);
+      await fsp.rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('requires a new tag snapshot for ambiguous older rows even with an identity', async () => {
+    const root = await tmpRoot();
+    const file = entry({ path: 'city.txt', tags: ['New York'], identity: 'c'.repeat(64) });
+    try {
+      await ingestFiles(root, [file]);
+      closeDb(root);
+      const old = new Database(path.join(root, META_DIR, 'index.db'));
+      try {
+        old.exec('ALTER TABLE files DROP COLUMN tag_list');
+      } finally {
+        old.close();
+      }
+      const page = () => advancedQueryPage(root, emptyQ()).entries[0];
+      assert.equal(page().identity, undefined);
+      assert.deepEqual(collectionCandidates(root, [file.path]), [file.path]);
+      const report = { entries: [file], removed: [], unreadable: [], conflicts: [] };
+      assert.equal(ingestCollectionPaths(root, report).count, 1);
+      assert.deepEqual(page(), file);
+      assert.deepEqual(collectionCandidates(root, [file.path]), []);
+      assert.equal(ingestCollectionPaths(root, report).count, 0);
     } finally {
       closeDb(root);
       await fsp.rm(root, { recursive: true, force: true });
@@ -605,6 +633,49 @@ describe('index-db (SQLite + FTS5 trigram)', () => {
       assert.equal(prior.get(touched[0]), '0|1|tag-0');
       assert.equal(prior.get(touched[900]), '900|901|tag-900');
       assert.equal(prior.has(entries[901].path), false, 'untouched rows are not materialised');
+    } finally {
+      closeDb(root);
+      await fsp.rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('preserves unreadable tags and removes only stale rows in the exact refreshed subtree', async () => {
+    const root = await fsp.mkdtemp(path.join(await fsp.realpath(os.tmpdir()), 'whale-subtree-'));
+    try {
+      const original = entry({ path: 'Red/a', tags: ['approved'], identity: 'a'.repeat(64) });
+      await ingestFiles(root, [original, entry({ path: 'Red/old' }), entry({ path: 'red/kept' })]);
+      await ingestTouchedPaths(root, {
+        entries: [{ ...original, tags: [], tagsUnreadable: true }],
+        replaced: ['Red', 'Red/old'], removed: [], unreadable: [],
+      });
+      const rows = advancedQueryPage(root, emptyQ()).entries;
+      assert.deepEqual(rows.map((row) => row.path), ['Red/a', 'red/kept']);
+      assert.deepEqual(rows[0].tags, ['approved']);
+      assert.equal(rows[0].identity, undefined);
+      await ingestTouchedPaths(root, { entries: [], replaced: [], removed: ['Red'], unreadable: [] });
+      assert.deepEqual(advancedQuery(root, emptyQ()).map((e) => e.path), ['red/kept']);
+    } finally {
+      closeDb(root);
+      await fsp.rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('round-trips exact multi-word tags across search, updates and tag-only signature changes', async () => {
+    const root = await fsp.mkdtemp(path.join(await fsp.realpath(os.tmpdir()), 'whale-tags-'));
+    try {
+      const a = entry({ path: 'a.txt', tags: ['New York'], identity: '1'.repeat(64) });
+      const b = entry({ path: 'b.txt', tags: ['New', 'York'] });
+      await ingestFiles(root, [a, b]);
+      const match = (tag: string) => advancedQuery(root, { ...emptyQ(), tags: [tag] }).map((e) => e.path);
+      assert.deepEqual(match('new'), ['b.txt']);
+      assert.deepEqual(match('New York'), ['a.txt']);
+      assert.deepEqual(advancedQuery(root, { ...emptyQ(), excludeTags: ['New'] }).map((e) => e.path), ['a.txt']);
+      assert.deepEqual(advancedQueryPage(root, emptyQ()).entries[0].tags, ['New York']);
+      assert.deepEqual(queryFiles(root, 'a.txt')[0].tags, ['New York']);
+      assert.ok(distinctTags(root).includes('New York'));
+      await ingestFiles(root, [{ ...a, tags: b.tags }, b]);
+      assert.deepEqual(match('New York'), []);
+      assert.deepEqual(match('New'), ['a.txt', 'b.txt']);
     } finally {
       closeDb(root);
       await fsp.rm(root, { recursive: true, force: true });

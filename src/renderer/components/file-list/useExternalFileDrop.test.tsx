@@ -66,7 +66,7 @@ const fakeMonitor: FakeMonitor = {
 };
 
 const importCalls: Array<{ files: File[]; tagToApply: string | null }> = [];
-let importResult: { copied: number; errors: string[] } = {
+let importResult: { copied: number; errors: string[]; metadataFailures?: string[]; tagWriteFailures?: string[] } = {
   copied: 1,
   errors: [],
 };
@@ -167,6 +167,15 @@ describe('useExternalFileDrop', () => {
     await dropOnce();
     assert.equal(importCalls.length, 1);
     assert.equal(importCalls[0].tagToApply, null);
+  });
+
+  it('does not announce success when metadata copying or stamping failed', async () => {
+    render(<Probe viewMode="list" />);
+    importResult = { copied: 1, errors: [], metadataFailures: ['a.txt'] };
+    await dropOnce();
+    importResult = { copied: 1, errors: [], tagWriteFailures: ['a.txt'] };
+    await dropOnce();
+    assert.deepEqual(notices, []);
   });
 
   it('announces only a clean import; anything else is importExternalFiles\' message', async () => {

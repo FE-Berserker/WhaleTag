@@ -46,7 +46,7 @@ export interface UseExternalFileDropOptions {
   importExternalFiles: (
     files: File[],
     options?: { tagToApply?: string | null }
-  ) => Promise<{ copied: number; errors: string[] }>;
+  ) => Promise<{ copied: number; errors: string[]; metadataFailures?: string[]; tagWriteFailures?: string[] }>;
   showNotice: (
     text: string,
     severity?: 'success' | 'info' | 'warning' | 'error'
@@ -116,12 +116,13 @@ export function useExternalFileDrop({
       tagToApply = periodTagFromRange({ startKey: today, endKey: today });
     }
     try {
-      const { copied, errors = [] } = await doImport(files, { tagToApply });
+      const { copied, errors = [], metadataFailures, tagWriteFailures } = await doImport(files, { tagToApply });
       // Only a clean import is announced here. Anything short of it — a file
       // that failed, a dropped item with no file behind it — is already on
       // the app notice host as a warning or an error, and a green "Copied 1
       // item here" underneath it said both "done" and "not quite".
-      if (copied > 0 && errors.length === 0 && copied === files.length) {
+      if (copied > 0 && errors.length === 0 && copied === files.length &&
+          !metadataFailures?.length && !tagWriteFailures?.length) {
         notify(translate('importedItems', { count: copied }), 'success');
       }
     } catch {

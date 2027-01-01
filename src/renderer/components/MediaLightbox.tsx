@@ -1,4 +1,4 @@
-import { useEffect, useState, useCallback, useRef, useMemo } from 'react';
+import { useEffect, useState, useCallback, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Box, Dialog, IconButton, Tooltip, Typography } from '@mui/material';
 import ChevronLeftIcon from '@mui/icons-material/ChevronLeft';
@@ -6,7 +6,7 @@ import ChevronRightIcon from '@mui/icons-material/ChevronRight';
 
 import type { DirEntry } from '../../shared/ipc-types';
 import { isVideoFile } from '../../shared/whale-meta';
-import { mediaPlaylist, wrapIndex } from '../domain/gallery';
+import { wrapIndex } from '../domain/gallery';
 import LightboxFilmstrip from './media-lightbox/LightboxFilmstrip';
 import LightboxTopBar from './media-lightbox/LightboxTopBar';
 import { streamingUrlFor } from './media-lightbox/media-source';
@@ -15,6 +15,7 @@ import { useImageZoomPan } from './media-lightbox/useImageZoomPan';
 
 interface MediaLightboxProps {
   open: boolean;
+  /** Media-only, in the same order used to calculate initialIndex. */
   entries: DirEntry[];
   initialIndex: number;
   onClose: () => void;
@@ -29,8 +30,7 @@ interface MediaLightboxProps {
 
 /**
  * Full-screen image/video lightbox with prev/next navigation and keyboard
- * shortcuts. The playlist is filtered to only image/video files from the
- * provided entries.
+ * shortcuts. FileListLightbox supplies the prefiltered gallery playlist.
  *
  * B2 fix: videos no longer read the entire file into memory. They play
  * straight from `whale-file://` so multi-GB files scrub without OOM'ing the
@@ -43,13 +43,12 @@ interface MediaLightboxProps {
  */
 export default function MediaLightbox({
   open,
-  entries,
+  entries: playlist,
   initialIndex,
   onClose,
   thumbCache,
 }: MediaLightboxProps) {
   const { t } = useTranslation();
-  const playlist = useMemo(() => mediaPlaylist(entries), [entries]);
   const [index, setIndex] = useState(initialIndex);
   const [objectUrl, setObjectUrl] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
@@ -63,9 +62,8 @@ export default function MediaLightbox({
   } = useImageObjectUrlCache();
   const videoRef = useRef<HTMLVideoElement | null>(null);
 
-  // The currently-shown entry's path is a stable string; the load effect keys
-  // off it (NOT the playlist array, which gets a fresh reference every render
-  // and would otherwise cancel each in-flight read before it resolves).
+  // Key the load by path so rebuilding the playlist after a directory
+  // refresh does not cancel an in-flight read of the same file.
   const current = playlist[index];
   const currentPath = current?.path;
   const isVideo = current ? isVideoFile(current.name) : false;

@@ -16,7 +16,6 @@ import globalJsdom from 'global-jsdom';
 
 import { before, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { render, fireEvent, cleanup, waitFor } from '@testing-library/react';
 import { I18nextProvider, initReactI18next } from 'react-i18next';
 import { Provider } from 'react-redux';
 import { createStore } from 'redux';
@@ -26,6 +25,11 @@ import i18next from 'i18next';
 import { createRequire } from 'module';
 
 const require_ = createRequire(__filename);
+type TestingLibrary = typeof import('@testing-library/react');
+let render: TestingLibrary['render'];
+let fireEvent: TestingLibrary['fireEvent'];
+let cleanup: TestingLibrary['cleanup'];
+let waitFor: TestingLibrary['waitFor'];
 
 let CalendarView: typeof import('./CalendarView').default;
 let shouldJumpCursor: typeof import('./CalendarView').shouldJumpCursor;
@@ -150,17 +154,18 @@ const DIR_CONTENT_STUB = {
  * real entry needs a Provider. The no-op reducer never mutates state; that's
  * fine — these tests assert on DOM, not on store transitions.
  */
-const STUB_STORE = createStore(
-  () => ({ settings: { officeThumbnailEnabled: false, sofficePath: null } })
+const calendarStore = (showLunar = false) => createStore(
+  () => ({ settings: { officeThumbnailEnabled: false, sofficePath: null, showLunar } })
 );
+const STUB_STORE = calendarStore();
 
-function calendarTree(data: FileCellData) {
+function calendarTree(data: FileCellData, store = STUB_STORE) {
   // DayCell now uses useIOActionsContext() for native OS-file drop
   // support — wrapping the production IOActionsContextProvider is
   // enough; the default `importExternalFiles` stub resolves to a no-op.
   return (
     <I18nextProvider i18n={i18next} defaultNS="common">
-      <Provider store={STUB_STORE}>
+      <Provider store={store}>
         <DndProvider backend={HTML5Backend}>
           <CurrentLocationContext.Provider value={LOCATION_CTX_STUB}>
             <DirectoryContentContext.Provider value={DIR_CONTENT_STUB}>
@@ -188,6 +193,7 @@ before(async () => {
   // before render(). Returns a cleanup fn but we keep it for the lifetime
   // of the test process.
   globalJsdom();
+  ({ render, fireEvent, cleanup, waitFor } = await import('@testing-library/react'));
 
   // Emotion selects its SSR, non-forwardRef wrappers at module-load time when
   // no document exists. Load MUI through CalendarView only after jsdom is up.
@@ -778,6 +784,28 @@ describe('CalendarView P1-4: shouldJumpCursor truth table', () => {
 });
 
 describe('CalendarView P2-6: per-day label work is memoized', () => {
+  it('loads lunar data only for a Chinese calendar with the option enabled', async () => {
+    const lunar = require_.resolve('../domain/lunar');
+    const enabled = calendarStore(true);
+    const data = makeData();
+    const view = render(calendarTree(data, enabled));
+    try {
+      assert.ok(!require_.cache[lunar], 'English skips lunar data');
+      view.rerender(calendarTree(data));
+      await i18next.changeLanguage('zh');
+      assert.ok(!require_.cache[lunar], 'Chinese without the setting skips lunar data');
+      view.rerender(calendarTree(data, enabled));
+      const label = /^初[二三四五六七八九]$/;
+      await view.findAllByText(label);
+      assert.ok(require_.cache[lunar]);
+      view.rerender(calendarTree(data));
+      assert.equal(view.queryAllByText(label).length, 0);
+    } finally {
+      cleanup();
+      await i18next.changeLanguage('en');
+    }
+  });
+
   it('resolves the smart-tag label once per day instead of on every render', () => {
     // `CalendarView` does `(0, smart_tags_1.resolveSmartTag)(...)`, and the
     // module object is shared with this require — patching the export is

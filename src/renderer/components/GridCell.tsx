@@ -1,5 +1,4 @@
 import { useCallback, useRef } from 'react';
-import { Card } from '@mui/material';
 import { FileSelectionBox } from './file-list/VirtualFileViewport';
 import MoreVertIcon from '@mui/icons-material/MoreVert';
 import { useDrop, useDrag } from 'react-dnd';
@@ -31,34 +30,8 @@ const TAG_CHIPS_SX = {
   flexWrap: 'wrap',
   mt: 0.25,
 } as const;
-/** Vertical room below the thumbnail for name + tags + meta (px). */
-export const GRID_CELL_FOOTER = 84;
-/** Gap between cards (px); the card insets by half on each side. */
-export const GRID_CELL_GAP = 8;
+const moreIcon = <MoreVertIcon fontSize="small" />;
 
-// Hoisted style fragments. The per-cell `sx` objects used to be rebuilt on
-// every render; emotion's style cache keys on the serialized object, so the
-// shared parts live here and only the state that actually varies is spread in.
-/** Card frame shared by every cell. */
-const CARD_BASE_SX = {
-  position: 'absolute',
-  inset: GRID_CELL_GAP / 2,
-  display: 'flex',
-  flexDirection: 'column',
-  cursor: 'pointer',
-  userSelect: 'none',
-  p: 1,
-} as const;
-const SELECTED_SX = {
-  borderColor: 'primary.main',
-  bgcolor: 'action.selected',
-} as const;
-const DROP_ACTIVE_SX = {
-  outline: '2px solid',
-  outlineColor: 'primary.main',
-  outlineOffset: -2,
-  bgcolor: 'action.hover',
-} as const;
 interface GridCellData extends FileCellData {
   /** Columns currently laid out (derived from container width / entrySize). */
   columnCount: number;
@@ -207,10 +180,12 @@ export default function GridCell({
 
   return (
     <div style={style}>
-      <Card
+      <div
         ref={attachCardRefs}
         className="grid-card"
-        variant="outlined"
+        data-selected={selected || undefined}
+        data-drop={dropActive || undefined}
+        data-dragging={isDragging || undefined}
         tabIndex={-1}
         onClick={(e) => {
           // Match the list: modifier-click selects (range/toggle); plain click
@@ -227,12 +202,6 @@ export default function GridCell({
           onContextEntry(entry, e.clientX, e.clientY);
         }}
         title={entry.name}
-        sx={{
-          ...CARD_BASE_SX,
-          opacity: isDragging ? 0.4 : undefined,
-          ...(selected && SELECTED_SX),
-          ...(dropActive && DROP_ACTIVE_SX),
-        }}
       >
         {/* Thumbnail + overlay controls */}
         <div className="grid-preview" style={{ height: thumbSize }}>
@@ -261,7 +230,7 @@ export default function GridCell({
               }
             }}
           >
-            <MoreVertIcon fontSize="small" />
+            {moreIcon}
           </button>
         </div>
 
@@ -292,7 +261,7 @@ export default function GridCell({
             .filter(Boolean)
             .join(' · ')}
         </span>
-      </Card>
+      </div>
     </div>
   );
 }

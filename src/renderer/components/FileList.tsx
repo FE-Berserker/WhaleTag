@@ -5,7 +5,7 @@ import { useShallowEqualSelector } from '-/hooks/useShallowEqualSelector';
 import { Alert, Box, CircularProgress, Stack, Typography } from '@mui/material';
 import type { GridImperativeAPI, ListImperativeAPI } from 'react-window';
 
-import type { DirEntry } from '../../shared/ipc-types';
+import type { DirEntry, ImportExternalResult } from '../../shared/ipc-types';
 import type { ViewMode } from '../../shared/whale-meta';
 import { RootState } from '-/reducers';
 import { todayKey, periodTagFromRange } from '../domain/gantt';
@@ -15,11 +15,11 @@ import {
   useDirectoryContentContext,
   type SortKey,
 } from '-/hooks/DirectoryContentContextProvider';
-import { useIOActionsContext } from '-/hooks/IOActionsContextProvider';
+import { importOutcomeNotices, useIOActionsContext } from '-/hooks/IOActionsContextProvider';
 import { useTagMetaContext } from '-/hooks/TagMetaContextProvider';
 import { useShareRole } from '-/hooks/useShareRole';
 import { useExtensionActions } from '-/hooks/ExtensionContextProvider';
-import ShareBoard from '-/components/ShareBoard';
+import { lazyPanel } from './file-list/lazyPanel';
 import { SidecarIssuesAlert } from './file-list/SidecarIssuesAlert';
 import { createKeyDownHandler } from './file-list/keyboard';
 import { useFileListSelection } from './file-list/useFileListSelection';
@@ -51,9 +51,6 @@ import FileListTray, {
   FileListTrayRevealButton,
   trayAppliesToView,
 } from './file-list/FileListTray';
-// Re-exported for FileListSidecarIssues.test.tsx, which loads this module and
-// expects the named export to live here.
-export { SidecarIssuesAlert };
 import FileListHeader from '-/components/FileListHeader';
 import { RowColumnLabels } from '-/components/file-list-header/RowColumnLabels';
 import { TagChipContextMenu } from '-/components/entry-menu/TagChipContextMenu';
@@ -71,6 +68,10 @@ import {
 import { useListCommands } from '-/hooks/useListCommands';
 import { useFolderBackground } from '-/hooks/useFolderBackground';
 
+// Re-exported for FileListSidecarIssues.test.tsx.
+export { SidecarIssuesAlert };
+
+const ShareBoard = lazyPanel(() => import('./ShareBoard'));
 const SORT_KEYS: SortKey[] = ['name', 'size', 'modified', 'extension'];
 
 /** Edge length of a list row's thumbnail / icon area (px). Mirrored by
@@ -261,22 +262,17 @@ function FileList() {
       destDir: string,
       outcome: {
         sourceCount: number;
-        result: { copied: number; errors: string[] };
+        result: ImportExternalResult;
       }
     ) => {
-      const { copied, errors } = outcome.result;
+      const { copied } = outcome.result;
       if (copied > 0) {
         refreshTree(destDir);
         await refresh();
       }
-      if (errors.length > 0 || copied < outcome.sourceCount) {
-        showNotice(
-          t('importPartial', {
-            count: copied,
-            total: outcome.sourceCount,
-          }),
-          'warning'
-        );
+      const notices = importOutcomeNotices({ ...outcome.result, dropped: outcome.sourceCount }, t);
+      if (notices.length) {
+        showNotice(notices.map(({ message }) => message).join(' '), copied ? 'warning' : 'error');
       } else if (copied > 0) {
         showNotice(t('importedItems', { count: copied }), 'success');
       }
@@ -322,7 +318,7 @@ function FileList() {
   // tabIndex={-1} so their keydown events bubble here.
   const containerRef = useRef<HTMLDivElement | null>(null);
 
-  const { visible, resolveEntry, entryIndex, mediaEntries } = useVisibleEntries({
+  const { visible, resolveEntry, entryIndex, getMediaEntries } = useVisibleEntries({
     entries,
     tagsByName,
     activeTag,
@@ -659,7 +655,7 @@ function FileList() {
     gridRowHeight,
     gridColumns,
     gridColumnWidth,
-    handleGridResize,
+    gridViewport,
     scrollToIndex,
   } = useFileListLayout({
     viewMode,
@@ -814,7 +810,7 @@ function FileList() {
               gridRowHeight={gridRowHeight}
               gridColumns={gridColumns}
               gridColumnWidth={gridColumnWidth}
-              onGridResize={handleGridResize}
+              gridViewport={gridViewport}
               listRef={listRef}
               gridRef={gridRef}
               stages={workflowStages}
@@ -916,13 +912,15 @@ function FileList() {
         showError={(msg) => showNotice(msg)}
       />
       {/* Full-screen media lightbox for double-clicking media in list/grid. */}
-      <FileListLightbox
-        entry={lightboxEntry}
-        playlist={mediaEntries}
-        fallbackPlaylist={lightboxFallbackPlaylist}
-        thumbCache={thumbCache.current}
-        onClose={() => setLightboxEntry(null)}
-      />
+      {lightboxEntry && (
+        <FileListLightbox
+          entry={lightboxEntry}
+          playlist={getMediaEntries()}
+          fallbackPlaylist={lightboxFallbackPlaylist}
+          thumbCache={thumbCache.current}
+          onClose={() => setLightboxEntry(null)}
+        />
+      )}
     </Box>
   );
 }

@@ -33,9 +33,13 @@ import { commonTagsOf } from './properties-tray/visible-tags';
 import { EntryHeader } from './properties-tray/EntryHeader';
 import { TagSection, EditTagChips } from './properties-tray/TagSection';
 import { DescriptionField } from './properties-tray/DescriptionField';
-import { FileMessages } from './properties-tray/FileMessages';
+import { lazyPanel } from './file-list/lazyPanel';
 import { EntryActions } from './properties-tray/EntryActions';
 import { MultiSelectBody } from './properties-tray/MultiSelectBody';
+
+const FileMessages = lazyPanel(async () => ({
+  default: (await import('./properties-tray/FileMessages')).FileMessages,
+}));
 
 interface PropertiesTrayProps {
   entries: DirEntry[];

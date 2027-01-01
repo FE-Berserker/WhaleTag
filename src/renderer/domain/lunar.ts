@@ -1,8 +1,7 @@
 /**
  * Chinese-lunar helpers for the Calendar perspective (P2-6). Opt-in via the
- * `settings.showLunar` toggle and rendered only for zh-locale users, so this
- * module is imported unconditionally but only *called* when the feature is on
- * (keeps `lunar-typescript`'s data out of the hot path).
+ * `settings.showLunar` toggle in zh locales. Only the lazy LunarLabel chunk
+ * imports this module, keeping its data out of the default calendar.
  */
 import { Lunar } from 'lunar-typescript';
 

@@ -4,7 +4,7 @@ import { existsSync, promises as fsp, realpathSync } from 'fs';
 import { createRequire } from 'module';
 import os from 'os';
 import path from 'path';
-import type { AdvancedSearchCursor, SidecarReadResult } from '../../shared/ipc-types';
+import type { AdvancedSearchCursor, MetadataRetryList, SidecarReadResult } from '../../shared/ipc-types';
 import { emptyQuery } from '../../shared/search-query';
 import { getAllowedRoots, setAllowedRoots, setReadOnlyRoots } from '../allowed-roots';
 import { clearPickedFiles, rememberPickedFile } from '../picked-sources';
@@ -443,6 +443,34 @@ describe('IPC boundary guards', () => {
         issues: [],
       });
     }
+  });
+
+  it('retries only failed file-operation tags by opaque id and refreshes the index', async () => {
+    const filePath = path.join(root, 'entry.txt');
+    const meta = path.join(root, '.whale');
+    await fsp.writeFile(filePath, 'text');
+    await fsp.mkdir(meta);
+    await fsp.writeFile(path.join(meta, 'index.db'), 'existing');
+    await fsp.writeFile(path.join(meta, 'wsd.json'), '{');
+    const edit = rig.handlers.get('sidecar:editTags')!;
+    const list = async () => (await rig.handlers.get('sidecar:listRetries')!({}) as MetadataRetryList).items;
+    const retry = rig.handlers.get('sidecar:retry')!;
+    const edits = [{ filePath, add: ['done'], remove: [] }];
+    await edit({}, edits, []);
+    assert.deepEqual(await list(), []);
+    await edit({}, edits, ['draft', 'done'], 'file-operation');
+    const [{ id }] = await list() as { id: string }[];
+    assert.deepEqual(await list(), [{ id, target: filePath, status: 'pending' }]);
+    await assert.rejects(async () => retry({}, [{ filePath }], []), /invalid retry/);
+    assert.equal(await retry({}, [filePath], []), 0);
+    await fsp.unlink(path.join(meta, 'wsd.json'));
+    assert.equal(await retry({}, [id], []), 1);
+    assert.equal(await retry({}, [id], []), 0);
+    assert.deepEqual(await list(), []);
+    assert.deepEqual(rig.workerCalls, [
+      { channel: 'index:refreshPaths', payload: { rootPath: root, paths: ['entry.txt'] } },
+    ]);
+    assert.match(await fsp.readFile(path.join(meta, 'wsd.json'), 'utf8'), /done/);
   });
 
   it('commits each directory once and refreshes only successful paths together', async (t) => {

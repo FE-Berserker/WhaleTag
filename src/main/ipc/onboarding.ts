@@ -1,10 +1,13 @@
-import { dialog } from 'electron';
+import { app, BrowserWindow, dialog, type WebContents } from 'electron';
 import fs from 'fs';
 import path from 'path';
 import { assertNotProtectedDir } from '../allowed-roots';
 import { atomicWriteText } from '../atomic-write';
+import { GuideReviewSession, guidePrompt } from '../guide-review';
 import { flushKnownRootsWrites, rememberPickedRoot } from '../known-roots';
-import { moveSidecar, readSidecar, writeSidecars } from '../sidecar';
+import { migrateGuide, recoverSampleGuides, samplePath, writableSamplePath } from '../sample-guide-migration';
+import { seedSidecars } from '../sidecar';
+import { identityFromStat } from '../sidecar-identity';
 import type { CreateSampleLocationResult, UpgradeSampleLocationResult } from '../../shared/ipc-types';
 import type { SampleFile, SampleLocale, SamplePack } from '../../shared/sample-library';
 import {
@@ -37,40 +40,62 @@ import { typedHandle } from './typed';
 interface SampleMetaWrite {
   filePath: string;
   meta: { tags?: string[]; color?: string; description?: string };
+  check: () => void;
 }
 
-function metaWriteFor(target: string, file: SampleFile): SampleMetaWrite | null {
-  if (!file.tags && !file.color && !file.description) return null;
-  return {
-    filePath: target,
-    meta: { tags: file.tags ? [...file.tags] : undefined, color: file.color, description: file.description },
+// A path still inside the selected folder can now name a different file.
+// Ignore link count/ctime because publishing a hard link changes both.
+function pinSample(root: string, relative: string, original: fs.BigIntStats) {
+  const id = identityFromStat(original);
+  return () => {
+    const target = writableSamplePath(root, relative);
+    const current = fs.lstatSync(target, { bigint: true, throwIfNoEntry: false });
+    if (!id || !current || identityFromStat(current) !== id ||
+        (original.isFile() && (original.size !== current.size || original.mtimeNs !== current.mtimeNs))) {
+      throw new Error('Sample item changed: ' + target);
+    }
   };
 }
 
-function toDiskPath(root: string, relativePath: string): string {
-  return path.join(root, ...relativePath.split('/'));
+async function publishSample(root: string, file: SampleFile, pending: SampleMetaWrite[]): Promise<void> {
+  const target = writableSamplePath(root, file.path);
+  fs.mkdirSync(path.dirname(target), { recursive: true });
+  let original: fs.BigIntStats | undefined;
+  await atomicWriteText(target, file.content, {
+    exclusive: true,
+    preparePublish: async (temp) => {
+      original = await fs.promises.lstat(temp, { bigint: true });
+      return () => { original = undefined; };
+    },
+    beforePublish: () => { writableSamplePath(root, file.path); },
+  });
+  if (!original) throw new Error('Cannot identify published sample file: ' + target);
+  const check = pinSample(root, file.path, original);
+  check();
+  if (file.tags || file.color || file.description) {
+    pending.push({
+      filePath: target, check,
+      meta: { tags: file.tags ? [...file.tags] : undefined, color: file.color, description: file.description },
+    });
+  }
 }
 
 async function writePack(root: string, pack: SamplePack): Promise<number> {
   const metaWrites: SampleMetaWrite[] = [];
-  for (const file of pack.files) {
-    const target = toDiskPath(root, file.path);
-    fs.mkdirSync(path.dirname(target), { recursive: true });
-    await atomicWriteText(target, file.content);
-    const metaWrite = metaWriteFor(target, file);
-    if (metaWrite) metaWrites.push(metaWrite);
-  }
-  // Folder sidecars live in the PARENT's `.whale` (like a file's), keyed by
-  // the folder name — `writeSidecars` does exactly that for a directory path.
+  for (const file of pack.files) await publishSample(root, file, metaWrites);
   for (const folder of pack.folderTags ?? []) {
-    metaWrites.push({ filePath: toDiskPath(root, folder.path), meta: { tags: [...folder.tags] } });
+    const filePath = writableSamplePath(root, folder.path);
+    metaWrites.push({
+      filePath, meta: { tags: [...folder.tags] },
+      check: pinSample(root, folder.path, fs.lstatSync(filePath, { bigint: true })),
+    });
   }
-  await writeSidecars(metaWrites);
+  await seedSidecars(metaWrites, () => metaWrites.forEach((item) => item.check()));
   return pack.files.length;
 }
 
 /** The library `createSampleLocation` last found (and proved ours) in this session. */
-let lastFoundSample: { root: string; language: string } | null = null;
+let lastFoundSample: { root: string; language: string; check: () => void } | null = null;
 
 async function createSampleLocation(
   _event: unknown,
@@ -81,6 +106,7 @@ async function createSampleLocation(
   const problems = validateSamplePack(pack);
   if (problems.length > 0) throw new Error(`Invalid sample library: ${problems.join('; ')}`);
 
+  lastFoundSample = null;
   const picked = await dialog.showOpenDialog({
     title: pack.folderName,
     properties: ['openDirectory', 'createDirectory'],
@@ -88,9 +114,9 @@ async function createSampleLocation(
   if (picked.canceled || picked.filePaths.length === 0) {
     return { status: 'cancelled', path: '', locationName: pack.locationName, fileCount: 0, missingCount: 0 };
   }
-  const parent = path.resolve(picked.filePaths[0]);
+  const parent = fs.realpathSync.native(picked.filePaths[0]);
   assertNotProtectedDir(parent);
-  const root = path.join(parent, pack.folderName);
+  const root = samplePath(path.join(parent, pack.folderName));
 
   if (fs.existsSync(root)) {
     // Only reuse a folder this handler wrote before. Anything else with that
@@ -100,14 +126,21 @@ async function createSampleLocation(
         `Refused: a folder named "${pack.folderName}" already exists here and was not created by WhaleTag`
       );
     }
+    const selected = fs.lstatSync(root, { bigint: true });
+    await recoverSampleGuides(root, sampleLocaleFor(languageHint));
+    if (!isOurSampleFolder(root, pack) ||
+        identityFromStat(fs.lstatSync(root, { bigint: true })) !== identityFromStat(selected)) {
+      throw new Error('Sample library changed during selection');
+    }
+    // Check the complete pack before registering this path as a trusted root.
+    const missingCount = pack.files.filter((file) => !fs.existsSync(samplePath(root, file.path))).length;
     rememberPickedRoot(root);
     void flushKnownRootsWrites().catch((error: unknown) => {
       console.error('[onboarding] saving the sample location as a known root failed:', error);
     });
-    // An older build's library (or one the user deleted files from) can be
-    // brought up to date; the renderer offers that when anything is missing.
-    const missingCount = pack.files.filter((file) => !fs.existsSync(toDiskPath(root, file.path))).length;
-    lastFoundSample = missingCount > 0 ? { root, language: languageHint } : null;
+    lastFoundSample = missingCount > 0 ? {
+      root, language: languageHint, check: pinSample(root, '', selected),
+    } : null;
     return {
       status: 'exists',
       path: root,
@@ -117,27 +150,43 @@ async function createSampleLocation(
     };
   }
 
-  lastFoundSample = null;
-  fs.mkdirSync(root);
+  const fileCount = await createSampleFolder(root, pack);
+  rememberPickedRoot(root);
+  void flushKnownRootsWrites().catch((error: unknown) => {
+    console.error('[onboarding] saving the sample location as a known root failed:', error);
+  });
+  return { status: 'created', path: root, locationName: pack.locationName, fileCount, missingCount: 0 };
+}
+
+export async function createSampleFolder(root: string, pack: SamplePack): Promise<number> {
+  writableSamplePath(root);
+  await fs.promises.mkdir(root);
+  const checkRoot = pinSample(root, '', fs.lstatSync(root, { bigint: true }));
+  let checkMeta: (() => void) | undefined;
   try {
-    const fileCount = await writePack(root, pack);
-    // Provenance for the location guard (known-roots.ts): the user chose the
-    // parent and asked for this folder, so it becomes a registrable location.
-    // Same recovery-prompt-free path as the native folder picker.
-    rememberPickedRoot(root);
-    void flushKnownRootsWrites().catch((error: unknown) => {
-      // The location works in this session even if the disk write later
-      // fails; surface it rather than rejecting a sample that is on disk.
-      console.error('[onboarding] saving the sample location as a known root failed:', error);
-    });
-    return { status: 'created', path: root, locationName: pack.locationName, fileCount, missingCount: 0 };
+    // A partial pack with a published note can be recognised on retry.
+    const meta = writableSamplePath(root, '.whale');
+    await fs.promises.mkdir(meta);
+    checkMeta = pinSample(root, '.whale', fs.lstatSync(meta, { bigint: true }));
+    const count = await writePack(root, pack);
+    checkRoot();
+    return count;
   } catch (error) {
-    // Nothing of the user's is in a folder created a moment ago, so removing
-    // the half-written sample is the one safe cleanup here.
+    // A newly published folder may already contain someone else's files.
     try {
-      fs.rmSync(root, { recursive: true, force: true });
+      checkRoot();
+      const entries = await fs.promises.readdir(writableSamplePath(root));
+      checkRoot();
+      if (entries.every((name) => name === '.whale')) {
+        if (entries.length && checkMeta) {
+          checkMeta();
+          await fs.promises.rmdir(writableSamplePath(root, '.whale'));
+        }
+        checkRoot();
+        await fs.promises.rmdir(writableSamplePath(root));
+      }
     } catch (cleanupError) {
-      console.error('[onboarding] removing the half-written sample folder failed:', cleanupError);
+      console.warn('[onboarding] leaving partial sample folder in place:', cleanupError);
     }
     throw error;
   }
@@ -150,36 +199,10 @@ async function createSampleLocation(
  * the pack's files at its known place. A stranger's folder of the same name
  * has neither, so it is never merged into or reused.
  */
-export function isOurSampleFolder(
-  root: string,
-  pack: SamplePack,
-  exists: (p: string) => boolean = (p) => fs.existsSync(p)
-): boolean {
-  if (!exists(path.join(root, '.whale'))) return false;
-  return pack.files.some((file) => exists(toDiskPath(root, file.path)));
-}
-
-/**
- * Removes a guide folder the earlier layout created once its notes have been
- * moved out. Only an empty shell goes: `.whale` holding just a `wsd.json`
- * with no entries left, then the folder itself. Anything else the user keeps
- * there makes a step throw, which is reported and leaves it at that.
- */
-function removeEmptiedLegacyDir(dir: string): void {
-  try {
-    const metaDir = path.join(dir, '.whale');
-    const wsdPath = path.join(metaDir, 'wsd.json');
-    if (fs.existsSync(wsdPath)) {
-      const doc = JSON.parse(fs.readFileSync(wsdPath, 'utf8')) as { files?: unknown; identities?: unknown };
-      const empty = (value: unknown) => value === undefined || value === null || Object.keys(value as object).length === 0;
-      if (!empty(doc.files) || !empty(doc.identities)) return;
-      fs.rmSync(wsdPath);
-    }
-    if (fs.existsSync(metaDir)) fs.rmdirSync(metaDir);
-    if (fs.existsSync(dir)) fs.rmdirSync(dir);
-  } catch (error) {
-    console.warn('[onboarding] the emptied guide folder was left in place:', error);
-  }
+export function isOurSampleFolder(root: string, pack: SamplePack): boolean {
+  const stat = (relative: string) => fs.lstatSync(samplePath(root, relative), { throwIfNoEntry: false });
+  if (!stat('.whale')?.isDirectory()) return false;
+  return pack.files.some((file) => stat(file.path)?.isFile());
 }
 
 /**
@@ -199,35 +222,24 @@ export async function upgradeSampleFolder(
   pack: SamplePack,
   locale: SampleLocale
 ): Promise<{ writtenCount: number; movedCount: number }> {
-  const plan = planSampleUpgrade(pack, locale, (relative) => fs.existsSync(toDiskPath(root, relative)));
+  writableSamplePath(root, '.whale');
+  const plan = planSampleUpgrade(pack, locale, (relative) => fs.existsSync(samplePath(root, relative)));
   const writes: SampleFile[] = [...plan.writes];
   const metaWrites: SampleMetaWrite[] = [];
   let writtenCount = 0;
-  let movedCount = 0;
+  let movedCount = await recoverSampleGuides(root, locale);
 
   for (const { file, from } of plan.moves) {
-    const source = toDiskPath(root, from);
-    const target = toDiskPath(root, file.path);
-    if (fs.readFileSync(source, 'utf8') !== file.content) {
-      writes.push(file);
-      continue;
-    }
-    fs.mkdirSync(path.dirname(target), { recursive: true });
-    fs.renameSync(source, target);
-    await moveSidecar(source, target);
-    movedCount += 1;
-    removeEmptiedLegacyDir(path.dirname(source));
+    const outcome = await migrateGuide(root, from, file);
+    if (outcome === 'keep') writes.push(file);
+    if (outcome === 'moved') movedCount += 1;
   }
 
   for (const file of writes) {
-    const target = toDiskPath(root, file.path);
-    fs.mkdirSync(path.dirname(target), { recursive: true });
-    await atomicWriteText(target, file.content);
+    await publishSample(root, file, metaWrites);
     writtenCount += 1;
-    const metaWrite = metaWriteFor(target, file);
-    if (metaWrite && (await readSidecar(target)) === null) metaWrites.push(metaWrite);
   }
-  if (metaWrites.length > 0) await writeSidecars(metaWrites);
+  await seedSidecars(metaWrites, () => metaWrites.forEach((item) => item.check()));
   return { writtenCount, movedCount };
 }
 
@@ -237,7 +249,13 @@ async function upgradeSampleLocation(_event: unknown, language: unknown): Promis
   const found = lastFoundSample;
   // The renderer names no path: the library is the one main remembered from
   // the preceding create call, checked again to still be ours.
-  if (!found || !isOurSampleFolder(found.root, pack)) return { status: 'none' };
+  if (!found || sampleLocaleFor(found.language) !== sampleLocaleFor(languageHint)) return { status: 'none' };
+  const parent = path.dirname(found.root);
+  if (path.resolve(fs.realpathSync.native(parent)) !== parent) {
+    throw new Error('Refused: the selected sample parent has changed');
+  }
+  found.check();
+  if (!isOurSampleFolder(found.root, pack)) return { status: 'none' };
   const { writtenCount, movedCount } = await upgradeSampleFolder(found.root, pack, sampleLocaleFor(languageHint));
   lastFoundSample = writtenCount + movedCount > 0 ? null : found;
   return { status: 'upgraded', path: found.root, writtenCount, movedCount };
@@ -246,4 +264,20 @@ async function upgradeSampleLocation(_event: unknown, language: unknown): Promis
 export function registerOnboardingHandlers(): void {
   typedHandle('onboarding:createSampleLocation', createSampleLocation);
   typedHandle('onboarding:upgradeSampleLocation', upgradeSampleLocation);
+  const reviews = new WeakMap<WebContents, GuideReviewSession>();
+  typedHandle('onboarding:listLegacyGuides', ({ sender }) => {
+    const session = reviews.get(sender) ?? new GuideReviewSession();
+    reviews.set(sender, session);
+    return session.list();
+  });
+  typedHandle('onboarding:confirmLegacyGuide', async ({ sender }, token) => {
+    const session = reviews.get(sender);
+    if (!session || typeof token !== 'string') return 'changed';
+    return session.confirm(token, async (row) => {
+      const owner = BrowserWindow.fromWebContents(sender);
+      if (!owner || owner.isDestroyed()) return false;
+      const answer = await dialog.showMessageBox(owner, guidePrompt(app.getLocale(), row));
+      return answer.response === 1 && !owner.isDestroyed() && !sender.isDestroyed();
+    });
+  });
 }

@@ -27,8 +27,13 @@ let _sharp: SharpFactory | undefined;
 /** sharp (libvips N-API). Powers every image/video/pdf/ebook/font thumbnail. */
 export function getSharp(): SharpFactory {
   if (_sharp) return _sharp;
-  _sharp = nodeRequire('sharp') as SharpFactory;
-  return _sharp;
+  const sharp = nodeRequire('sharp') as SharpFactory;
+  // On Windows a cached libvips operation can keep a source JPEG mapped
+  // after toBuffer() resolves, blocking other apps from overwriting it.
+  // Limiting open files alone doesn't release those operation references.
+  if (process.platform === 'win32') sharp.cache({ items: 0 });
+  _sharp = sharp;
+  return sharp;
 }
 
 type CanvasLib = typeof import('@napi-rs/canvas');

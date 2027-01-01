@@ -1,5 +1,5 @@
-import { createStore } from 'redux';
-import { persistReducer, persistStore, createTransform } from 'redux-persist';
+import { applyMiddleware, createStore, type Middleware } from 'redux';
+import { persistReducer, persistStore, createTransform, REHYDRATE } from 'redux-persist';
 
 import i18n, { ensureLanguageBundle } from '-/i18n';
 import { notifyApp } from '-/services/app-notice';
@@ -65,7 +65,7 @@ const persistConfig = {
   // redux-persist's PersistedState is a string-keyed bag; the cast keeps the
   // strict `unknown` signature while preserving the original pass-through.
   migrate: (state: unknown, version: number): Promise<Record<string, unknown>> => {
-    if (version < 2 && state && typeof state === 'object') {
+    if (version === 2 && state && typeof state === 'object' && Object.hasOwn(state, 'ai')) {
       const next = { ...(state as Record<string, unknown>) };
       delete next.ai;
       return Promise.resolve(next);
@@ -79,10 +79,16 @@ const persistConfig = {
 
 const persistedReducer = persistReducer(persistConfig, rootReducer);
 
-// No middleware: redux-thunk was registered for years but the codebase never
-// had a single thunk action (async IPC lives in services / components), so
-// the middleware was dead weight on every dispatch.
-export const store = createStore(persistedReducer);
+// A rejected IPC read is only one failure path. redux-persist also emits
+// REHYDRATE with err on its own timeout, JSON decoding and migration failures.
+// Pause before the reducer can schedule the first write of the defaults.
+const guardRehydration: Middleware = () => (next) => (action) => {
+  if (action.type === REHYDRATE && action.key === persistConfig.key && action.err) {
+    reportPersistFailure('read', action.err);
+  }
+  return next(action);
+};
+export const store = createStore(persistedReducer, applyMiddleware(guardRehydration));
 export const persistor = persistStore(store);
 setCollectionProfileFlush(() => persistor.flush());
 
@@ -144,7 +150,7 @@ setPersistFailureHandler(reportPersistFailure);
 // Ensure pending redux-persist writes are flushed before the window unloads.
 // The main process intercepts the close event and asks the renderer to flush.
 // Load-bearing with the async (invoke) storage adapter: in-flight writes must
-// be drained here before main destroys the window (3s closeFallback aside).
+// be drained here before main destroys the window (8s closeFallback aside).
 // Extension editors keep their buffers inside the iframe, so a dirty
 // drawio/markdown/json tab needs its own flush — redux-persist never sees
 // that content (editState is transient and the transform strips it).

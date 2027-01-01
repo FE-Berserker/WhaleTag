@@ -9,7 +9,8 @@ import {
   type ReactNode,
 } from 'react';
 import { useTranslation } from 'react-i18next';
-import { useSelector } from 'react-redux';
+import { useDispatch, useSelector } from 'react-redux';
+import { markMilestone } from '-/reducers/settings/system';
 import {
   Alert,
   Box,
@@ -136,6 +137,7 @@ function SnippetWithMarks({ snippet }: { snippet: string }): ReactNode {
 const EMPTY_FULLTEXT_PATHS: string[] = [];
 
 export default function SearchBar() {
+  const dispatch = useDispatch();
   const { t } = useTranslation();
   const showFileBrowser = useShowFileBrowser();
   const { status, progress, build, search } = useLocationIndexContext();
@@ -313,7 +315,7 @@ export default function SearchBar() {
         showFileBrowser();
         navigateToInLocation(loc.id, parentDir(hit.path), hit.path);
       } else {
-        await ipcApi.openNative(hit.path);
+        if (await ipcApi.openNative(hit.path) === 'opened') dispatch(markMilestone('open-file'));
       }
       if (seq !== searchSeqRef.current) return;
       dismissSearch();

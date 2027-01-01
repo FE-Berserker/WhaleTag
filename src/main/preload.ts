@@ -116,6 +116,8 @@ const whaleApi: WhaleApi = {
   openImageFileDialog: () => invokeChannel('dialog:openImageFile'),
   createSampleLocation: (language) => invokeChannel('onboarding:createSampleLocation', language),
   upgradeSampleLocation: (language) => invokeChannel('onboarding:upgradeSampleLocation', language),
+  listLegacyGuides: () => invokeChannel('onboarding:listLegacyGuides'),
+  confirmLegacyGuide: (token) => invokeChannel('onboarding:confirmLegacyGuide', token),
 
   // Lets the renderer register its configured location roots so the main
   // process can confine writes to them (defense-in-depth).
@@ -239,8 +241,18 @@ const whaleApi: WhaleApi = {
     invokeChannel('sidecar:write', filePath, meta),
   writeSidecars: (updates: { filePath: string; meta: SidecarMeta }[]) =>
     invokeChannel('sidecar:writeMany', updates),
-  editTags: (edits, workflowValues) =>
-    invokeChannel('sidecar:editTags', edits, workflowValues),
+  resumeMoveCleanup: (id, workflow) => invokeChannel('fs:resumeMoveCleanup', id, workflow),
+  listMetadataRetries: () => invokeChannel('sidecar:listRetries'),
+  retryMetadata: (ids, workflow) => invokeChannel('sidecar:retry', ids, workflow),
+  discardMetadataRetry: (id) => invokeChannel('sidecar:discardRetry', id),
+  onMetadataRetriesChanged: (cb) => {
+    const listener = () => cb();
+    ipcRenderer.on('sidecar:retriesChanged', listener);
+    return () => ipcRenderer.off('sidecar:retriesChanged', listener);
+  },
+  editTags: (edits, workflowValues, origin) => origin === 'file-operation'
+    ? invokeChannel('sidecar:editTags', edits, workflowValues, origin)
+    : invokeChannel('sidecar:editTags', edits, workflowValues),
   canEditCollection: (rootPath) => invokeChannel('collection:canEdit', rootPath),
   editCollectionTags: (rootPath, edits, workflowValues, operationId) =>
     invokeChannel('collection:editTags', rootPath, edits, workflowValues, operationId),

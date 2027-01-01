@@ -38,6 +38,12 @@
 
 `fs:importExternal`(从系统拖入文件)的**源路径来自 preload,不来自页面**(渲染层能传任意字符串就等于把 `~/.ssh/id_rsa` 复制进位置再读回):[src/main/preload.ts](../src/main/preload.ts) 的 `importExternalFiles(files, destDir)` 对每个 `File` 调 `webUtils.getPathForFile`,只把真实拖入项的路径交给主进程(页面自造的 Blob 没有路径,被跳过,渲染层会提示跳过了几项);`WhaleApi` 上没有接收字符串路径的 `importExternal` / `getPathForFile`。主进程仍校验 `sources` 形状(非空字符串数组,否则 `Refused: import sources must be non-empty paths`)与**目标目录**的 `assertWithinAllowedRoot`。
 
+[跨卷复制](../src/main/services/cross-volume-move.ts)在首次创建目标前保存源清单。版本 5 在最后一个文件的主数据写入前保存目标根身份、与源清单一一对应的身份摘要和该文件的相对路径。加载时拒绝身份缺失、清单数量不符、路径不匹配或混入其他写入阶段的记录。目标身份必须来自复制时的主进程，不能通过列表核对补录。加载队列时不解析磁盘上的任务路径。读取列表时，须通过两端位置与父目录身份检查才读取内容。只有原始归属凭据和两端内容均通过核验才可请求清理。提交清理清单失败时停止删除。缺少身份凭据的记录既不能调用清理，也不能通过标签重试写入。
+
+[跨卷清理](../src/main/services/cross-volume-move.ts)只能由 `fs:resumeMoveCleanup` 按单个任务 ID 和工作流值发起。两端路径、身份和摘要全部来自主进程。清单只接受单根、父项在前、相对路径不重复的树，拒绝越界路径和链接父项。当前会话须有两端写权限，且要在[原生对话框](../src/main/move-cleanup-prompt.ts)中明确确认。恢复重新核对父目录、两端对象和内容，只按清单删除已验证的源项，目录须为空。启动、队列补存、标签重试和移除记录都不会触发文件删除。
+
+[元数据重试](../src/main/services/metadata-retry.ts)的 `sidecar:retry` 仅接受任务 ID 列表和工作流标签值。任务由主进程写入受保护的应用数据目录，使用本地 JSON 和 `0600` 模式，Windows 依赖用户目录权限。队列读取时校验版本、路径、任务结构和身份字段，拒绝链接与多硬链接文件，提交前复查应用目录和队列文件。外部导入已取得快照时不保存来源路径。若仍需重读，拖放或剪贴板授予的读取资格不跨进程保留，重启后须先通过当前已登记位置的读取检查。重试重新校验位置与只读权限，在目录锁内和原子提交前核对文件身份。目标被替换、移动后的原名被占用或需要重读的源文件无法确认时，保留失败项。并发请求不会重复提交同一任务。中断记录只接受固定格式的临时文件名和摘要，只在目标的 `.whale/` 下核对临时文件身份，不从队列指定的位置读取或发布临时文件内容。主进程拒绝重试结果待核对的任务。
+
 Windows 文件剪贴板保持同一边界:[file-clipboard.ts](../src/main/ipc/file-clipboard.ts) 的 `clipboard:writeFiles` 只接受绝对、存在且位于 allowedRoots 内的非 `.whale` 路径;`clipboard:hasFiles` 只返回布尔值,不向页面泄露系统路径;`clipboard:importFiles` 不接收任何源路径参数,由主进程读取系统 `FileDrop`。外部来源不是 renderer 提供路径,但普通 IPC 调用本身也不能证明真实粘贴手势,因此主进程先用原生确认框列出源名称和目标目录,只有用户确认才调用上述 `importExternal`;取消时只返回 `cancelled`,不返回来源数量或名称。页面只能选择目标目录,目标仍过 `assertWithinAllowedRoot` / `assertWritable`。系统来源与 WhaleTag 自有剪贴板都允许位于位置外,因为它们来自用户主动复制,但只有既有外部导入通道能把它们复制进位置;返回给渲染层的 `importedPaths` 全部是位置内目标路径,外部 `.whale` 条目与相对路径 / 驱动器或共享根同样被拒绝。[services/file-clipboard.ts](../src/main/services/file-clipboard.ts) 用固定 PowerShell 脚本和编码后的命令操作 Windows `FileDrop`,用户路径只以 JSON 经 stdin 传入,不拼接进脚本或命令行;子进程有 10s 超时与 32MiB 输出上限,JSON 形状异常、进程失败或平台不符均响亮失败。应用内所有权只在主进程记录最近一次成功写入的路径集合,不写磁盘。
 
 **应用数据目录不可触碰**:位置里恰好包含 `%APPDATA%\WhaleTag`(或其它平台等价目录)时,`allowed-roots.ts` 的 `setProtectedDirs([userData])`(启动时登记;同一目录按两种拼写各登记一次——native `realpath`(展开 8.3 短名与链接,文件夹共享解析路径后用它询问)与 JS `realpath`(保留短名原样,`assertWithinAllowedRoot` 用它询问),见 [docs/09](./09-known-issues.md) §39)让 `assertLexicallyWithinAllowedRoot` / `assertWithinAllowedRoot` 对其下任何路径抛 ``Refused: … is inside the app's own data folder, which no file channel may touch``——persist 存储、`known-roots.json`(位置来历)、`approved-command-templates.json`(命令审批)都不是"被注入的渲染层可改写的文件";指向它的 junction 同样被拒。把它共享到局域网(§14)同样被拒。
@@ -53,6 +59,8 @@ Windows 文件剪贴板保持同一边界:[file-clipboard.ts](../src/main/ipc/fi
 **位置根本身不是条目**：[allowed-roots.ts](../src/main/allowed-roots.ts) 的 `assertNotLocationRoot` 拒绝把已配置的位置根当成待操作对象，IPC（`fs:delete` / `fs:rename` / `fs:move` / `fs:copy` / `sidecar:write` / `sidecar:writeMany` / `sidecar:editTags`）与 MCP 工具共用这一检查——删除/移动/改名整块位置是界面从不提供的"整套工作区"动作，且根的 sidecar 会写到 `dirname(root)/.whale/`（边界外）。`fs:rename` 与 `fs:move` 对**目标端**同样拒绝：位置仍已配置但目录暂时不在（盘未挂载、上级目录在应用外改名）时，"目标已存在"预检看不到任何东西，不拒绝就会把条目放到工作区路径本身。`fs:zipDirectory` 保持豁免：它把归档放在源的兄弟目录，正是"打包整个位置"的正常语义（见 [fs-write.ts](../src/main/services/fs-write.ts) 注释）。
 
 详见 [docs/02-file-io.md §6](./02-file-io.md)。
+
+**示例位置**　[首次启动处理器](../src/main/ipc/onboarding.ts) 通过原生选择框获取父目录并解析物理路径。主进程逐段检查示例根、`.whale` 及内容包派生的路径，遇到符号链接或 Windows 目录联接即拒绝。已存在的库通过检查后才登记为可信位置。补齐时重新检查父目录、语言包和库标记，创建、补齐和清理均遵守应用数据目录保护和只读位置设置。
 
 ## 3. CSP
 
@@ -83,7 +91,10 @@ Windows 文件剪贴板保持同一边界:[file-clipboard.ts](../src/main/ipc/fi
 
 ## 5. 数据层
 
-- **redux-persist** 走主进程异步 IPC + atomic write(`.tmp + rename` + datasync);读失败不降级为默认值,写盘每会话保留一份 `.bak`;详见 [docs/02-file-io.md §8](./02-file-io.md)
+- **示例说明恢复**　[主进程](../src/main/sample-guide-migration.ts)根据示例库根和内置语言包推导两个文件名。自动恢复仅处理已登记且当前授权的示例位置，待只读列表生效后再执行。私有记录以路径摘要命名，校验记录完整性并拒绝链接及多硬链接记录。每次发布和移除前复核目录、权限、两端文件和标签，不接受渲染层提交的清理路径。详见[中断恢复](./02-file-io.md#guide-recovery)。
+- **旧说明手动核对**　`onboarding:listLegacyGuides` 不接收路径。[核对会话](../src/main/guide-review.ts)按请求窗口隔离，返回五分钟内有效的一次性随机凭据。重新扫描会撤销旧凭据。`onboarding:confirmLegacyGuide` 只接收凭据，主进程在发起窗口显示由真实路径生成的原生确认框，默认取消。关闭窗口、文件替换、权限撤销或两端标签变更都会阻止继续清理。已持久化的迁移由原恢复流程处理。
+- **配置与回执**　[主进程 IPC](../src/main/ipc/persist.ts) 在映射文件名之前校验键名。渲染层仅可向 `persist:whale-root` 写入字符串。读和删除也接受 `collection-` 加 32 位小写十六进制编号，供恢复和确认回执。只有主进程的集合日志可以创建或更新回执。其他键名一律拒绝。
+- 配置、备份及回执使用应用数据目录下的真实 `persist` 子目录和单链接普通文件。读取异常会暂停持久化，写入时先同步临时文件，再核对原文件是否变化并发布。详见[文件读写 §8](./02-file-io.md)。
 - **sidecar**:标签 / 描述 / 颜色走 `.whale/wsd.json` 目录级聚合,不嵌入文件名
 - 路径存储为相对路径(便于整体迁移)
 
@@ -178,10 +189,12 @@ Windows 文件剪贴板保持同一边界:[file-clipboard.ts](../src/main/ipc/fi
 ## 13. 第三方依赖审计与残余告示
 
 - 直接依赖钉在 `electron@42.11.18`、`electron-builder@26.18.0`、`concurrently@9.2.5`、`rimraf@6.1.4`、`webpack-dev-server@5.2.7`，兼容的传递补丁经不带 `--force` 的 `npm audit fix` 更新；overrides 只做窄覆盖：`electron-updater` 内嵌的 `semver@7.8.5` 用嵌套 override `"electron-updater": { "semver": "^7.8.6" }` 修掉（不顶替顶层 semver，避免波及 semver 5 / 6 的消费者），Excalidraw 传递链见下一条。
-- **窄范围传递覆盖与实际共享面**：[package.json](../package.json) 只在 `chevrotain`、`@chevrotain/gast`、`@chevrotain/cst-dts-gen` 三条依赖边上声明 `lodash-es@4.18.1`，但 npm 析取后全树共享同一份 4.18.1，因此实际消费者还包括 `chevrotain-allstar` 和 Mermaid 的 `dagre-d3-es`，不能把它们排除在验证范围外。Excalidraw 直接使用的 `nanoid` 为 3.3.20；mte 的 nanoid 显式保持 4.0.2，作为保留该 major 的护栏，而不是宣称 override 会阻止父配置传播。4.18.0 被上游标为坏版本，未采用。该组合先在隔离 lockfile 和完整 `npm ci` 中验证，再由主仓库 `npm ls`、ESM 加载与真实扩展冒烟复核。
-- 剩余运行时节点位于 Excalidraw 的 Mermaid 传递链与 ECharts 5：mte 的 `nanoid@4.0.2` 是剩余 high，完整修复需要跨 major；KaTeX 为 low，Mermaid 的剩余风险需要已有原型污染前提。`@excalidraw/excalidraw@0.18.1` 已是当前上游版本；不通过降级 Excalidraw、跨 major 覆盖 nanoid/KaTeX 或强升 Mermaid 适配器来制造“审计归零”。另外两条独立的 moderate / low：`i18next@^23` 的 deepExtend 原型链告示（修复版本 26.3.4，要连 `react-i18next` 一起跨 major）与 ECharts 5.6 的 XSS 告示（见下一条的 tooltip 缓解）。
+- **窄范围传递覆盖与实际共享面**：[package.json](../package.json) 只在 `chevrotain`、`@chevrotain/gast`、`@chevrotain/cst-dts-gen` 三条依赖边上声明 `lodash-es@4.18.1`，但 npm 析取后全树共享同一份 4.18.1，因此实际消费者还包括 `chevrotain-allstar` 和 Mermaid 的 `dagre-d3-es`，不能把它们排除在验证范围外。4.18.0 被上游标为坏版本，未采用。
+- Excalidraw 直接使用 `nanoid@3.3.20`，只在 `@excalidraw/mermaid-to-excalidraw` 下面覆盖成 `5.1.16`。转换器使用 ESM 命名导入和无参数的 `nanoid()`。检查这条依赖时应同时验证 `npm ls nanoid --omit=dev` 和实际的 Mermaid 插入、保存、回读。锁文件将 Mermaid、更新器及 MCP 使用的传递依赖分别固定在 `es-toolkit@1.54.0`、`js-yaml@4.3.3` 和 `hono@4.13.28`。
+- **翻译资源**　[i18next 安全公告](https://github.com/advisories/GHSA-6jcc-5g8w-32mx)涉及翻译包的递归合并。应用使用 `i18next@26.7.2` 和 `react-i18next@13.5.0`。[语言加载器](../src/renderer/i18n.ts)只注册随应用发布的词典，使用支持列表选择加载函数，注册整个命名空间时不启用深度合并。用户文件和扩展内容不提供翻译资源。
+- **公式渲染**　[KaTeX 安全公告](https://github.com/advisories/GHSA-238p-pmpm-9mq7)涉及渲染选项受到原型污染等外部条件。Excalidraw 的 Mermaid 预览可触发公式渲染。Mermaid 的 `mermaid.core.mjs` 路径动态导入 KaTeX，[依赖配置](../package.json)仅在 Mermaid 下指定修复版 `katex@0.18.10`。核对依赖树后，还需用带公式的图验证实际加载的扩展分块、插入及保存回读。
 - **可达性边界**：mte 2.2.2 的发布代码没有引用其顶层 `@mermaid-js/parser@0.6.3` 声明；Mermaid 自身按需图类型使用另一套嵌套 parser。对覆盖后的实际共享消费者——chevrotain、gast、cst-dts-gen、chevrotain-allstar 与 dagre-d3-es——检查其 `lodash-es` 导入，未命中告示要求的危险 template/unset/omit/pullAt 调用，因此该覆盖属于深度防御，不宣称已修复已证明可远程利用的 high。上游 TTD/粘贴路径仍用 `import()` 条件执行；生产扩展是每扩展独立 compiler、`dynamicImportMode='lazy'` 且 `splitChunks={chunks:'async'}`，代码进入随包本地 `<extId>/chunks/` 异步 chunk，不是从公网按需下载独立网络 chunk。真实 Excalidraw/Mermaid 冒烟负责验证这些 URL 与 CSP。
-- ECharts 6 的升级与 `echarts-wordcloud@2.1.0` 的 `^5.0.1` peer 和深路径注册方式不兼容，因此保留 `echarts@^5.6.0`。当前所有 HTML tooltip 的用户名称都在 sink 经 `escapeHtml`（§1 与 `escape-html.test.ts`），这是已知上游告示下的应用层缓解，不声称替代未来兼容升级。
+- **ECharts 与词云**　[上游公告](https://github.com/advisories/GHSA-fgmj-fm8m-jvvx)涉及 `lines` 系列默认提示框处理数据名称的方式。运行时审计在 ECharts 和依赖它的词云插件上各报告一次。[渲染层](../src/renderer/services/echarts-setup.ts)只注册实际使用的系列，知识图谱使用 `graph`，没有注册 `LinesChart`。[注册表测试](../src/renderer/services/echarts-setup.test.ts)检查这一边界。名称进入自定义 HTML 提示框前仍经 [escapeHtml](../src/renderer/services/escape-html.ts) 转义。`echarts-wordcloud@2.1.0` 要求 `echarts@^5.0.1`，与上游修复版 6.1.0 的依赖解析冲突。当前保留 5.6.0，新增系列或改动注册方式时须重新核对。
 - 其余完整树节点来自 drawio-offline 的旧 electron-updater、electron-builder / typescript-eslint 的 minimatch、webpack-dev-server / sockjs 的 uuid 等开发或构建链。它们不进入运行时白名单；对构建配置受信、dev server 仅本机使用的当前模型，不采用跨 major 降级或强制 overrides。后续上游出现同线修复时再收敛。
 - 审计数量按受影响依赖节点计，不等于独立漏洞数量，且随依赖解析结果变化，本文不固定记录总数。当前结果以 `npm audit` 与 `npm run audit` 的实际输出为准；CI 的 `runtime-audit` 作业只检查运行时依赖，只报告、不拦截。
 
